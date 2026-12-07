@@ -79,3 +79,15 @@ func Check() {}
 var s = "this now uses the cache, previously, per review" // a string literal is not a comment
 
 var _ = s
+
+// Placeholder returns the versionstamp placeholder bytes.
+func Placeholder() {}
+
+// Now returns the clock's time, as it is read for now() in SQL.
+func Now() {}
+
+// Known lists what is known for nowhere else, and "for now" quoted.
+func Known() {}
+
+// Closer closes the input.
+func Closer() {}

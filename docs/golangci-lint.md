@@ -80,7 +80,7 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                  testname: [example.com/app/internal/sqltest/...]
                  receiver: ["*_gen.go"]
              narration:
-               # Checks to turn off: history, warnsign.
+               # Checks to turn off: history, warnsign, restate, hedge.
                disable: [warnsign]
              steer:
                # Checks to turn off: returns-any, returns-interface,

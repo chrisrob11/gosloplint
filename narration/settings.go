@@ -10,10 +10,12 @@ import (
 const (
 	History  = "history"
 	Warnsign = "warnsign"
+	Restate  = "restate"
+	Hedge    = "hedge"
 )
 
 // Checks is every check.
-var Checks = []string{History, Warnsign}
+var Checks = []string{History, Warnsign, Restate, Hedge}
 
 // Settings configures an Analyzer built by New. The zero value runs every
 // check.

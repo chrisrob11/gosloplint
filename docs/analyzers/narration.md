@@ -51,6 +51,24 @@ Checks:
   every declaration is its own unit. A single marker is never reported:
   `Note:` is ordinary Go documentation.
 
+- `restate`: a one-line doc comment, `// Name verbs ...`, that repeats the
+  function's name. The verb is the name's leading word in the third person
+  (`SetRaw sets`, `ClearRaw clears`), or `Reset...` with `sets`, or `Get...`
+  with `returns`; and every word after it is one of the name's words or
+  filler: the, a, given, relative, key, value, back, zero, specified. The
+  comment must be the whole doc, one sentence with no inner punctuation.
+  `// SetRaw sets the relative key.` and `// ResetFailureCount sets the
+  failure count back to zero.` are reported; `// Close closes the input.`
+  names what is closed, which the name does not, and is not. A comment
+  that says where, when or why (`sets the key under the lock`) is not.
+
+- `hedge`: a comment that admits the code is not the real thing: `for now`,
+  `for simplicity`, `simplified version`, `in a real implementation`, `in
+  production you would`, `placeholder implementation`, `not yet implemented`.
+  A bare "placeholder" is not one (a versionstamp placeholder is a domain
+  term), and neither is `for now()`. One finding per block, text inside
+  closed quotes is not read.
+
 ```go
 // Bad: the comment is a changelog.
 // Get now uses the cache; previously, it went to the store (#123) changed.
@@ -75,5 +93,5 @@ needs a change verb before it is narration.
 Flags:
 
 - `-narration.disable` (default empty): comma-separated checks not to run,
-  `history` and `warnsign`. In golangci-lint it is the `narration.disable`
+  `history`, `warnsign`, `restate` and `hedge`. In golangci-lint it is the `narration.disable`
   setting.
