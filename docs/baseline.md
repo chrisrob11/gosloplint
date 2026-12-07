@@ -18,7 +18,10 @@ writes the same file. It also records the copies across packages that
 with the `-dupl.` flags it is passed, as `dupl:cross` under the package of
 the later copy. A copy within one package is counted once, as `dupl`, by the
 analyzer: `gosloplint dupl -baseline` holds those against the same `dupl`
-count, so the two never count one pair twice.
+count, so the two never count one pair twice. With `-exp` it also records
+the experimental [`gosloplint exp exports`](exp-command.md) findings, found
+with the `-exp.` flags, as `exp:exports`; `gosloplint exp exports
+-baseline` holds each package to that count.
 
 ```json
 {

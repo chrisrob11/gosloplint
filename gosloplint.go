@@ -45,7 +45,9 @@ func Analyzers() []*analysis.Analyzer {
 
 // Checks maps each analyzer's name to its checks, the categories of its
 // findings that a //gosloplint:ignore directive may name; nil for an
-// analyzer of one check.
+// analyzer of one check. It also names exp, the experimental commands of
+// `gosloplint exp`, which no analyzer runs, so their directives are known
+// and never judged stale.
 func Checks() map[string][]string {
 	out := map[string][]string{}
 	for _, a := range Analyzers() {
@@ -57,6 +59,7 @@ func Checks() map[string][]string {
 	out[fileplace.Analyzer.Name] = slices.Clone(fileplace.Rules)
 	out[narration.Analyzer.Name] = slices.Clone(narration.Checks)
 	out[steer.Analyzer.Name] = slices.Clone(steer.Checks)
+	out["exp"] = []string{"exports"}
 	return out
 }
 

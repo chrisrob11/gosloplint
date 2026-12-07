@@ -141,6 +141,33 @@ holds each package to its recorded `dupl:cross` count, which `gosloplint
 baseline` writes. [docs/dupl-command.md](docs/dupl-command.md) has its flags,
 output and the `dupl:cross` ignore directive.
 
+## Experimental (unstable)
+
+`gosloplint exp` holds whole-module checks still being measured: their
+output and flags may change between minor versions, and they are not in
+the default analyzer set or the golangci-lint plugin.
+
+```sh
+gosloplint exp exports -rank ./internal/...   # exports no other package uses
+golangci-lint run --output.text.print-issued-lines=false ./... | gosloplint exp rank
+```
+
+`exp exports` reports each exported func, type, var and const that no
+other package of the module uses, resolving uses through the type checker,
+so import aliases and dot imports count. A use from another package's test
+counts (a testing seam) unless `-tests=false`. It skips `main` packages,
+generated files, `//go:linkname` targets, types reached from a used symbol,
+types satisfying another package's interface, and members of an enum whose
+type other packages use. By default it reports only packages with an
+`internal` path element; `-all` widens it. Each finding carries its
+package's fan-in, how many module packages import it, at all and directly,
+and `-rank` orders by it. `exp rank` puts the same fan-in on any linter's
+`file:line:col: message` lines and sorts by it. A symbol used only through
+`reflect` or a decoder is a known false positive. The ignore directive
+(`exp:exports`) and the baseline (`gosloplint baseline -exp`) work on its
+findings. [docs/exp-command.md](docs/exp-command.md) has the rules and
+flags.
+
 ## Releases
 
 Each `vX.Y.Z` tag publishes a
