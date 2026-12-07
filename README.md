@@ -88,10 +88,12 @@ linters:
 | [emptyid](docs/analyzers/emptyid.md) | a guard on an empty ID whose body exits silently |
 | [emptyskip](docs/analyzers/emptyskip.md) | a test or subtest whose whole body is a skip |
 | [fileplace](docs/analyzers/fileplace.md) | code in the wrong file, and file names and sizes that say nothing about what a file holds |
-| [narration](docs/analyzers/narration.md) | comments that narrate how the code came to be, and a second warning marker in one declaration |
+| [narration](docs/analyzers/narration.md) | comments that narrate how the code came to be, a second warning marker in one declaration, a doc that restates its function's name, and hedges ("for now", "for simplicity") |
 | [selfassert](docs/analyzers/selfassert.md) | a test assertion that compares a value to itself |
+| [singletable](docs/analyzers/singletable.md) | a test that loops over a table of one case |
 | [steer](docs/analyzers/steer.md) | results typed `any` or an interface, an interface with one implementation, recursion with no depth bound, a second name for one function |
 | [testhelper](docs/analyzers/testhelper.md) | a `must*` test helper that hides an error from the call site |
+| [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file |
 | [vocab](docs/analyzers/vocab.md) | identifiers that contain a banned word |
 
 ## Suppressing one finding

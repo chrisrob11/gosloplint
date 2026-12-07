@@ -30,10 +30,10 @@ func TestNearMissesHeadersDirectivesAndGeneratedFilesAreClean(t *testing.T) {
 }
 
 func TestDisable(t *testing.T) {
-	a := narration.New(narration.Settings{Disable: []string{narration.History, narration.Warnsign}})
-	for _, pkg := range []string{"history", "warnsign"} {
+	a := narration.New(narration.Settings{Disable: narration.Checks})
+	for _, pkg := range []string{"history", "warnsign", "restate", "hedge"} {
 		if got := diagnostics(t, a, pkg); len(got) != 0 {
-			t.Errorf("both disabled, %s: %q", pkg, got)
+			t.Errorf("all disabled, %s: %q", pkg, got)
 		}
 	}
 	f := narration.Analyzer.Flags.Lookup("disable")
@@ -55,7 +55,7 @@ func TestDisable(t *testing.T) {
 }
 
 func TestBadSettings(t *testing.T) {
-	const want = `disable[0]: unknown check "histories" (known: history, warnsign)`
+	const want = `disable[0]: unknown check "histories" (known: history, warnsign, restate, hedge)`
 	s := narration.Settings{Disable: []string{"histories"}}
 	if err := s.Validate(); err == nil || err.Error() != want {
 		t.Errorf("Validate = %v, want %q", err, want)

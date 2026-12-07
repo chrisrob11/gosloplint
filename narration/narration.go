@@ -16,6 +16,15 @@
 //     method. One marker can say "a reader must not miss this"; a marker
 //     on every comment says nothing, so every marker after a unit's first
 //     is reported.
+//   - restate: a one-line doc comment "// Name verbs ..." whose verb is the
+//     name's leading word (SetRaw sets, ResetFailureCount sets) and whose
+//     other words are the name's own, or filler such as "the", "relative
+//     key", "back to zero": "// SetRaw sets the relative key."
+//   - hedge: a comment that admits the code is not the real thing: "for
+//     now", "for simplicity", "simplified version", "in a real
+//     implementation", "in production you would", "placeholder
+//     implementation", "not yet implemented". A bare "placeholder" is not
+//     one.
 //
 // Only comments are read, never string literals. Go directive lines
 // (//go:build, //nolint:x, //gosloplint:ignore) are not prose, and a
@@ -55,7 +64,7 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	phrases := historyPhrases()
 	a := &analysis.Analyzer{
 		Name: "narration",
-		Doc:  "narration: report comments that narrate a change's history instead of describing the code\n\nChecks: history (\"now uses\", \"was changed to\", \"per review\", ...) and warnsign (a second ⚠, WARNING:, NOTE: ... marker in one declaration). -disable turns checks off.",
+		Doc:  "narration: report comments that narrate a change's history instead of describing the code\n\nChecks: history (\"now uses\", \"was changed to\", \"per review\", ...) warnsign (a second ⚠, WARNING:, NOTE: ... marker in one declaration), restate (a one-line doc that repeats the name) and hedge (\"for now\", \"for simplicity\", ...). -disable turns checks off.",
 		URL:  "https://github.com/chrisrob11/gosloplint#narration",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {
@@ -72,11 +81,17 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 			if s.enabled(Warnsign) {
 				warnsign(pass, f)
 			}
+			if s.enabled(Restate) {
+				restate(pass, f)
+			}
+			if s.enabled(Hedge) {
+				hedge(pass, f)
+			}
 		}
 		return nil, nil
 	}
 	if withFlags {
-		a.Flags.Var(listflag.List{Items: &s.Disable}, "disable", "comma-separated checks not to run: history, warnsign")
+		a.Flags.Var(listflag.List{Items: &s.Disable}, "disable", "comma-separated checks not to run: history, warnsign, restate, hedge")
 	}
 	return a
 }

@@ -16,8 +16,10 @@ import (
 	"github.com/chrisrob11/gosloplint/fileplace"
 	"github.com/chrisrob11/gosloplint/narration"
 	"github.com/chrisrob11/gosloplint/selfassert"
+	"github.com/chrisrob11/gosloplint/singletable"
 	"github.com/chrisrob11/gosloplint/steer"
 	"github.com/chrisrob11/gosloplint/testhelper"
+	"github.com/chrisrob11/gosloplint/testsleep"
 	"github.com/chrisrob11/gosloplint/vocab"
 )
 
@@ -33,8 +35,10 @@ func Analyzers() []*analysis.Analyzer {
 		fileplace.Analyzer,
 		narration.Analyzer,
 		selfassert.Analyzer,
+		singletable.Analyzer,
 		steer.Analyzer,
 		testhelper.Analyzer,
+		testsleep.Analyzer,
 		vocab.Analyzer,
 	}
 }
