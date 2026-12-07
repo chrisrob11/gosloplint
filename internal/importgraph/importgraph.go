@@ -1,0 +1,110 @@
+// Package importgraph is a module's package import graph and each package's
+// fan-in: how many of the module's packages import it, directly and
+// transitively. A package imported by many others is expensive to change,
+// so its findings rank first.
+package importgraph
+
+import (
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+)
+
+// Graph is the import edges among one module's packages, built from their
+// production code: an import made only by a test does not make a package
+// depended upon.
+type Graph struct {
+	// importers maps a package path to the module packages importing it.
+	importers map[string][]string
+	// dirs maps a package's directory, symlinks resolved, to its path.
+	dirs map[string]string
+}
+
+// New is the graph of pkgs, a module's packages loaded with at least
+// packages.NeedName, NeedFiles and NeedImports. Test variants (an ID with
+// a " [" suffix) and the generated test mains are left out of the edges;
+// their directories still map to the package under test.
+func New(pkgs []*packages.Package) *Graph {
+	g := &Graph{importers: map[string][]string{}, dirs: map[string]string{}}
+	in := map[string]bool{}
+	for _, p := range pkgs {
+		if isBase(p) {
+			in[p.PkgPath] = true
+		}
+	}
+	for _, p := range pkgs {
+		if strings.HasSuffix(p.ID, ".test") {
+			continue
+		}
+		for _, files := range [][]string{p.GoFiles, p.OtherFiles, p.IgnoredFiles} {
+			for _, f := range files {
+				if dir := realDir(f); dir != "" {
+					if _, seen := g.dirs[dir]; !seen || isBase(p) {
+						g.dirs[dir] = strings.TrimSuffix(p.PkgPath, "_test")
+					}
+				}
+			}
+		}
+		if !isBase(p) {
+			continue
+		}
+		for path := range p.Imports {
+			if in[path] && path != p.PkgPath {
+				g.importers[path] = append(g.importers[path], p.PkgPath)
+			}
+		}
+	}
+	for _, list := range g.importers {
+		sort.Strings(list)
+	}
+	return g
+}
+
+// isBase reports whether p is a package's own build, not a test variant or
+// a test main.
+func isBase(p *packages.Package) bool {
+	return p.ID == p.PkgPath
+}
+
+// FanIn is how many module packages import path directly, and how many
+// import it at all, through any chain of imports.
+func (g *Graph) FanIn(path string) (direct, transitive int) {
+	seen := map[string]bool{path: true}
+	queue := []string{path}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		for _, imp := range g.importers[next] {
+			if !seen[imp] {
+				seen[imp] = true
+				queue = append(queue, imp)
+			}
+		}
+	}
+	return len(g.importers[path]), len(seen) - 1
+}
+
+// PackageOf is the path of the module package whose directory holds file,
+// a path absolute or relative to the working directory; false when no
+// package does.
+func (g *Graph) PackageOf(file string) (string, bool) {
+	p, ok := g.dirs[realDir(file)]
+	return p, ok
+}
+
+// realDir is the absolute directory of file with symlinks resolved, so a
+// path through /tmp and one through /private/tmp agree; "" when it cannot
+// be resolved.
+func realDir(file string) string {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return ""
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return ""
+	}
+	return dir
+}

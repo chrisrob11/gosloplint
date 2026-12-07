@@ -7,6 +7,7 @@
 // Two subcommands are not analyzers: `gosloplint dupl [packages]` reports
 // code copied across packages, which a per-package analysis pass cannot see,
 // and `gosloplint baseline [packages]` writes the baseline file.
+// `gosloplint exp <command>` holds the experimental whole-module checks.
 package main
 
 import (
@@ -30,6 +31,8 @@ func main() {
 			os.Exit(runDupl(os.Args[2:], os.Stdout, os.Stderr))
 		case "baseline":
 			os.Exit(runBaseline(analyzers, os.Args[2:], os.Stdout, os.Stderr))
+		case "exp":
+			os.Exit(runExp(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
 	}
 	path := flag.String("baseline", "", "a file written by gosloplint baseline: report a package's findings of a check only once they outnumber its count")

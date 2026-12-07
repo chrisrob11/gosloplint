@@ -1,0 +1,84 @@
+package importgraph
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/tools/go/packages"
+)
+
+// load writes a module, top imports mid imports leaf, and side imports leaf
+// only from its test; and loads it with tests.
+func load(t *testing.T) (string, []*packages.Package) {
+	t.Helper()
+	dir := t.TempDir()
+	for path, content := range map[string]string{
+		"go.mod":            "module example.com/m\n\ngo 1.22\n",
+		"leaf/leaf.go":      "package leaf\n\nfunc F() {}\n",
+		"leaf/leaf_test.go": "package leaf_test\n\nimport \"example.com/m/leaf\"\n\nvar _ = leaf.F\n",
+		"leaf/notes.txt":    "",
+		"mid/mid.go":        "package mid\n\nimport \"example.com/m/leaf\"\n\nvar _ = leaf.F\n",
+		"top/top.go":        "package top\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/m/mid\"\n)\n\nvar _ = fmt.Sprint\nvar _ = mid.X\n",
+		"mid/x.go":          "package mid\n\nvar X int\n",
+		"side/side.go":      "package side\n",
+		"side/side_test.go": "package side\n\nimport \"example.com/m/leaf\"\n\nvar _ = leaf.F\n",
+	} {
+		file := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedImports, Tests: true, Dir: dir}, "./...")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, pkgs
+}
+
+func TestFanIn(t *testing.T) {
+	_, pkgs := load(t)
+	g := New(pkgs)
+	for _, tc := range []struct {
+		path               string
+		direct, transitive int
+	}{
+		{"example.com/m/leaf", 1, 2}, // mid directly, top through mid; side's test does not count
+		{"example.com/m/mid", 1, 1},
+		{"example.com/m/top", 0, 0},
+		{"example.com/m/side", 0, 0},
+		{"fmt", 0, 0}, // outside the module
+	} {
+		if d, tr := g.FanIn(tc.path); d != tc.direct || tr != tc.transitive {
+			t.Errorf("FanIn(%s) = %d, %d, want %d, %d", tc.path, d, tr, tc.direct, tc.transitive)
+		}
+	}
+}
+
+func TestPackageOf(t *testing.T) {
+	dir, pkgs := load(t)
+	g := New(pkgs)
+	for file, want := range map[string]string{
+		"leaf/leaf.go":      "example.com/m/leaf",
+		"leaf/leaf_test.go": "example.com/m/leaf", // the external test package's file
+		"leaf/notes.txt":    "example.com/m/leaf",
+		"leaf/new.go":       "example.com/m/leaf", // a file the load did not see, in the package's directory
+		"side/side_test.go": "example.com/m/side",
+	} {
+		if got, ok := g.PackageOf(filepath.Join(dir, file)); !ok || got != want {
+			t.Errorf("PackageOf(%s) = %q, %v, want %q", file, got, ok, want)
+		}
+	}
+	for _, file := range []string{filepath.Join(dir, "go.mod"), filepath.Join(dir, "missing", "x.go")} {
+		if got, ok := g.PackageOf(file); ok {
+			t.Errorf("PackageOf(%s) = %q, want none", file, got)
+		}
+	}
+	t.Chdir(dir)
+	if got, ok := g.PackageOf("mid/mid.go"); !ok || got != "example.com/m/mid" {
+		t.Errorf("PackageOf a relative path = %q, %v, want example.com/m/mid", got, ok)
+	}
+}

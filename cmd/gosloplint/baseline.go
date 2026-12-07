@@ -15,13 +15,14 @@ import (
 	"github.com/chrisrob11/gosloplint/internal/clone"
 )
 
-const baselineUsage = `usage: gosloplint baseline [-o file] [analyzer flags] [packages]
+const baselineUsage = `usage: gosloplint baseline [-o file] [-exp] [analyzer flags] [packages]
 
 Runs every analyzer over the packages named (default ./...) and their tests,
 and writes each package's finding count per analyzer check to the file, for
 -baseline to hold, with the copies across packages gosloplint dupl reports,
 configured by the -dupl flags, as dupl:cross. Pass the analyzer flags the
-lint runs with. Flags:
+lint runs with. With -exp it also records gosloplint exp exports' findings,
+configured by the -exp. flags, as exp:exports. Flags:
 `
 
 // runBaseline is `gosloplint baseline`: it records the findings of
@@ -29,6 +30,9 @@ lint runs with. Flags:
 func runBaseline(analyzers []*analysis.Analyzer, args []string, stdout, stderr io.Writer) int {
 	fs, fail := subcommand("baseline", baselineUsage, stderr)
 	out := fs.String("o", baseline.DefaultFile, "the baseline file to write")
+	exp := fs.Bool("exp", false, "also record the experimental gosloplint exp exports findings, as exp:exports")
+	expCfg := exportsConfig{}
+	bindExportsFlags(fs, "exp.", &expCfg)
 	for _, a := range analyzers {
 		a.Flags.VisitAll(func(f *flag.Flag) {
 			fs.Var(f.Value, a.Name+"."+f.Name, f.Usage)
@@ -70,6 +74,19 @@ func runBaseline(analyzers []*analysis.Analyzer, args []string, stdout, stderr i
 	}
 	for pkg, n := range cross {
 		counts.Add(pkg, baseline.Key(dupl.Analyzer.Name, analysis.Diagnostic{Category: dupl.Cross}), n)
+	}
+	if *exp {
+		found, err := exportsOf(expCfg, fs.Args())
+		if err != nil {
+			return fail(err)
+		}
+		unused := map[string]int{}
+		for _, u := range found {
+			unused[u.pkg]++
+		}
+		for pkg, n := range unused {
+			counts.Add(pkg, baseline.Key(expName, analysis.Diagnostic{Category: exportsName}), n)
+		}
 	}
 	for _, keys := range counts {
 		for _, n := range keys {

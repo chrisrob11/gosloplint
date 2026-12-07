@@ -1,0 +1,84 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+)
+
+const expUsage = `usage: gosloplint exp <command> [flags] [args]
+
+Experimental checks over a whole module. Their output and flags may change
+between minor versions. Commands:
+
+	exports   exported symbols no other package in the module uses
+	rank      prefix file:line:col: findings on stdin with their package's fan-in, most depended upon first
+`
+
+// runExp is `gosloplint exp`, the experimental commands.
+func runExp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		_, _ = io.WriteString(stderr, expUsage)
+		return 2
+	}
+	switch args[0] {
+	case "exports":
+		return runExports(args[1:], stdout, stderr)
+	case "rank":
+		return runRank(args[1:], stdin, stdout, stderr)
+	}
+	_, _ = fmt.Fprintf(stderr, "gosloplint exp: unknown command %q\n%s", args[0], expUsage)
+	return 2
+}
+
+// loadModule loads every package of the module holding the working
+// directory, with mode and the build tags, and their tests if tests is set.
+// A package that fails to load is an error.
+func loadModule(mode packages.LoadMode, tests bool, tags string) ([]*packages.Package, error) {
+	root, err := moduleRoot()
+	if err != nil {
+		return nil, err
+	}
+	cfg := &packages.Config{Mode: mode, Tests: tests, Dir: root}
+	if tags != "" {
+		cfg.BuildFlags = []string{"-tags=" + tags}
+	}
+	pkgs, err := packages.Load(cfg, "./...")
+	if err != nil {
+		return nil, err
+	}
+	var errs []string
+	packages.Visit(pkgs, nil, func(p *packages.Package) {
+		for _, e := range p.Errors {
+			errs = append(errs, e.Error())
+		}
+	})
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("loading packages:\n\t%s", strings.Join(errs, "\n\t"))
+	}
+	return pkgs, nil
+}
+
+// moduleRoot is the directory of the go.mod at or above the working
+// directory.
+func moduleRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("no go.mod at or above the working directory")
+		}
+		dir = parent
+	}
+}
