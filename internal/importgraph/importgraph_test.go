@@ -3,6 +3,7 @@ package importgraph
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"golang.org/x/tools/go/packages"
@@ -54,6 +55,26 @@ func TestFanIn(t *testing.T) {
 	} {
 		if d, tr := g.FanIn(tc.path); d != tc.direct || tr != tc.transitive {
 			t.Errorf("FanIn(%s) = %d, %d, want %d, %d", tc.path, d, tr, tc.direct, tc.transitive)
+		}
+	}
+}
+
+func TestFanOutAndPackages(t *testing.T) {
+	_, pkgs := load(t)
+	g := New(pkgs)
+	want := []string{"example.com/m/leaf", "example.com/m/mid", "example.com/m/side", "example.com/m/top"}
+	if got := g.Packages(); !slices.Equal(got, want) {
+		t.Errorf("Packages() = %v, want %v", got, want)
+	}
+	for path, want := range map[string]int{
+		"example.com/m/top":  1, // mid; fmt is outside the module
+		"example.com/m/mid":  1,
+		"example.com/m/leaf": 0,
+		"example.com/m/side": 0, // its test's import does not count
+		"fmt":                0,
+	} {
+		if got := g.FanOut(path); got != want {
+			t.Errorf("FanOut(%s) = %d, want %d", path, got, want)
 		}
 	}
 }

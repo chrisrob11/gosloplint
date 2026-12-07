@@ -46,8 +46,9 @@ plugin disables it, so a run selecting analyzers by flag (`gosloplint
 -steer`) without comment leaves those unreported. Directives in generated files are not read. `gosloplint
 dupl` honours `dupl` and `dupl:cross` directives too, and the baseline
 counts only the findings no directive suppresses. The experimental
-[`gosloplint exp exports`](exp-command.md) honours `exp:exports`; no
-analyzer reports that check, so its directives are never judged stale.
+[`gosloplint exp`](exp-command.md) checks honour `exp:exports`,
+`exp:cohesion`, `exp:passthrough`, `exp:layer` and `exp:drift`; no analyzer
+reports those checks, so their directives are never judged stale.
 
 It is implemented once, as a wrapper around every analyzer's run, so it
 works wherever gosloplint runs: the binary, `go vet -vettool`, and the

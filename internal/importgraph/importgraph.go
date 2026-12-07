@@ -16,8 +16,9 @@ import (
 // production code: an import made only by a test does not make a package
 // depended upon.
 type Graph struct {
-	// importers maps a package path to the module packages importing it.
-	importers map[string][]string
+	// importers maps a package path to the module packages importing it,
+	// and imports to the module packages it imports.
+	importers, imports map[string][]string
 	// dirs maps a package's directory, symlinks resolved, to its path.
 	dirs map[string]string
 }
@@ -27,7 +28,7 @@ type Graph struct {
 // a " [" suffix) and the generated test mains are left out of the edges;
 // their directories still map to the package under test.
 func New(pkgs []*packages.Package) *Graph {
-	g := &Graph{importers: map[string][]string{}, dirs: map[string]string{}}
+	g := &Graph{importers: map[string][]string{}, imports: map[string][]string{}, dirs: map[string]string{}}
 	in := map[string]bool{}
 	for _, p := range pkgs {
 		if isBase(p) {
@@ -50,16 +51,36 @@ func New(pkgs []*packages.Package) *Graph {
 		if !isBase(p) {
 			continue
 		}
+		g.imports[p.PkgPath] = []string{}
 		for path := range p.Imports {
 			if in[path] && path != p.PkgPath {
 				g.importers[path] = append(g.importers[path], p.PkgPath)
+				g.imports[p.PkgPath] = append(g.imports[p.PkgPath], path)
 			}
 		}
 	}
 	for _, list := range g.importers {
 		sort.Strings(list)
 	}
+	for _, list := range g.imports {
+		sort.Strings(list)
+	}
 	return g
+}
+
+// Packages is the paths of the module's packages, sorted.
+func (g *Graph) Packages() []string {
+	out := make([]string, 0, len(g.imports))
+	for path := range g.imports {
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// FanOut is how many module packages path imports directly.
+func (g *Graph) FanOut(path string) int {
+	return len(g.imports[path])
 }
 
 // isBase reports whether p is a package's own build, not a test variant or
