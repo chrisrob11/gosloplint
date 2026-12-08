@@ -21,6 +21,7 @@ between minor versions. Commands:
 	drift     sites doing a job differently from the rest of their package
 	exports   exported symbols no other package in the module uses
 	rank      prefix file:line:col: findings on stdin with their package's fan-in, most depended upon first
+	structure unstable dependencies, hubs, type and file cycles, and package depth, as tables
 `
 
 // runExp is `gosloplint exp`, the experimental commands.
@@ -40,6 +41,8 @@ func runExp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runExports(args[1:], stdout, stderr)
 	case "rank":
 		return runRank(args[1:], stdin, stdout, stderr)
+	case "structure":
+		return runStructure(args[1:], stdout, stderr)
 	}
 	_, _ = fmt.Fprintf(stderr, "gosloplint exp: unknown command %q\n%s", args[0], expUsage)
 	return 2

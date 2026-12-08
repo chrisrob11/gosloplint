@@ -152,6 +152,7 @@ gosloplint exp exports -rank ./internal/...   # exports no other package uses
 gosloplint exp cohesion ./...                 # split types, pass-throughs, empty layers
 gosloplint exp drift ./...                    # one job done two ways in a package
 gosloplint exp distance                       # Martin's distance from the main sequence
+gosloplint exp structure                      # unstable deps, hubs, type and file cycles, depth
 golangci-lint run --output.text.print-issued-lines=false ./... | gosloplint exp rank
 ```
 
@@ -187,6 +188,17 @@ with no baseline. Go declares interfaces at the consumer, so A is near 0
 for most packages and the zone of pain is mostly concrete packages many
 import, kept to those with `-pain-ca` importers; a package held from both
 sides sits mid-table, visible only in its Ca and Ce.
+
+`exp structure` prints five tables with no baseline: packages whose
+imports are mostly less stable than themselves (Martin's Stable
+Dependencies Principle), hubs with Ca and Ce both at the p90, strongly
+connected named types (3 or more) and files (4 or more) inside one
+package, and depth, statements over interface cost, shallowest first.
+Depth is easy to game (split a func, merge two params) and measures
+nothing on its own: a package of types or constants is shallow by
+design. Read it beside the pass-through count in the same row, from
+`exp cohesion`: a shallow package whose exported funcs mostly forward
+their parameters is the strong signal.
 [docs/exp-command.md](docs/exp-command.md) has the rules and flags.
 
 ## Releases
