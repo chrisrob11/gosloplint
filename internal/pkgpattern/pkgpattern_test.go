@@ -17,7 +17,7 @@ func TestMatch(t *testing.T) {
 		{"example.com/x/...", "example.com/x/y/z", true},
 		{"example.com/x/...", "example.com/xy", false},
 		{".../plan", "example.com/internal/plan", true},
-		{".../plan", "example.com/internal/planner", false},
+		{".../log", "example.com/internal/logger", false},
 		{"...", "anything/at/all", true},
 		{"a.b", "aXb", false},
 	} {

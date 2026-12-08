@@ -46,12 +46,12 @@ Checks:
   order. Export the one function instead of keeping two names for it.
 - `alias`: any other function whose whole body is such a call to another
   function of the same package, or a method's to another method of the same
-  receiver. `func IsReservedRelation(id RelationID) bool { return
-  IsReserved(id) }` is two names to keep in step: call the original.
+  receiver. `func IsBlockedUser(id UserID) bool { return
+  IsBlocked(id) }` is two names to keep in step: call the original.
 
 Both forwarder checks need the two signatures identical (`types.Identical`,
 parameter names aside, the callee's as the call instantiates it, so a
-generic `IsReserved[T ~int64]` called with a `RelationID` counts) and every
+generic `IsBlocked[T ~int64]` called with a `UserID` counts) and every
 argument to be the parameter in its position, the variadic one spread: a
 conversion, a constant, a reordering, or a call's results passed as the
 arguments is an adapter, not a second name. Not reported:

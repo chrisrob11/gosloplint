@@ -12,17 +12,17 @@ import (
 
 // Reported: the two compared arguments are one expression written twice.
 func TestSelfCompareArgs(t *testing.T) {
-	assert.Equal(t, Database("db", "t"), Database("db", "t")) // want `assert.Equal compares Database\("db", "t"\) to itself`
+	assert.Equal(t, Join("x", "y"), Join("x", "y")) // want `assert.Equal compares Join\("x", "y"\) to itself`
 }
 
 // Reported: formatting does not make two expressions different.
 func TestSelfCompareFormatting(t *testing.T) {
-	require.Equal(t, Database("db", "t"), Database("db", "t")) // want `require.Equal compares Database\("db", "t"\) to itself`
+	require.Equal(t, Join("x", "y"), Join("x", "y")) // want `require.Equal compares Join\("x", "y"\) to itself`
 }
 
 // Reported: every equality assertion, not only Equal.
 func TestSelfCompareVariants(t *testing.T) {
-	x := Database("a", "b")
+	x := Join("a", "b")
 	assert.Equalf(t, x, x, "msg")   // want `assert.Equalf compares x to itself`
 	assert.EqualValues(t, x, x)     // want `assert.EqualValues compares x to itself`
 	assert.Same(t, &x, &x)          // want `assert.Same compares &x to itself`
@@ -35,13 +35,13 @@ func TestSelfCompareVariants(t *testing.T) {
 func TestSelfCompareMethodForm(t *testing.T) {
 	is := assert.New(t)
 	must := require.New(t)
-	is.Equal(Database("db", "t"), Database("db", "t"))   // want `assert.Equal compares Database\("db", "t"\) to itself`
-	must.Equal(Database("db", "t"), Database("db", "t")) // want `require.Equal compares Database\("db", "t"\) to itself`
+	is.Equal(Join("x", "y"), Join("x", "y"))   // want `assert.Equal compares Join\("x", "y"\) to itself`
+	must.Equal(Join("x", "y"), Join("x", "y")) // want `require.Equal compares Join\("x", "y"\) to itself`
 }
 
 // Reported: the same in an if, with == and with !=.
 func TestSelfCompareBinary(t *testing.T) {
-	if Database("db", "t") == Database("db", "t") { // want `== compares Database\("db", "t"\) to itself`
+	if Join("x", "y") == Join("x", "y") { // want `== compares Join\("x", "y"\) to itself`
 		t.Error("unreachable")
 	}
 	n := len("x")
@@ -53,18 +53,18 @@ func TestSelfCompareBinary(t *testing.T) {
 // Reported: two names, one initialiser, compared through an index expression
 // rather than directly.
 func TestAliasedInitViaIndex(t *testing.T) {
-	plain := columnarFamily("root", Database("db", "t"))
-	empty := columnarFamily("root", Database("db", "t"))
+	plain := familyOf("root", Join("x", "y"))
+	empty := familyOf("root", Join("x", "y"))
 	for name := range plain {
-		assert.Equal(t, plain[name], empty[name]) // want `assert.Equal compares plain and empty, which hold the same initialiser columnarFamily`
+		assert.Equal(t, plain[name], empty[name]) // want `assert.Equal compares plain and empty, which hold the same initialiser familyOf`
 	}
 }
 
 // Reported: the aliased shape compared with == and declared with var.
 func TestAliasedInitBinary(t *testing.T) {
-	var a = Database("db", "t")
-	var b = Database("db", "t")
-	if a == b { // want `== compares a and b, which hold the same initialiser Database`
+	var a = Join("x", "y")
+	var b = Join("x", "y")
+	if a == b { // want `== compares a and b, which hold the same initialiser Join`
 		return
 	}
 	t.Error("unreachable")
@@ -209,8 +209,8 @@ func TestSnapshotInASubtest(t *testing.T) {
 
 // Not reported: a call in the loop body before the comparison.
 func TestSnapshotNestedCall(t *testing.T) {
-	plain := columnarFamily("root", Database("db", "t"))
-	other := columnarFamily("root", Database("db", "t"))
+	plain := familyOf("root", Join("x", "y"))
+	other := familyOf("root", Join("x", "y"))
 	for name := range plain {
 		rewrite(name)
 		assert.Equal(t, plain[name], other[name])

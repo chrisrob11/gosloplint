@@ -83,7 +83,7 @@ var _ = s
 // Placeholder returns the versionstamp placeholder bytes.
 func Placeholder() {}
 
-// Now returns the clock's time, as it is read for now() in SQL.
+// Now returns the clock's time, as a template reads now().
 func Now() {}
 
 // Known lists what is known for nowhere else, and "for now" quoted.
