@@ -16,6 +16,9 @@ const expUsage = `usage: gosloplint exp <command> [flags] [args]
 Experimental checks over a whole module. Their output and flags may change
 between minor versions. Commands:
 
+	cohesion  types of unrelated method groups, pass-through funcs, and layers of them
+	distance  each package's distance from the main sequence, as a table
+	drift     sites doing a job differently from the rest of their package
 	exports   exported symbols no other package in the module uses
 	rank      prefix file:line:col: findings on stdin with their package's fan-in, most depended upon first
 `
@@ -27,6 +30,12 @@ func runExp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case cohesionName:
+		return runCohesion(args[1:], stdout, stderr)
+	case "distance":
+		return runDistance(args[1:], stdout, stderr)
+	case driftName:
+		return runDrift(args[1:], stdout, stderr)
 	case "exports":
 		return runExports(args[1:], stdout, stderr)
 	case "rank":

@@ -57,6 +57,113 @@ flags, as `-exp.tests=false`). With a baseline the check is a ratchet: a
 new export without an outside user fails, and the message says to unexport
 it or add the caller in the same change.
 
+## `gosloplint exp cohesion`
+
+```sh
+gosloplint exp cohesion ./internal/...
+gosloplint exp cohesion -layer-share 0.6 -layer-min 6
+```
+
+Three checks, each with its own `exp:<check>` name for the directive and
+the baseline. It takes `-rank`, `-baseline` and `-tags` as `exp exports`
+does, prints findings in the same form with their package's fan-in, and
+exits 1 on findings, 0 when clean and 2 on an error. Generated and test
+files are skipped.
+
+`exp:cohesion` reports a type whose methods fall into groups that share no
+field and never call each other: LCOM4, the connected components of the
+graph whose nodes are the type's methods and fields, with an edge from a
+method to each field it touches and each method of the type it calls. A
+use of the whole receiver (`*r`, passing `r` on) touches every field. The
+finding lists the groups, `{A, B} {C, D}`, and says to split the type.
+Left out, so that a type is not split on noise:
+
+- a method touching nothing of its receiver;
+- a group touching no field (methods that only call each other);
+- a group of one-statement accessors, `return r.f` or `r.f = v`: a getter
+  or setter is no second responsibility;
+- a generated type;
+- a type with fewer than two groups of `-group-min` methods (default 2).
+
+`exp:passthrough` reports a func or method whose body is one call that
+passes each of its parameters, unchanged and once, to a declared function
+and returns its results (or a call with no results): `func f(a, b T) U {
+return g(b, a) }`. Reordering counts; a changed, dropped, repeated or
+computed argument does not. Not reported:
+
+- an exported func over an unexported one or one of the standard library:
+  the export names a job its callers need not know who does;
+- a call on a value the func holds rather than receives: a field, an
+  embedded field or a package variable (`r.store.Get(k)`, `def.Get(k)`),
+  since its callers cannot reach the value;
+- a call passing the receiver on as an argument (double dispatch);
+- a func in a file with a `//go:build` line: a platform shim;
+- an adapter: a method implementing a method of an interface its type
+  satisfies, forwarding to something other than a method of its own type.
+
+`exp:layer` reports a package where more than `-layer-share` (default 0.5)
+of its exported funcs are pass-throughs, with at least `-layer-min`
+(default 4) exported funcs: a layer that adds nothing. It is reported at
+the package clause of the file holding the package doc.
+
+Known gaps: a composition root (a type wiring several services together)
+and a set of parallel registries kept in one type form honest LCOM4 groups
+and are reported; suppress them with the directive. A func named for a
+spec or an API that wraps another non-standard func is a pass-through by
+shape.
+
+## `gosloplint exp drift`
+
+```sh
+gosloplint exp drift ./...
+gosloplint exp drift -drift-share 0.1 -drift-min 10
+```
+
+Reports code doing one job in a different form from the rest of its
+package, as `exp:drift`, in the same output and exit codes as `exp
+cohesion`. Two cases:
+
+- constant errors: a `fmt.Errorf("...")` with one argument and no verb,
+  inside a func, in a package building its other constant errors with
+  `errors.New`, when the `fmt.Errorf` sites are under `-drift-share`
+  (default 0.2) of at least `-drift-min` (default 5) constant errors. The
+  other way round is not reported: `errors.New` is the form for a
+  constant message.
+- sentinels: a constant error built afresh with the message of a
+  package-level `var` the package declares (`errors.New("gone")` beside
+  `var ErrGone = errors.New("gone")`): `errors.Is` cannot match it.
+
+Cases measured and dropped, because they were under 80% precision: an
+`errors.New` minority (recommending `fmt.Errorf`) and constructors
+(`NewX(...)` against `&X{...}`). Option funcs against a config struct and
+custom error types were not built.
+
+## `gosloplint exp distance`
+
+```sh
+gosloplint exp distance
+gosloplint exp distance -zone 0.5 -pain-ca 5 ./internal/...
+```
+
+Prints Martin's distance from the main sequence for each package, farthest
+first, as a table: Ca and Ce (the module's packages importing it and
+imported by it), instability `I = Ce/(Ca+Ce)`, abstractness `A`, its
+exported interfaces over its exported types (with the counts), and
+`D = |A + I - 1|`. A package at least `-zone` (default 0.7) from the
+sequence is marked `pain` when below it (concrete and depended upon) and
+imported by at least `-pain-ca` (default 3) packages, and `useless` when
+above it. Ties go to the most imported; a package with no edges has no I
+and is listed last. It is a report: there are no findings, no baseline,
+and it exits 0 unless it fails.
+
+Read it with care. Go declares interfaces where they are consumed, so a
+well-layered provider package has A near 0 and lands in the zone of pain
+when many packages import it; `-pain-ca` keeps the leaves imported once
+out of it, and what is left is the concrete packages much of the module
+depends on, where a change ripples furthest. D cannot see a package held
+from both sides, imported by many and importing many: its I is near 0.5
+and its D mid-table. The Ca and Ce columns show that one: both high.
+
 ## `gosloplint exp rank`
 
 ```sh

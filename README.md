@@ -149,6 +149,9 @@ the default analyzer set or the golangci-lint plugin.
 
 ```sh
 gosloplint exp exports -rank ./internal/...   # exports no other package uses
+gosloplint exp cohesion ./...                 # split types, pass-throughs, empty layers
+gosloplint exp drift ./...                    # one job done two ways in a package
+gosloplint exp distance                       # Martin's distance from the main sequence
 golangci-lint run --output.text.print-issued-lines=false ./... | gosloplint exp rank
 ```
 
@@ -165,8 +168,26 @@ and `-rank` orders by it. `exp rank` puts the same fan-in on any linter's
 `file:line:col: message` lines and sorts by it. A symbol used only through
 `reflect` or a decoder is a known false positive. The ignore directive
 (`exp:exports`) and the baseline (`gosloplint baseline -exp`) work on its
-findings. [docs/exp-command.md](docs/exp-command.md) has the rules and
-flags.
+findings.
+
+`exp cohesion` reports a type whose methods split into groups sharing no
+field and no call (LCOM4), leaving out accessors, methods ignoring their
+receiver and groups touching no field (`exp:cohesion`); a func that only
+passes its parameters to another (`exp:passthrough`), except an exported
+face of an unexported or standard func, a call on a held field or
+variable, double dispatch, a build-tagged shim and an adapter implementing
+an interface its type satisfies; and a package more than half
+pass-throughs (`exp:layer`). `exp drift` reports a constant
+`fmt.Errorf("...")` in a package that builds its other constant errors
+with `errors.New`, and a sentinel's message built afresh, which
+`errors.Is` cannot match (`exp:drift`); constructor and option drift were
+measured under 80% precision and dropped. Both take the directive and the
+baseline. `exp distance` prints each package's Ca, Ce, I, A and D, a report
+with no baseline. Go declares interfaces at the consumer, so A is near 0
+for most packages and the zone of pain is mostly concrete packages many
+import, kept to those with `-pain-ca` importers; a package held from both
+sides sits mid-table, visible only in its Ca and Ce.
+[docs/exp-command.md](docs/exp-command.md) has the rules and flags.
 
 ## Releases
 

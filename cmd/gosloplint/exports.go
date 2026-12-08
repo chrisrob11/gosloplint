@@ -10,12 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 
-	"github.com/chrisrob11/gosloplint/internal/baseline"
 	"github.com/chrisrob11/gosloplint/internal/ignore"
-	"github.com/chrisrob11/gosloplint/internal/importgraph"
 )
 
 // The names a //gosloplint:ignore directive and the baseline give the
@@ -44,108 +41,37 @@ findings, 0 when clean and 2 on an error. Flags:
 type exportsConfig struct {
 	all   bool
 	tests bool
-	tags  string
 }
 
 // bindExportsFlags binds cfg to fs, each flag name prefixed with prefix.
 func bindExportsFlags(fs *flag.FlagSet, prefix string, cfg *exportsConfig) {
 	fs.BoolVar(&cfg.all, prefix+"all", false, "report every package, not only those with an internal element in their path, which nothing outside the module can import")
 	fs.BoolVar(&cfg.tests, prefix+"tests", true, "count a use from another package's tests; false also reports the symbols only tests use, the testing seams")
-	fs.StringVar(&cfg.tags, prefix+"tags", "", "build tags to load the module with, comma separated")
+}
+
+// exportsCheck binds the flags of exp exports to fs and returns its check.
+func exportsCheck(fs *flag.FlagSet, prefix string) expCheck {
+	cfg := &exportsConfig{}
+	bindExportsFlags(fs, prefix, cfg)
+	return func(pkgs []*packages.Package, want map[string]bool) []expFinding {
+		return unusedExports(pkgs, *cfg, want)
+	}
 }
 
 // runExports is `gosloplint exp exports`.
 func runExports(args []string, stdout, stderr io.Writer) int {
-	fs, fail := subcommand("exp exports", exportsUsage, stderr)
-	cfg := exportsConfig{}
-	bindExportsFlags(fs, "", &cfg)
-	rank := fs.Bool("rank", false, "order the findings by their package's fan-in, most depended upon first")
-	file := fs.String("baseline", "", "a file written by gosloplint baseline -exp: report a package's findings only once they outnumber its exp:exports count")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	var counts baseline.Counts
-	if *file != "" {
-		var err error
-		if counts, err = baseline.Read(*file); err != nil {
-			return fail(err)
-		}
-	}
-	found, err := exportsOf(cfg, fs.Args())
-	if err != nil {
-		return fail(err)
-	}
-	if *rank {
-		slices.SortStableFunc(found, func(a, b unusedExport) int {
-			if a.fanIn != b.fanIn {
-				return b.fanIn - a.fanIn
-			}
-			return b.direct - a.direct
-		})
-	}
-	shown, notes := make([]bool, len(found)), make([]string, len(found))
-	byPkg := map[string][]int{}
-	for i, u := range found {
-		byPkg[u.pkg] = append(byPkg[u.pkg], i)
-	}
-	key := baseline.Key(expName, analysis.Diagnostic{Category: exportsName})
-	for pkg, idx := range byPkg {
-		baseline.Filter(counts[pkg], slices.Repeat([]string{key}, len(idx)), func(j int, note string) { shown[idx[j]], notes[idx[j]] = true, note })
-	}
-	var b strings.Builder
-	reported := 0
-	for i, u := range found {
-		if shown[i] {
-			reported++
-			fmt.Fprintf(&b, "%s:%d:%d: %s%s\n", rel(u.pos.Filename), u.pos.Line, u.pos.Column, u.message(), notes[i])
-		}
-	}
-	if _, err := io.WriteString(stdout, b.String()); err != nil {
-		return fail(err)
-	}
-	if reported > 0 {
-		return 1
-	}
-	return 0
+	return runFindings(exportsName, exportsUsage, args, stdout, stderr, true, func(fs *flag.FlagSet) expCheck {
+		return exportsCheck(fs, "")
+	})
 }
 
-// exportsOf loads the module and returns its unused exports under cfg in
-// the packages patterns match, every package when there are none.
-func exportsOf(cfg exportsConfig, patterns []string) ([]unusedExport, error) {
-	var want map[string]bool
-	if len(patterns) > 0 {
-		named, err := load(packages.NeedName, false, patterns)
-		if err != nil {
-			return nil, err
-		}
-		want = map[string]bool{}
-		for _, p := range named {
-			want[p.PkgPath] = true
-		}
+// exportMessage is the finding for an exported kind name no other package
+// uses, testOnly when other packages' tests use it.
+func exportMessage(kind, name string, testOnly bool) string {
+	if testOnly {
+		return fmt.Sprintf("exported %s %s is used outside its package only by tests: unexport it and test it from inside, or add the production caller in the same change", kind, name)
 	}
-	pkgs, err := loadModule(packages.LoadAllSyntax, true, cfg.tags)
-	if err != nil {
-		return nil, err
-	}
-	return unusedExports(pkgs, cfg, want), nil
-}
-
-// unusedExport is one exported symbol no other package uses: pkg declares
-// it, testOnly when other packages' tests use it, and direct and fanIn are
-// pkg's fan-in.
-type unusedExport struct {
-	pkg, kind, name string
-	pos             token.Position
-	testOnly        bool
-	direct, fanIn   int
-}
-
-func (u unusedExport) message() string {
-	rank := fmt.Sprintf(" (fan-in %d, %d direct)", u.fanIn, u.direct)
-	if u.testOnly {
-		return fmt.Sprintf("exported %s %s is used outside its package only by tests: unexport it and test it from inside, or add the production caller in the same change%s", u.kind, u.name, rank)
-	}
-	return fmt.Sprintf("exported %s %s has no user outside its package: unexport it, or add the caller in the same change%s", u.kind, u.name, rank)
+	return fmt.Sprintf("exported %s %s has no user outside its package: unexport it, or add the caller in the same change", kind, name)
 }
 
 // symbol names a package-level object across the builds of its package: a
@@ -153,9 +79,8 @@ func (u unusedExport) message() string {
 type symbol struct{ pkg, name string }
 
 // unusedExports is the unused exports of pkgs, the module's packages loaded
-// with syntax, types and tests, in the packages want holds (all when nil),
-// ordered by position.
-func unusedExports(pkgs []*packages.Package, cfg exportsConfig, want map[string]bool) []unusedExport {
+// with syntax, types and tests, in the packages want holds (all when nil).
+func unusedExports(pkgs []*packages.Package, cfg exportsConfig, want map[string]bool) []expFinding {
 	base := map[string]*packages.Package{}
 	for _, p := range pkgs {
 		if p.ID == p.PkgPath {
@@ -167,8 +92,7 @@ func unusedExports(pkgs []*packages.Package, cfg exportsConfig, want map[string]
 	usedByTests := reachable(base, append(prod, test...))
 	linked := linknamed(pkgs)
 	ifaces := interfacesByMethod(base)
-	graph := importgraph.New(pkgs)
-	var out []unusedExport
+	var out []expFinding
 	for _, path := range slices.Sorted(func(yield func(string) bool) {
 		for path := range base {
 			if !yield(path) {
@@ -180,7 +104,6 @@ func unusedExports(pkgs []*packages.Package, cfg exportsConfig, want map[string]
 		if p.Name == "main" || want != nil && !want[path] || !cfg.all && !slices.Contains(strings.Split(path, "/"), "internal") {
 			continue
 		}
-		direct, fanIn := graph.FanIn(path)
 		for _, f := range p.Syntax {
 			if ast.IsGenerated(f) {
 				continue
@@ -195,22 +118,14 @@ func unusedExports(pkgs []*packages.Package, cfg exportsConfig, want map[string]
 					continue
 				case enum != symbol{} && (used[enum] || cfg.tests && usedByTests[enum]):
 					continue
-				case slices.ContainsFunc(dirs, func(d *ignore.Directive) bool {
-					return d.Analyzer == expName && d.Covers(p.Fset, exportsName, id.Pos())
-				}):
+				case ignored(p.Fset, dirs, exportsName, id.Pos()):
 					continue
 				}
-				out = append(out, unusedExport{pkg: path, kind: kindOf(obj), name: id.Name, pos: p.Fset.Position(id.Pos()),
-					testOnly: usedByTests[s], direct: direct, fanIn: fanIn})
+				out = append(out, expFinding{pkg: path, check: exportsName, msg: exportMessage(kindOf(obj), id.Name, usedByTests[s]),
+					pos: p.Fset.Position(id.Pos())})
 			}
 		}
 	}
-	slices.SortStableFunc(out, func(a, b unusedExport) int {
-		if c := strings.Compare(a.pos.Filename, b.pos.Filename); c != 0 {
-			return c
-		}
-		return a.pos.Offset - b.pos.Offset
-	})
 	return out
 }
 

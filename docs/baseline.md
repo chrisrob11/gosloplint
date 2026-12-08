@@ -19,9 +19,10 @@ with the `-dupl.` flags it is passed, as `dupl:cross` under the package of
 the later copy. A copy within one package is counted once, as `dupl`, by the
 analyzer: `gosloplint dupl -baseline` holds those against the same `dupl`
 count, so the two never count one pair twice. With `-exp` it also records
-the experimental [`gosloplint exp exports`](exp-command.md) findings, found
-with the `-exp.` flags, as `exp:exports`; `gosloplint exp exports
--baseline` holds each package to that count.
+the findings of the experimental [`gosloplint exp`](exp-command.md)
+exports, cohesion and drift, found with the `-exp.` flags, as
+`exp:exports`, `exp:cohesion`, `exp:passthrough`, `exp:layer` and
+`exp:drift`; each command's `-baseline` holds each package to those counts.
 
 ```json
 {
