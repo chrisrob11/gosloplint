@@ -6,14 +6,14 @@ name, appears in the count and reads as coverage, while running nothing.
 
 ```go
 // Bad: green, and tests nothing.
-func TestSnapshotRead(t *testing.T) {
-	t.Skip("needs a live database")
+func TestUploadResumes(t *testing.T) {
+	t.Skip("needs a live server")
 }
 
 // Good: a gated test with a body, or pending work behind the skip.
-func TestSnapshotRead(t *testing.T) {
+func TestUploadResumes(t *testing.T) {
 	if testing.Short() {
-		t.Skip("needs a live database")
+		t.Skip("needs a live server")
 	}
 	db := openDB(t)
 	// ...

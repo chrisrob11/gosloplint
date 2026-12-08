@@ -77,7 +77,7 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                grab-bag: [util, utils, helpers, misc]
                # Per rule, import path patterns or file name globs it skips.
                exempt:
-                 testname: [example.com/app/internal/sqltest/...]
+                 testname: [example.com/app/internal/e2e/...]
                  receiver: ["*_gen.go"]
              narration:
                # Checks to turn off: history, warnsign, restate, hedge.

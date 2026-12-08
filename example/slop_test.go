@@ -2,8 +2,8 @@ package slop
 
 import "testing"
 
-func TestSnapshotRead(t *testing.T) {
-	t.Skip("needs a live database")
+func TestUploadResumes(t *testing.T) {
+	t.Skip("needs a live server")
 }
 
 func TestQuery(t *testing.T) {

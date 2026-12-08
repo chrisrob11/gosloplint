@@ -1,8 +1,8 @@
 package a
 
-func Database(a, b string) string { return a + b }
+func Join(a, b string) string { return a + b }
 
-func columnarFamily(root string, s string) map[string]string {
+func familyOf(root string, s string) map[string]string {
 	return map[string]string{"cq": root + s}
 }
 

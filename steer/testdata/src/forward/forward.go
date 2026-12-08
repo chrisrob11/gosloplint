@@ -26,15 +26,15 @@ func (c *Conn) Close() { c.close() } // want `twin-wrapper: Conn.Close only call
 func (c *Conn) close() { c.open = false }
 
 // ResolveUncached keeps its camel case after the first letter.
-func ResolveUncached(schema, name string) (int, error) { return resolveUncached(schema, name) } // want `twin-wrapper: ResolveUncached only calls resolveUncached`
+func ResolveUncached(dir, name string) (int, error) { return resolveUncached(dir, name) } // want `twin-wrapper: ResolveUncached only calls resolveUncached`
 
-func resolveUncached(schema, name string) (int, error) { return len(schema + name), nil }
+func resolveUncached(dir, name string) (int, error) { return len(dir + name), nil }
 
 func Join(sep string, parts ...string) string { return join(sep, parts...) } // want `twin-wrapper: Join only calls join`
 
 func join(sep string, parts ...string) string { return sep + parts[0] }
 
-func IsReservedRelation(id int) bool { return IsReserved(id) } // want `alias: IsReservedRelation only calls IsReserved, of the same signature, with its own parameters: call the original; a second name`
+func IsReservedPort(id int) bool { return IsReserved(id) } // want `alias: IsReservedPort only calls IsReserved, of the same signature, with its own parameters: call the original; a second name`
 
 func IsReserved(id int) bool { return id < 100 }
 

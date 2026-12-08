@@ -3,8 +3,8 @@ package a
 import "testing"
 
 // Reported: a name, and nothing behind it.
-func TestSnapshotRead(t *testing.T) {
-	t.Skip("requires a live database; see the integration tests") // want `TestSnapshotRead: test body is only a skip`
+func TestUploadResumes(t *testing.T) {
+	t.Skip("requires a live server; see the integration tests") // want `TestUploadResumes: test body is only a skip`
 }
 
 // Every skip spelling is the same defect.
