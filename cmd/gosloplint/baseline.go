@@ -22,7 +22,7 @@ and writes each package's finding count per analyzer check to the file, for
 -baseline to hold, with the copies across packages gosloplint dupl reports,
 configured by the -dupl flags, as dupl:cross. Pass the analyzer flags the
 lint runs with. With -exp it also records the findings of the experimental
-gosloplint exp exports, cohesion and drift, configured by the -exp. flags,
+gosloplint exp exports, cohesion, drift and sloppy, configured by the -exp. flags,
 as exp:<check>. Flags:
 `
 
@@ -31,9 +31,9 @@ as exp:<check>. Flags:
 func runBaseline(analyzers []*analysis.Analyzer, args []string, stdout, stderr io.Writer) int {
 	fs, fail := subcommand("baseline", baselineUsage, stderr)
 	out := fs.String("o", baseline.DefaultFile, "the baseline file to write")
-	exp := fs.Bool("exp", false, "also record the findings of the experimental gosloplint exp exports, cohesion and drift, as exp:<check>")
+	exp := fs.Bool("exp", false, "also record the findings of the experimental gosloplint exp exports, cohesion, drift and sloppy, as exp:<check>")
 	expTags := fs.String("exp.tags", "", "build tags to load the module with for -exp, comma separated")
-	expChecks := []expCheck{exportsCheck(fs, "exp."), cohesionCheck(fs, "exp."), driftCheck(fs, "exp.")}
+	expChecks := []expCheck{exportsCheck(fs, "exp."), cohesionCheck(fs, "exp."), driftCheck(fs, "exp."), sloppyCheck(fs, "exp.")}
 	for _, a := range analyzers {
 		a.Flags.VisitAll(func(f *flag.Flag) {
 			fs.Var(f.Value, a.Name+"."+f.Name, f.Usage)
