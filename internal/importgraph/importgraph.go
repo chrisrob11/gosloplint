@@ -6,6 +6,7 @@ package importgraph
 
 import (
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -81,6 +82,16 @@ func (g *Graph) Packages() []string {
 // FanOut is how many module packages path imports directly.
 func (g *Graph) FanOut(path string) int {
 	return len(g.imports[path])
+}
+
+// Imports is the module packages path imports directly, sorted.
+func (g *Graph) Imports(path string) []string {
+	return slices.Clone(g.imports[path])
+}
+
+// Importers is the module packages importing path directly, sorted.
+func (g *Graph) Importers(path string) []string {
+	return slices.Clone(g.importers[path])
 }
 
 // isBase reports whether p is a package's own build, not a test variant or

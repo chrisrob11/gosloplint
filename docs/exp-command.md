@@ -164,6 +164,56 @@ depends on, where a change ripples furthest. D cannot see a package held
 from both sides, imported by many and importing many: its I is near 0.5
 and its D mid-table. The Ca and Ce columns show that one: both high.
 
+## `gosloplint exp structure`
+
+```sh
+gosloplint exp structure
+gosloplint exp structure -json -hub-pct 80 ./internal/...
+```
+
+Prints five tables over the module's packages (or those named); `-json`
+prints the same as one object. It is a report: no findings, no baseline,
+and it exits 0 unless it fails. Test and generated files are skipped.
+
+- **unstable**: a package with at least `-unstable-min` (default 3) module
+  imports, more than `-unstable-share` (default 0.3) of which have a
+  higher instability `I = Ce/(Ca+Ce)` than its own. Each such edge is
+  listed with both I values. This is Martin's Stable Dependencies
+  Principle: a package others lean on should not lean on packages that
+  change more readily than it does.
+- **hubs**: a package whose Ca and Ce are both at or above the
+  `-hub-pct` (default 90) nearest-rank percentile of the module's
+  packages, and at least 1, with its three most imported importers and
+  imports. A hub is held from both sides, the package `exp distance`
+  puts mid-table.
+- **types**: the strongly connected named types of one package with at
+  least `-type-cycle` (default 3) members. An edge runs from a type to
+  each type of the same package in its underlying type (fields,
+  embedded types, elements, keys, func signatures) and in its methods'
+  parameters and results. A pair is left out: a node and its list.
+- **files**: the strongly connected files of one package with at least
+  `-file-cycle` (default 4) members, an edge running from a file to
+  each file declaring a symbol it uses.
+- **depth**: statements over interface cost, shallowest first.
+  Statements are the non-test statements, blocks not counted. Interface
+  cost is, over the exported funcs and methods, their parameters plus
+  results, plus 1 for each exported type, var and const, plus each
+  exported struct field and each exported interface method's
+  parameters and results. A package with no interface is listed last
+  with no depth; main packages are left out. The row also carries how
+  many of the package's exported funcs and methods are pass-throughs,
+  as `exp cohesion` defines them.
+
+Depth is Ousterhout's deep-versus-shallow module put as a number, and
+the number is weak. It is easy to game: splitting a func adds
+statements to no one's benefit and folding params into a struct cuts
+the cost without changing the interface. It measures nothing on its
+own: a package of types, errors or constants is shallow by design, and
+a large private engine behind one func is deep whether or not it is
+good. Use it beside the pass-through column: a shallow package whose
+exported funcs mostly forward to another is a layer adding interface
+without hiding anything, which is the signal worth acting on.
+
 ## `gosloplint exp rank`
 
 ```sh
