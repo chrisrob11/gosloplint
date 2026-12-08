@@ -84,7 +84,8 @@ func cohesion(pkgs []*packages.Package, cfg cohesionConfig, want map[string]bool
 	for _, p := range basePackages(pkgs, want) {
 		dirs := directives(p)
 		out = append(out, lowCohesion(p, dirs, cfg.groupMin)...)
-		out = append(out, passThroughs(p, dirs, cfg, ifaces)...)
+		found, _, _ := passThroughs(p, dirs, cfg, ifaces)
+		out = append(out, found...)
 	}
 	return out
 }
@@ -298,10 +299,10 @@ func isAccessor(fd *ast.FuncDecl, use methodUse) bool {
 	return len(fd.Body.List) == 1 && !use.whole && len(use.calls) == 0 && len(slices.Compact(slices.Sorted(slices.Values(use.fields)))) == 1
 }
 
-// passThroughs is the pass-through and layer findings of p.
-func passThroughs(p *packages.Package, dirs map[string][]*ignore.Directive, cfg cohesionConfig, ifaces map[string][]foreignInterface) []expFinding {
+// passThroughs is the pass-through and layer findings of p, with how many
+// exported funcs and methods p has and how many of them are pass-throughs.
+func passThroughs(p *packages.Package, dirs map[string][]*ignore.Directive, cfg cohesionConfig, ifaces map[string][]foreignInterface) (found []expFinding, exported, forwarding int) {
 	var out []expFinding
-	exported, forwarding := 0, 0
 	var clause *ast.File
 	for _, f := range sourceFiles(p) {
 		if clause == nil || clause.Doc == nil && f.Doc != nil {
@@ -337,7 +338,7 @@ func passThroughs(p *packages.Package, dirs map[string][]*ignore.Directive, cfg 
 		}
 	}
 	if clause == nil || exported < cfg.layerMin || float64(forwarding) <= cfg.layerShare*float64(exported) {
-		return out
+		return out, exported, forwarding
 	}
 	pos := p.Fset.Position(clause.Name.Pos())
 	if !ignored(p.Fset, dirs[pos.Filename], layerName, clause.Name.Pos()) {
@@ -345,7 +346,7 @@ func passThroughs(p *packages.Package, dirs map[string][]*ignore.Directive, cfg 
 			msg: fmt.Sprintf("package %s: %d of its %d exported funcs (%d%%) only pass their parameters to another function: a layer that adds nothing; call the targets directly, or give the layer a job",
 				p.Name, forwarding, exported, forwarding*100/exported)})
 	}
-	return out
+	return out, exported, forwarding
 }
 
 // constrained reports whether f has a //go:build line: a func there

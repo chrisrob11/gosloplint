@@ -79,6 +79,24 @@ func TestFanOutAndPackages(t *testing.T) {
 	}
 }
 
+func TestImportsAndImporters(t *testing.T) {
+	_, pkgs := load(t)
+	g := New(pkgs)
+	if got := g.Imports("example.com/m/top"); !slices.Equal(got, []string{"example.com/m/mid"}) {
+		t.Errorf("Imports(top) = %v, want [mid]", got)
+	}
+	if got := g.Importers("example.com/m/leaf"); !slices.Equal(got, []string{"example.com/m/mid"}) {
+		t.Errorf("Importers(leaf) = %v, want [mid]: side's test does not count", got)
+	}
+	if got := g.Imports("example.com/m/leaf"); len(got) != 0 {
+		t.Errorf("Imports(leaf) = %v, want none", got)
+	}
+	g.Importers("example.com/m/leaf")[0] = "changed"
+	if got := g.Importers("example.com/m/leaf"); got[0] != "example.com/m/mid" {
+		t.Errorf("Importers handed out the graph's own slice: now %v", got)
+	}
+}
+
 func TestPackageOf(t *testing.T) {
 	dir, pkgs := load(t)
 	g := New(pkgs)
