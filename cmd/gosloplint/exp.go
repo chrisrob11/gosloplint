@@ -22,6 +22,7 @@ between minor versions. Commands:
 	exports   exported symbols no other package in the module uses
 	sloppy    sloppy Go: error text matched, ambient clocks, stray goroutines,
 	          bool parameters, orphan TODOs, test hooks in non-test code
+	history   package pairs changing together with no import between them, and relative churn, from git
 	rank      prefix file:line:col: findings on stdin with their package's fan-in, most depended upon first
 	structure unstable dependencies, hubs, type and file cycles, and package depth, as tables
 `
@@ -43,6 +44,8 @@ func runExp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runExports(args[1:], stdout, stderr)
 	case sloppyName:
 		return runSloppy(args[1:], stdout, stderr)
+	case "history":
+		return runHistory(args[1:], stdout, stderr)
 	case "rank":
 		return runRank(args[1:], stdin, stdout, stderr)
 	case "structure":

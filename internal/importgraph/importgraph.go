@@ -22,6 +22,9 @@ type Graph struct {
 	importers, imports map[string][]string
 	// dirs maps a package's directory, symlinks resolved, to its path.
 	dirs map[string]string
+	// testImports maps a package path to the module packages its test
+	// builds import, the external test package's included.
+	testImports map[string]map[string]bool
 }
 
 // New is the graph of pkgs, a module's packages loaded with at least
@@ -29,7 +32,10 @@ type Graph struct {
 // a " [" suffix) and the generated test mains are left out of the edges;
 // their directories still map to the package under test.
 func New(pkgs []*packages.Package) *Graph {
-	g := &Graph{importers: map[string][]string{}, imports: map[string][]string{}, dirs: map[string]string{}}
+	g := &Graph{
+		importers: map[string][]string{}, imports: map[string][]string{},
+		dirs: map[string]string{}, testImports: map[string]map[string]bool{},
+	}
 	in := map[string]bool{}
 	for _, p := range pkgs {
 		if isBase(p) {
@@ -50,6 +56,7 @@ func New(pkgs []*packages.Package) *Graph {
 			}
 		}
 		if !isBase(p) {
+			g.addTestImports(p, in)
 			continue
 		}
 		g.imports[p.PkgPath] = []string{}
@@ -92,6 +99,47 @@ func (g *Graph) Imports(path string) []string {
 // Importers is the module packages importing path directly, sorted.
 func (g *Graph) Importers(path string) []string {
 	return slices.Clone(g.importers[path])
+}
+
+// addTestImports records the module imports of p, a test variant.
+func (g *Graph) addTestImports(p *packages.Package, in map[string]bool) {
+	from := strings.TrimSuffix(p.PkgPath, "_test")
+	for path := range p.Imports {
+		if !in[path] || path == from {
+			continue
+		}
+		if g.testImports[from] == nil {
+			g.testImports[from] = map[string]bool{}
+		}
+		g.testImports[from][path] = true
+	}
+}
+
+// TestImports reports whether a test of from, in its package or in its
+// external test package, imports to directly; it holds only for packages
+// loaded with their tests.
+func (g *Graph) TestImports(from, to string) bool {
+	return g.testImports[from][to]
+}
+
+// DependsOn reports whether from imports to through any chain of imports.
+func (g *Graph) DependsOn(from, to string) bool {
+	seen := map[string]bool{from: true}
+	queue := []string{from}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		for _, imp := range g.imports[next] {
+			if imp == to {
+				return true
+			}
+			if !seen[imp] {
+				seen[imp] = true
+				queue = append(queue, imp)
+			}
+		}
+	}
+	return false
 }
 
 // isBase reports whether p is a package's own build, not a test variant or
