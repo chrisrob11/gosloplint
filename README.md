@@ -154,6 +154,7 @@ gosloplint exp drift ./...                    # one job done two ways in a packa
 gosloplint exp distance                       # Martin's distance from the main sequence
 gosloplint exp structure                      # unstable deps, hubs, type and file cycles, depth
 gosloplint exp sloppy ./...                   # six sloppy-Go checks, below
+gosloplint exp history                        # change coupling and churn from git history
 golangci-lint run --output.text.print-issued-lines=false ./... | gosloplint exp rank
 ```
 
@@ -213,6 +214,14 @@ receiving. `boolparam` reports a func with two or more bool parameters
 called with two or more `true`/`false` literals, or exported. `orphantodo`
 reports a TODO, FIXME, XXX or HACK with no issue, URL or tracker ID.
 `testhook` reports non-test code only tests use, and `...ForTest` hooks.
+
+`exp history` reads the module's git history over `-since` (180 days),
+merges and commits touching over `-max-packages` packages left out, and
+prints package pairs that change together with neither importing the
+other, nor testing with or generating it (hidden coupling), then each
+package's churned lines and files over its size now (relative churn); a
+report, as tables or `-json`. `-tests=false` drops most of its noise: a
+feature paired with the test package that exercises it.
 [docs/exp-command.md](docs/exp-command.md) has the rules and flags.
 
 ## Releases

@@ -121,3 +121,30 @@ func TestPackageOf(t *testing.T) {
 		t.Errorf("PackageOf a relative path = %q, %v, want example.com/m/mid", got, ok)
 	}
 }
+
+func TestImportsDependsOnAndTestImports(t *testing.T) {
+	_, pkgs := load(t)
+	g := New(pkgs)
+	const top, mid, leaf, side = "example.com/m/top", "example.com/m/mid", "example.com/m/leaf", "example.com/m/side"
+	for _, tc := range []struct {
+		from, to                    string
+		imports, dependsOn, testImp bool
+	}{
+		{top, mid, true, true, false},   // top has no test
+		{top, leaf, false, true, false}, // through mid only
+		{mid, top, false, false, false},
+		{leaf, top, false, false, false},
+		{side, leaf, false, false, true},  // from its test only
+		{leaf, leaf, false, false, false}, // leaf_test importing leaf is no edge
+	} {
+		if got := slices.Contains(g.Imports(tc.from), tc.to); got != tc.imports {
+			t.Errorf("Imports(%s, %s) = %v, want %v", tc.from, tc.to, got, tc.imports)
+		}
+		if got := g.DependsOn(tc.from, tc.to); got != tc.dependsOn {
+			t.Errorf("DependsOn(%s, %s) = %v, want %v", tc.from, tc.to, got, tc.dependsOn)
+		}
+		if got := g.TestImports(tc.from, tc.to); got != tc.testImp {
+			t.Errorf("TestImports(%s, %s) = %v, want %v", tc.from, tc.to, got, tc.testImp)
+		}
+	}
+}
