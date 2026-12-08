@@ -153,6 +153,7 @@ gosloplint exp cohesion ./...                 # split types, pass-throughs, empt
 gosloplint exp drift ./...                    # one job done two ways in a package
 gosloplint exp distance                       # Martin's distance from the main sequence
 gosloplint exp structure                      # unstable deps, hubs, type and file cycles, depth
+gosloplint exp sloppy ./...                   # six sloppy-Go checks, below
 golangci-lint run --output.text.print-issued-lines=false ./... | gosloplint exp rank
 ```
 
@@ -199,6 +200,19 @@ nothing on its own: a package of types or constants is shallow by
 design. Read it beside the pass-through count in the same row, from
 `exp cohesion`: a shallow package whose exported funcs mostly forward
 their parameters is the strong signal.
+
+`exp sloppy` runs six type-based checks, each reporting `path:line:col`
+and each taking the directive (`exp:<check>`) and the baseline; `-checks`
+picks some. `errtext` matches on an error's text (`strings.Contains(
+err.Error(), ...)`, `==`, a switch, a regexp) where `errors.Is` or
+`errors.As` belongs. `ambient` reports `time.Now`, `time.Since`,
+`time.Until` and top-level `math/rand` calls in a package that takes a
+clock or random source elsewhere. `gostray` reports a goroutine sending
+on an unbuffered channel its spawner made when a return leaves without
+receiving. `boolparam` reports a func with two or more bool parameters
+called with two or more `true`/`false` literals, or exported. `orphantodo`
+reports a TODO, FIXME, XXX or HACK with no issue, URL or tracker ID.
+`testhook` reports non-test code only tests use, and `...ForTest` hooks.
 [docs/exp-command.md](docs/exp-command.md) has the rules and flags.
 
 ## Releases

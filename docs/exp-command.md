@@ -138,6 +138,57 @@ Cases measured and dropped, because they were under 80% precision: an
 (`NewX(...)` against `&X{...}`). Option funcs against a config struct and
 custom error types were not built.
 
+## `gosloplint exp sloppy`
+
+```sh
+gosloplint exp sloppy ./...
+gosloplint exp sloppy -checks errtext,gostray ./internal/...
+```
+
+Six checks, each type-based, each reported as `path:line:col: message`
+under `exp:<check>`, with the same exit codes as `exp cohesion`.
+Generated files are skipped; test files are skipped except by
+`orphantodo` and, with `-errtext-tests`, `errtext`. `-checks` picks
+some.
+
+- `errtext`: an error's text matched: `err.Error()` (or a local holding
+  it) given to `strings.Contains`, `HasPrefix`, `HasSuffix`, `EqualFold`,
+  `Index`, `LastIndex` or `Compare`, compared with `==` or `!=`, switched
+  on, or matched by a regexp. An `Error` or `String` method, text matched
+  against a parameter of its func (an assertion helper), and a comparison
+  with `""` are left alone.
+- `ambient`: `time.Now`, `time.Since`, `time.Until` or a top-level
+  `math/rand` func called in a package that takes a clock (a
+  `func() time.Time` or a type with a `Now` method) or a random source as
+  a parameter, field or variable elsewhere. A stopwatch read only by
+  `time.Since`, a clock read as a seed, a `Now` method and a default
+  clock literal are the clock itself, not a bypass. `-ambient-pkgs`
+  names packages reported in full; `-ambient-all` reports every package.
+- `gostray`: a goroutine sending on an unbuffered channel its spawner
+  made, when a return of the spawner (or falling off its end) leaves
+  without receiving from it. A channel passed on, received in a `select`
+  or ranged over counts as received; `panic` and `os.Exit` are not
+  returns.
+- `boolparam`: a func of the module with two or more bool parameters
+  (not a named bool type) that is exported, or that a call (test calls
+  count) passes two or more `true`/`false` literals, reported at the
+  declaration with how many calls do. A method implementing an interface
+  is left alone.
+- `orphantodo`: a `TODO`, `FIXME`, `XXX` or `HACK` comment opening a
+  comment line, whose note (with its continuation lines) cites no issue
+  `#123`, no URL and no match of `-todo-ref` (default
+  `\b[A-Z][A-Z0-9]+-[0-9]+\b`, a tracker ID). An owner tag `TODO(name)`
+  is not a reference.
+- `testhook`: a func, method, var, const or type of non-test code that
+  only tests use, or a func, method or var named `...ForTest`,
+  `...ForTests` or `...ForTesting`. Exported symbols are reported only in
+  a `main` package unless `-testhook-all`. Left alone: test-support
+  packages (imported by other packages' tests and by no
+  non-test code but their own), methods satisfying an
+  interface (promoted ones too), `//go:linkname` and cgo `//export`
+  funcs, symbols used from files of another GOOS or build tag, `Example`
+  funcs' uses (documentation), and members of an enum block.
+
 ## `gosloplint exp distance`
 
 ```sh
