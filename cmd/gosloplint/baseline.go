@@ -20,7 +20,8 @@ const baselineUsage = `usage: gosloplint baseline [-o file] [-exp] [analyzer fla
 Runs every analyzer over the packages named (default ./...) and their tests,
 and writes each package's finding count per analyzer check to the file, for
 -baseline to hold, with the copies across packages gosloplint dupl reports,
-configured by the -dupl flags, as dupl:cross. Pass the analyzer flags the
+configured by the -dupl flags, as dupl:cross, and the duplicate sentinels
+gosloplint errtext reports as errtext:dup. Pass the analyzer flags the
 lint runs with. With -exp it also records the findings of the experimental
 gosloplint exp exports, cohesion, drift and sloppy, configured by the -exp. flags,
 as exp:<check>. Flags:
@@ -75,6 +76,13 @@ func runBaseline(analyzers []*analysis.Analyzer, args []string, stdout, stderr i
 	}
 	for pkg, n := range cross {
 		counts.Add(pkg, baseline.Key(dupl.Analyzer.Name, analysis.Diagnostic{Category: dupl.Cross}), n)
+	}
+	dups := map[string]int{}
+	for _, d := range duplicateSentinels(pkgs) {
+		dups[d.Pkg]++
+	}
+	for pkg, n := range dups {
+		counts.Add(pkg, errtextDupKey, n)
 	}
 	if *exp {
 		found, err := findExp(*expTags, true, fs.Args(), expChecks...)

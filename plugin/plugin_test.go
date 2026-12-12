@@ -30,7 +30,7 @@ func TestRegisteredUnderItsName(t *testing.T) {
 }
 
 func TestNoSettingsEnablesEveryAnalyzer(t *testing.T) {
-	want := []string{"cannotfail", "comment", "ctxthread", "dupl", "emptyid", "emptyskip", "fileplace", "narration", "selfassert", "singletable", "steer", "testhelper", "testsleep", "vocab"}
+	want := []string{"cannotfail", "comment", "ctxthread", "dupl", "emptyid", "emptyskip", "errtext", "fileplace", "narration", "selfassert", "singletable", "steer", "testhelper", "testsleep", "vocab"}
 	if got := names(t, build(t, nil)); !slices.Equal(got, want) {
 		t.Errorf("analyzers = %v, want %v", got, want)
 	}
@@ -38,7 +38,7 @@ func TestNoSettingsEnablesEveryAnalyzer(t *testing.T) {
 
 func TestDisable(t *testing.T) {
 	as := build(t, map[string]any{"disable": []any{"ctxthread", "vocab"}})
-	want := []string{"cannotfail", "comment", "dupl", "emptyid", "emptyskip", "fileplace", "narration", "selfassert", "singletable", "steer", "testhelper", "testsleep"}
+	want := []string{"cannotfail", "comment", "dupl", "emptyid", "emptyskip", "errtext", "fileplace", "narration", "selfassert", "singletable", "steer", "testhelper", "testsleep"}
 	if got := names(t, as); !slices.Equal(got, want) {
 		t.Errorf("analyzers = %v, want %v", got, want)
 	}

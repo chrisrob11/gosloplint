@@ -20,7 +20,6 @@ import (
 // directive and the baseline.
 const (
 	sloppyName     = "sloppy"
-	errtextName    = "errtext"
 	ambientName    = "ambient"
 	gostrayName    = "gostray"
 	boolparamName  = "boolparam"
@@ -30,7 +29,7 @@ const (
 
 // sloppyChecks is every check of exp sloppy, in the order its usage lists
 // them.
-var sloppyChecks = []string{errtextName, ambientName, gostrayName, boolparamName, orphantodoName, testhookName}
+var sloppyChecks = []string{ambientName, gostrayName, boolparamName, orphantodoName, testhookName}
 
 const sloppyUsage = `usage: gosloplint exp sloppy [flags] [packages]
 
@@ -39,9 +38,6 @@ Experimental: output and flags may change between minor versions.
 Reports sloppy Go, in the packages named (default: every package of the
 module holding the working directory):
 
-  errtext     an error's text matched: err.Error() given to strings.Contains,
-              HasPrefix, HasSuffix, EqualFold, Index, LastIndex or Compare,
-              compared with == or !=, switched on, or matched by a regexp.
   ambient     time.Now, time.Since, time.Until or a math/rand top-level func
               called in a package that elsewhere takes a clock (or a random
               source) as a parameter, field or variable, or in a package
@@ -58,19 +54,18 @@ module holding the working directory):
               tests use (an exported one only in a main package, unless
               -testhook-all), or a func, method or var named ...ForTest(s|ing).
 
-Generated files are skipped, and test files but for orphantodo and, with
--errtext-tests, errtext. It exits 1 on findings, 0 when clean and 2 on an
+Generated files are skipped, and test files but for orphantodo. The
+errtext analyzer, once a check here, reports an error's text matched. It exits 1 on findings, 0 when clean and 2 on an
 error. Flags:
 `
 
 // sloppyConfig is what exp sloppy reports.
 type sloppyConfig struct {
-	checks       []string
-	errtextTests bool
-	ambientPkgs  []string
-	ambientAll   bool
-	todoRef      string
-	testhookAll  bool
+	checks      []string
+	ambientPkgs []string
+	ambientAll  bool
+	todoRef     string
+	testhookAll bool
 }
 
 // defaultTodoRef is the -todo-ref default: an ID such as ABC-123.
@@ -81,7 +76,6 @@ const defaultTodoRef = `\b[A-Z][A-Z0-9]+-[0-9]+\b`
 func sloppyCheck(fs *flag.FlagSet, prefix string) expCheck {
 	cfg := &sloppyConfig{checks: slices.Clone(sloppyChecks)}
 	fs.Var(listflag.List{Items: &cfg.checks}, prefix+"checks", "the checks to run, comma separated")
-	fs.BoolVar(&cfg.errtextTests, prefix+"errtext-tests", false, "report errtext in test files too")
 	fs.Var(listflag.List{Items: &cfg.ambientPkgs}, prefix+"ambient-pkgs", "package patterns where ambient reports every clock and random call, comma separated")
 	fs.BoolVar(&cfg.ambientAll, prefix+"ambient-all", false, "report ambient in every package, not only those taking a clock or source elsewhere")
 	fs.StringVar(&cfg.todoRef, prefix+"todo-ref", defaultTodoRef, "a regexp an orphantodo comment's tracking ID matches, beside an issue #123 or a URL")
@@ -115,9 +109,6 @@ func sloppy(pkgs []*packages.Package, cfg sloppyConfig, want map[string]bool) []
 	units := moduleFiles(pkgs, want)
 	var out []expFinding
 	on := func(c string) bool { return slices.Contains(cfg.checks, c) }
-	if on(errtextName) {
-		out = append(out, errText(units, cfg.errtextTests)...)
-	}
 	if on(ambientName) {
 		out = append(out, ambient(units, cfg)...)
 	}

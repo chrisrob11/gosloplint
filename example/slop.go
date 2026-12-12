@@ -109,3 +109,8 @@ func Count(xs []int) int {
 	}
 	return total
 }
+
+// Retryable decides on an error by its message text.
+func Retryable(err error) bool {
+	return err.Error() == "connection reset by peer"
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/chrisrob11/gosloplint/dupl"
 	"github.com/chrisrob11/gosloplint/emptyid"
 	"github.com/chrisrob11/gosloplint/emptyskip"
+	"github.com/chrisrob11/gosloplint/errtext"
 	"github.com/chrisrob11/gosloplint/fileplace"
 	"github.com/chrisrob11/gosloplint/narration"
 	"github.com/chrisrob11/gosloplint/selfassert"
@@ -32,6 +33,7 @@ func Analyzers() []*analysis.Analyzer {
 		dupl.Analyzer,
 		emptyid.Analyzer,
 		emptyskip.Analyzer,
+		errtext.Analyzer,
 		fileplace.Analyzer,
 		narration.Analyzer,
 		selfassert.Analyzer,
@@ -56,15 +58,17 @@ func Checks() map[string][]string {
 	out[cannotfail.Analyzer.Name] = slices.Clone(cannotfail.Checks)
 	out[comment.Analyzer.Name] = slices.Clone(comment.Checks)
 	out[dupl.Analyzer.Name] = []string{dupl.Cross}
+	out[errtext.Analyzer.Name] = slices.Clone(errtext.Checks)
 	out[fileplace.Analyzer.Name] = slices.Clone(fileplace.Rules)
 	out[narration.Analyzer.Name] = slices.Clone(narration.Checks)
 	out[steer.Analyzer.Name] = slices.Clone(steer.Checks)
-	out["exp"] = []string{"exports", "cohesion", "passthrough", "layer", "drift", "errtext", "ambient", "gostray", "boolparam", "orphantodo", "testhook"}
+	out["exp"] = []string{"exports", "cohesion", "passthrough", "layer", "drift", "ambient", "gostray", "boolparam", "orphantodo", "testhook"}
 	return out
 }
 
 // Elsewhere maps an analyzer's name to those of its Checks that no
-// analysis pass reports: dupl's cross, reported by `gosloplint dupl`.
+// analysis pass reports: dupl's cross, reported by `gosloplint dupl`, and
+// errtext's dup, reported by `gosloplint errtext`.
 func Elsewhere() map[string][]string {
-	return map[string][]string{dupl.Analyzer.Name: {dupl.Cross}}
+	return map[string][]string{dupl.Analyzer.Name: {dupl.Cross}, errtext.Analyzer.Name: {errtext.Dup}}
 }
