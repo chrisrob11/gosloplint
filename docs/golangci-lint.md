@@ -40,7 +40,7 @@ compiled in, and `.golangci.yml` enables it like any other linter.
              # A file written by gosloplint baseline; see baseline.md.
              # Default: none.
              baseline: gosloplint-baseline.json
-             # Analyzers to turn off, by name. Default: none, so all twelve run.
+             # Analyzers to turn off, by name. Default: none, so all of them run.
              disable: [testhelper]
              cannotfail:
                # Checks to turn off, and off-by-default checks to turn on.

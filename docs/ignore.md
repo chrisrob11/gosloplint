@@ -12,9 +12,11 @@ var userID string //gosloplint:ignore emptyid an empty ID is every user
 
 The syntax is `//gosloplint:ignore <analyzer>[:<check>] <reason>`, with no
 space after `//`. `<analyzer>` is an analyzer's name; `<check>`, for
-cannotfail, comment, dupl, fileplace, narration and steer, narrows it to one of their checks (the
+cannotfail, comment, dupl, errtext, fileplace, narration and steer, narrows it to one of their checks (the
 `analyzer:check` names of the [baseline](baseline.md);
-dupl's one, `cross`, is the copies across packages that only `gosloplint dupl` reports),
+dupl's one, `cross`, is the copies across packages that only `gosloplint dupl` reports,
+and errtext's one, `dup`, the sentinel messages declared in two packages that only
+`gosloplint errtext` reports),
 and without it every check of the analyzer is suppressed. A directive
 covers:
 
@@ -44,7 +46,8 @@ Each analyzer reports the directives naming it; one naming no known
 analyzer is reported by the first analyzer of the set, comment unless the
 plugin disables it, so a run selecting analyzers by flag (`gosloplint
 -steer`) without comment leaves those unreported. Directives in generated files are not read. `gosloplint
-dupl` honours `dupl` and `dupl:cross` directives too, and the baseline
+dupl` honours `dupl` and `dupl:cross` directives too, `gosloplint errtext`
+honours `errtext` and `errtext:dup`, and the baseline
 counts only the findings no directive suppresses. The experimental
 [`gosloplint exp`](exp-command.md) checks honour `exp:exports`,
 `exp:cohesion`, `exp:passthrough`, `exp:layer` and `exp:drift`; no analyzer

@@ -41,7 +41,7 @@ func TestSloppyRejectsAnUnknownCheckAndABadTodoRef(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"-checks", "errtext,nosuch"}, `unknown check "nosuch": the checks are errtext, ambient, gostray, boolparam, orphantodo, testhook`},
+		{[]string{"-checks", "ambient,nosuch"}, `unknown check "nosuch": the checks are ambient, gostray, boolparam, orphantodo, testhook`},
 		{[]string{"-todo-ref", "("}, "-todo-ref: error parsing regexp"},
 	} {
 		code, out, errOut := expCmd(append(append([]string{"sloppy"}, tc.args...), "./...")...)

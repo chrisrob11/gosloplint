@@ -87,6 +87,7 @@ linters:
 | [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside |
 | [emptyid](docs/analyzers/emptyid.md) | a guard on an empty ID whose body exits silently |
 | [emptyskip](docs/analyzers/emptyskip.md) | a test or subtest whose whole body is a skip |
+| [errtext](docs/analyzers/errtext.md) | deciding on an error by its message text (`strings.Contains(err.Error(), "...")`, `==`, a switch) where `errors.Is` or `errors.As` belongs; with `gosloplint errtext`, one sentinel message declared in two packages |
 | [fileplace](docs/analyzers/fileplace.md) | code in the wrong file, and file names and sizes that say nothing about what a file holds |
 | [narration](docs/analyzers/narration.md) | comments that narrate how the code came to be, a second warning marker in one declaration, a doc that restates its function's name, and hedges ("for now", "for simplicity") |
 | [selfassert](docs/analyzers/selfassert.md) | a test assertion that compares a value to itself |
@@ -141,6 +142,11 @@ holds each package to its recorded `dupl:cross` count, which `gosloplint
 baseline` writes. [docs/dupl-command.md](docs/dupl-command.md) has its flags,
 output and the `dupl:cross` ignore directive.
 
+The errtext analyzer's `dup` check is the same kind: one sentinel message
+declared in two packages that need not import each other.
+`gosloplint errtext ./...` reports it, and `-baseline` holds each package to
+its `errtext:dup` count; see [docs/analyzers/errtext.md](docs/analyzers/errtext.md).
+
 ## Experimental (unstable)
 
 `gosloplint exp` holds whole-module checks still being measured: their
@@ -153,7 +159,7 @@ gosloplint exp cohesion ./...                 # split types, pass-throughs, empt
 gosloplint exp drift ./...                    # one job done two ways in a package
 gosloplint exp distance                       # Martin's distance from the main sequence
 gosloplint exp structure                      # unstable deps, hubs, type and file cycles, depth
-gosloplint exp sloppy ./...                   # six sloppy-Go checks, below
+gosloplint exp sloppy ./...                   # five sloppy-Go checks, below
 gosloplint exp history                        # change coupling and churn from git history
 golangci-lint run --output.text.print-issued-lines=false ./... | gosloplint exp rank
 ```
@@ -202,11 +208,9 @@ design. Read it beside the pass-through count in the same row, from
 `exp cohesion`: a shallow package whose exported funcs mostly forward
 their parameters is the strong signal.
 
-`exp sloppy` runs six type-based checks, each reporting `path:line:col`
+`exp sloppy` runs five type-based checks, each reporting `path:line:col`
 and each taking the directive (`exp:<check>`) and the baseline; `-checks`
-picks some. `errtext` matches on an error's text (`strings.Contains(
-err.Error(), ...)`, `==`, a switch, a regexp) where `errors.Is` or
-`errors.As` belongs. `ambient` reports `time.Now`, `time.Since`,
+picks some. (Its errtext check is now the errtext analyzer.) `ambient` reports `time.Now`, `time.Since`,
 `time.Until` and top-level `math/rand` calls in a package that takes a
 clock or random source elsewhere. `gostray` reports a goroutine sending
 on an unbuffered channel its spawner made when a return leaves without

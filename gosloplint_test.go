@@ -41,7 +41,7 @@ func TestChecksNamesEveryAnalyzer(t *testing.T) {
 	if _, ok := checks["exp"]; !ok {
 		t.Error("Checks has no entry for exp, the experimental commands")
 	}
-	for name, want := range map[string]string{"comment": "density", "dupl": "cross", "fileplace": "testname", "narration": "warnsign", "steer": "returns-interface"} {
+	for name, want := range map[string]string{"comment": "density", "dupl": "cross", "errtext": "dup", "fileplace": "testname", "narration": "warnsign", "steer": "returns-interface"} {
 		if !slices.Contains(checks[name], want) {
 			t.Errorf("Checks()[%s] = %v, want it to hold %s", name, checks[name], want)
 		}

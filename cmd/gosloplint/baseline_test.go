@@ -89,6 +89,30 @@ func read(t *testing.T, path string) string {
 	return string(data)
 }
 
+// TestBaselineRecordsDuplicateSentinels: each duplicate sentinel is counted
+// as errtext:dup in its package, b's two as 2, and each once though its
+// package loads again with its tests, so errtext -baseline is clean on the file the baseline wrote.
+func TestBaselineRecordsDuplicateSentinels(t *testing.T) {
+	bin := build(t)
+	sentinelModule(t)
+	write(t, "b/b2.go", "package b\n\nimport \"errors\"\n\nvar ErrAlsoGone = errors.New(\"record gone\")\n")
+	if r := run(t, bin, "baseline", "-o", "bl.json", "./..."); r.code != 0 {
+		t.Fatalf("baseline = %d: %s", r.code, r.out)
+	}
+	counts, err := baseline.Read("bl.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pkg, want := range map[string]int{"a": 1, "b": 2, "c": 1, "d": 0} {
+		if got := counts["example.com/m/"+pkg]["errtext:dup"]; got != want {
+			t.Errorf("%s's errtext:dup = %d, want %d", pkg, got, want)
+		}
+	}
+	if r := run(t, bin, "errtext", "-baseline", "bl.json", "./..."); r.code != 0 || r.out != "" {
+		t.Errorf("errtext -baseline = %d, %q, want 0 and nothing", r.code, r.out)
+	}
+}
+
 // TestBaselineRecordsCopiesAcrossPackages: the copies across packages are
 // counted as dupl:cross, a copy within one package only as dupl, so dupl
 // -baseline is clean on the file the baseline wrote.

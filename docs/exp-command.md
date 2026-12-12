@@ -142,21 +142,16 @@ custom error types were not built.
 
 ```sh
 gosloplint exp sloppy ./...
-gosloplint exp sloppy -checks errtext,gostray ./internal/...
+gosloplint exp sloppy -checks ambient,gostray ./internal/...
 ```
 
-Six checks, each type-based, each reported as `path:line:col: message`
+Five checks, each type-based, each reported as `path:line:col: message`
 under `exp:<check>`, with the same exit codes as `exp cohesion`.
 Generated files are skipped; test files are skipped except by
-`orphantodo` and, with `-errtext-tests`, `errtext`. `-checks` picks
-some.
+`orphantodo`. `-checks` picks some. Its sixth check, `errtext`, became
+the [errtext](analyzers/errtext.md) analyzer, and `-errtext-tests` went
+with it.
 
-- `errtext`: an error's text matched: `err.Error()` (or a local holding
-  it) given to `strings.Contains`, `HasPrefix`, `HasSuffix`, `EqualFold`,
-  `Index`, `LastIndex` or `Compare`, compared with `==` or `!=`, switched
-  on, or matched by a regexp. An `Error` or `String` method, text matched
-  against a parameter of its func (an assertion helper), and a comparison
-  with `""` are left alone.
 - `ambient`: `time.Now`, `time.Since`, `time.Until` or a top-level
   `math/rand` func called in a package that takes a clock (a
   `func() time.Time` or a type with a `Now` method) or a random source as
