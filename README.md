@@ -96,6 +96,7 @@ linters:
 | [testhelper](docs/analyzers/testhelper.md) | a `must*` test helper that hides an error from the call site |
 | [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file |
 | [vocab](docs/analyzers/vocab.md) | identifiers that contain a banned word |
+| [xtestimport](docs/analyzers/xtestimport.md) | an external test package (`package foo_test`) that does not import `foo`, the package under test |
 
 ## Suppressing one finding
 

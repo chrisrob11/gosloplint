@@ -22,6 +22,7 @@ import (
 	"github.com/chrisrob11/gosloplint/testhelper"
 	"github.com/chrisrob11/gosloplint/testsleep"
 	"github.com/chrisrob11/gosloplint/vocab"
+	"github.com/chrisrob11/gosloplint/xtestimport"
 )
 
 // Analyzers returns every gosloplint analyzer.
@@ -42,6 +43,7 @@ func Analyzers() []*analysis.Analyzer {
 		testhelper.Analyzer,
 		testsleep.Analyzer,
 		vocab.Analyzer,
+		xtestimport.Analyzer,
 	}
 }
 
