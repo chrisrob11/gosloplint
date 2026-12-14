@@ -33,7 +33,7 @@ linters:
           steer:
             recursion-packages: ["..."]
           vocab:
-            words: [legacy client]
+            words: [legacy client=modern client]
 
 issues:
   max-issues-per-linter: 0

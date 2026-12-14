@@ -57,6 +57,8 @@ func TestBadSettingsAreErrors(t *testing.T) {
 		{"blank suffix", map[string]any{"emptyid": map[string]any{"suffixes": []any{"id", " "}}}, "emptyid.suffixes[1]: empty word"},
 		{"multi-word suffix", map[string]any{"emptyid": map[string]any{"suffixes": []any{"user_id"}}}, `emptyid.suffixes[0]: "user_id" is 2 words`},
 		{"blank word", map[string]any{"vocab": map[string]any{"words": []any{""}}}, "vocab.words[0]: empty word"},
+		{"replacement of a blank word", map[string]any{"vocab": map[string]any{"words": []any{"=RelationID"}}}, "vocab.words[0]: empty word"},
+		{"unknown vocab scope", map[string]any{"vocab": map[string]any{"scope": []any{"strings"}}}, `vocab.scope[0]: unknown scope "strings"`},
 		{"words for disabled vocab", map[string]any{"disable": []any{"vocab"}, "vocab": map[string]any{"words": []any{"age"}}}, "vocab.words is set but vocab is disabled"},
 		{"suffixes for disabled emptyid", map[string]any{"disable": []any{"emptyid"}, "emptyid": map[string]any{"suffixes": []any{"ref"}}}, "emptyid.suffixes is set but emptyid is disabled"},
 		{"unknown steer field", map[string]any{"steer": map[string]any{"recursion_packages": []any{"x"}}}, `unknown field "recursion_packages"`},
@@ -114,6 +116,17 @@ func TestVocabWordsReachTheAnalyzer(t *testing.T) {
 	want := []string{`declares LegacyClient, which contains the banned word "legacy client"`}
 	if !slices.Equal(got, want) {
 		t.Errorf("words set: findings = %q, want %q", got, want)
+	}
+}
+
+func TestVocabScopeAndReplacementsReachTheAnalyzer(t *testing.T) {
+	got := findings(t, map[string]any{"vocab": map[string]any{"words": []any{"legacy client=modern client"}, "scope": []any{"idents", "comments"}}}, "vocab")
+	want := []string{
+		`declares LegacyClient, which contains the retired word "legacy client": use modern client`,
+		`comment contains the retired word "legacy client": use modern client`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("words with a replacement, scope idents and comments: findings = %q, want %q", got, want)
 	}
 }
 

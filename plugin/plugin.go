@@ -178,9 +178,12 @@ type EmptyidSettings struct {
 	Suffixes []string `json:"suffixes"`
 }
 
-// VocabSettings mirrors the vocab -words flag.
+// VocabSettings mirrors vocab.Settings: the -words and -scope flags.
 type VocabSettings struct {
+	// Words are the banned words, each optionally old=new.
 	Words []string `json:"words"`
+	// Scope is what is read: idents (the default), literals, comments.
+	Scope []string `json:"scope"`
 }
 
 type gosloplintPlugin struct {
@@ -225,13 +228,20 @@ func build(s Settings) ([]*analysis.Analyzer, error) {
 	if err := checkWords("emptyid.suffixes", s.Emptyid.Suffixes, true); err != nil {
 		return nil, err
 	}
-	if err := checkWords("vocab.words", s.Vocab.Words, false); err != nil {
+	vocabWords := make([]string, len(s.Vocab.Words))
+	for i, w := range s.Vocab.Words {
+		vocabWords[i], _, _ = strings.Cut(w, "=")
+	}
+	if err := checkWords("vocab.words", vocabWords, false); err != nil {
 		return nil, err
+	}
+	if err := (vocab.Settings{Scope: s.Vocab.Scope}).Validate(); err != nil {
+		return nil, fmt.Errorf("vocab.%w", err)
 	}
 	if disabled["emptyid"] && len(s.Emptyid.Suffixes) > 0 {
 		return nil, errors.New("emptyid.suffixes is set but emptyid is disabled")
 	}
-	if disabled["vocab"] && len(s.Vocab.Words) > 0 {
+	if disabled["vocab"] && (len(s.Vocab.Words) > 0 || len(s.Vocab.Scope) > 0) {
 		return nil, errors.New("vocab.words is set but vocab is disabled")
 	}
 	cannotfailS, narrationS := cannotfail.Settings(s.Cannotfail), narration.Settings(s.Narration)
@@ -297,7 +307,7 @@ func build(s Settings) ([]*analysis.Analyzer, error) {
 		case a.Name == "steer":
 			a = steer.New(steerS)
 		case a.Name == "vocab":
-			a = vocab.New(vocab.Settings{Words: s.Vocab.Words})
+			a = vocab.New(vocab.Settings(s.Vocab))
 		}
 		out = append(out, a)
 	}

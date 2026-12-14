@@ -101,7 +101,7 @@ linters:
 | [steer](docs/analyzers/steer.md) | results typed `any` or an interface, an interface with one implementation, recursion with no depth bound, a second name for one function |
 | [testhelper](docs/analyzers/testhelper.md) | a `must*` test helper that hides an error from the call site |
 | [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file |
-| [vocab](docs/analyzers/vocab.md) | identifiers that contain a banned word |
+| [vocab](docs/analyzers/vocab.md) | identifiers, and with `scope` string literals and comments, that contain a banned word, or a retired word with its replacement |
 | [xtestimport](docs/analyzers/xtestimport.md) | an external test package (`package foo_test`) that does not import `foo`, the package under test |
 
 ## Suppressing one finding

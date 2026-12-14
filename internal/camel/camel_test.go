@@ -49,3 +49,14 @@ func TestHasWord(t *testing.T) {
 		}
 	}
 }
+
+func TestTextWords(t *testing.T) {
+	got := TextWords(`a "tenant_id", LegacyClient; x.y-z 42`)
+	want := []string{"a", "tenant", "id", "Legacy", "Client", "x", "y", "z", "42"}
+	if !slices.Equal(got, want) {
+		t.Errorf("TextWords = %q, want %q", got, want)
+	}
+	if !HasWordIn(TextWords("the legacy client here"), "legacy client") || HasWordIn(TextWords("identity"), "entity") {
+		t.Error("HasWordIn matches whole words in sequence, and only those")
+	}
+}

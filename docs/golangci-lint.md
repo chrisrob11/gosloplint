@@ -128,9 +128,13 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                # Packages unguarded-recursion reads; default none.
                recursion-packages: [example.com/app/parse/...]
              vocab:
-               # Banned words; a word may have parts ("legacy client").
+               # Banned words; a word may have parts ("legacy client") and
+               # a replacement the finding suggests (old=new).
                # Default: none, so vocab reports nothing.
-               words: [legacy client]
+               words: [legacy client, TableID=RelationID]
+               # What is read: idents, literals (struct tags included),
+               # comments. Default: [idents].
+               scope: [idents, literals, comments]
    ```
 
 4. Run it in place of `golangci-lint`:
