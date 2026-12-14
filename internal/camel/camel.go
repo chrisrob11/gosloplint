@@ -43,11 +43,29 @@ func Words(name string) []string {
 // words of name, compared case-insensitively. "identity" does not have the
 // word "entity"; "LegacyClientID" has the words "legacy client".
 func HasWord(name, word string) bool {
+	return HasWordIn(Words(name), word)
+}
+
+// TextWords splits free text into words: each run of letters, digits and
+// underscores is split as Words splits a name, so "a tenant_id here" is a,
+// tenant, id, here.
+func TextWords(text string) []string {
+	var out []string
+	for _, run := range strings.FieldsFunc(text, func(r rune) bool {
+		return r != '_' && (r < '0' || r > '9') && !isLower(r) && !isUpper(r)
+	}) {
+		out = append(out, Words(run)...)
+	}
+	return out
+}
+
+// HasWordIn reports whether the words of word appear consecutively in got,
+// compared case-insensitively.
+func HasWordIn(got []string, word string) bool {
 	want := Words(strings.ReplaceAll(word, " ", "_"))
 	if len(want) == 0 {
 		return false
 	}
-	got := Words(name)
 	for i := 0; i+len(want) <= len(got); i++ {
 		matched := true
 		for j := range want {

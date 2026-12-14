@@ -83,19 +83,25 @@ linters:
 |---|---|
 | [cannotfail](docs/analyzers/cannotfail.md) | tests that cannot fail: literal-only assertions, tests and subtests with no way to fail, error values never read |
 | [comment](docs/analyzers/comment.md) | comment blocks over a per-kind line limit, and packages past a comment-density ceiling |
-| [ctxthread](docs/analyzers/ctxthread.md) | a `context.Context` made from nothing, stored in a struct or global, or used to pass values |
+| [ctxthread](docs/analyzers/ctxthread.md) | a `context.Context` made from nothing, stored in a struct or global, or used to pass values; or, configured, another capability (a transaction) opened again where one was received |
+| [decodeindex](docs/analyzers/decodeindex.md) | `tup[i]` on a decoded value whose guard exits silently, so a layout change skips every value |
 | [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside |
 | [emptyid](docs/analyzers/emptyid.md) | a guard on an empty ID whose body exits silently |
 | [emptyskip](docs/analyzers/emptyskip.md) | a test or subtest whose whole body is a skip |
+| [errorigin](docs/analyzers/errorigin.md) | opt-in: an error originated (`errors.New`, `fmt.Errorf` without `%w`, a new error type) outside the packages allowed to |
+| [errtemplate](docs/analyzers/errtemplate.md) | opt-in: fields passed to a templated error constructor that do not match its template's placeholders |
 | [errtext](docs/analyzers/errtext.md) | deciding on an error by its message text (`strings.Contains(err.Error(), "...")`, `==`, a switch) where `errors.Is` or `errors.As` belongs; with `gosloplint errtext`, one sentinel message declared in two packages |
 | [fileplace](docs/analyzers/fileplace.md) | code in the wrong file, and file names and sizes that say nothing about what a file holds |
+| [loopwait](docs/analyzers/loopwait.md) | a future created and waited on in the same loop iteration (N+1), directly or through a helper |
 | [narration](docs/analyzers/narration.md) | comments that narrate how the code came to be, a second warning marker in one declaration, a doc that restates its function's name, and hedges ("for now", "for simplicity") |
+| [oneowner](docs/analyzers/oneowner.md) | opt-in: a decision (a switch or `==` on a type's constants, or on raw codes) made outside the package that owns it |
+| [only](docs/analyzers/only.md) | a reference to a symbol from outside the directories its `//gosloplint:only` directive allows, and a `//gosloplint:confine` type in a signature outside its directories |
 | [selfassert](docs/analyzers/selfassert.md) | a test assertion that compares a value to itself |
 | [singletable](docs/analyzers/singletable.md) | a test that loops over a table of one case |
 | [steer](docs/analyzers/steer.md) | results typed `any` or an interface, an interface with one implementation, recursion with no depth bound, a second name for one function |
 | [testhelper](docs/analyzers/testhelper.md) | a `must*` test helper that hides an error from the call site |
 | [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file |
-| [vocab](docs/analyzers/vocab.md) | identifiers that contain a banned word |
+| [vocab](docs/analyzers/vocab.md) | identifiers, and with `scope` string literals and comments, that contain a banned word, or a retired word with its replacement |
 | [xtestimport](docs/analyzers/xtestimport.md) | an external test package (`package foo_test`) that does not import `foo`, the package under test |
 
 ## Suppressing one finding

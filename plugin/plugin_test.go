@@ -30,7 +30,7 @@ func TestRegisteredUnderItsName(t *testing.T) {
 }
 
 func TestNoSettingsEnablesEveryAnalyzer(t *testing.T) {
-	want := []string{"cannotfail", "comment", "ctxthread", "dupl", "emptyid", "emptyskip", "errtext", "fileplace", "narration", "selfassert", "singletable", "steer", "testhelper", "testsleep", "vocab", "xtestimport"}
+	want := []string{"cannotfail", "comment", "ctxthread", "decodeindex", "dupl", "emptyid", "emptyskip", "errorigin", "errtemplate", "errtext", "fileplace", "loopwait", "narration", "oneowner", "only", "selfassert", "singletable", "steer", "testhelper", "testsleep", "vocab", "xtestimport"}
 	if got := names(t, build(t, nil)); !slices.Equal(got, want) {
 		t.Errorf("analyzers = %v, want %v", got, want)
 	}
@@ -38,7 +38,7 @@ func TestNoSettingsEnablesEveryAnalyzer(t *testing.T) {
 
 func TestDisable(t *testing.T) {
 	as := build(t, map[string]any{"disable": []any{"ctxthread", "vocab"}})
-	want := []string{"cannotfail", "comment", "dupl", "emptyid", "emptyskip", "errtext", "fileplace", "narration", "selfassert", "singletable", "steer", "testhelper", "testsleep", "xtestimport"}
+	want := []string{"cannotfail", "comment", "decodeindex", "dupl", "emptyid", "emptyskip", "errorigin", "errtemplate", "errtext", "fileplace", "loopwait", "narration", "oneowner", "only", "selfassert", "singletable", "steer", "testhelper", "testsleep", "xtestimport"}
 	if got := names(t, as); !slices.Equal(got, want) {
 		t.Errorf("analyzers = %v, want %v", got, want)
 	}
@@ -53,10 +53,12 @@ func TestBadSettingsAreErrors(t *testing.T) {
 		{"unknown field", map[string]any{"disabled": []any{"vocab"}}, `unknown field "disabled"`},
 		{"unknown nested field", map[string]any{"vocab": map[string]any{"word": []any{"x"}}}, `unknown field "word"`},
 		{"wrong type", map[string]any{"disable": "vocab"}, "cannot unmarshal string"},
-		{"unknown analyzer", map[string]any{"disable": []any{"emptyids"}}, `disable: unknown analyzer "emptyids" (known: cannotfail, comment, ctxthread, dupl, emptyid,`},
+		{"unknown analyzer", map[string]any{"disable": []any{"emptyids"}}, `disable: unknown analyzer "emptyids" (known: cannotfail, comment, ctxthread, decodeindex, dupl, emptyid,`},
 		{"blank suffix", map[string]any{"emptyid": map[string]any{"suffixes": []any{"id", " "}}}, "emptyid.suffixes[1]: empty word"},
 		{"multi-word suffix", map[string]any{"emptyid": map[string]any{"suffixes": []any{"user_id"}}}, `emptyid.suffixes[0]: "user_id" is 2 words`},
 		{"blank word", map[string]any{"vocab": map[string]any{"words": []any{""}}}, "vocab.words[0]: empty word"},
+		{"replacement of a blank word", map[string]any{"vocab": map[string]any{"words": []any{"=RelationID"}}}, "vocab.words[0]: empty word"},
+		{"unknown vocab scope", map[string]any{"vocab": map[string]any{"scope": []any{"strings"}}}, `vocab.scope[0]: unknown scope "strings"`},
 		{"words for disabled vocab", map[string]any{"disable": []any{"vocab"}, "vocab": map[string]any{"words": []any{"age"}}}, "vocab.words is set but vocab is disabled"},
 		{"suffixes for disabled emptyid", map[string]any{"disable": []any{"emptyid"}, "emptyid": map[string]any{"suffixes": []any{"ref"}}}, "emptyid.suffixes is set but emptyid is disabled"},
 		{"unknown steer field", map[string]any{"steer": map[string]any{"recursion_packages": []any{"x"}}}, `unknown field "recursion_packages"`},
@@ -84,6 +86,14 @@ func TestBadSettingsAreErrors(t *testing.T) {
 		{"cannotfail for disabled cannotfail", map[string]any{"disable": []any{"cannotfail"}, "cannotfail": map[string]any{"enable": []any{"empty-loop"}}}, "cannotfail settings are set but cannotfail is disabled"},
 		{"fileplace for disabled fileplace", map[string]any{"disable": []any{"fileplace"}, "fileplace": map[string]any{"long-lines": 900}}, "fileplace settings are set but fileplace is disabled"},
 		{"unknown narration check", map[string]any{"narration": map[string]any{"disable": []any{"histories"}}}, `narration.disable[0]: unknown check "histories"`},
+		{"capability without openers", map[string]any{"ctxthread": map[string]any{"capability": "example.com/db.Tx"}}, "ctxthread.capability example.com/db.Tx: needs openers"},
+		{"unknown ctxthread field", map[string]any{"ctxthread": map[string]any{"nested_only": true}}, `unknown field "nested_only"`},
+		{"ctxthread for disabled ctxthread", map[string]any{"disable": []any{"ctxthread"}, "ctxthread": map[string]any{"capability": "a.T", "openers": []any{"a.Open"}}}, "ctxthread settings are set but ctxthread is disabled"},
+		{"decodeindex for disabled decodeindex", map[string]any{"disable": []any{"decodeindex"}, "decodeindex": map[string]any{"decoders": []any{"Decode"}}}, "decodeindex settings are set but decodeindex is disabled"},
+		{"loopwait for disabled loopwait", map[string]any{"disable": []any{"loopwait"}, "loopwait": map[string]any{"create": []any{"Load"}}}, "loopwait settings are set but loopwait is disabled"},
+		{"bad errorigin glob", map[string]any{"errorigin": map[string]any{"allow": []any{"a/../b"}}}, `errorigin.glob "a/../b" has a ".." segment`},
+		{"bad errtemplate ctor", map[string]any{"errtemplate": map[string]any{"ctor": "errs.New"}}, `errtemplate.ctor "errs.New": want pkg/path.Type.Method`},
+		{"oneowner rule without owners", map[string]any{"oneowner": map[string]any{"rules": []any{map[string]any{"type": "a.T"}}}}, "oneowner.rules[0]: needs owners"},
 		{"narration for disabled narration", map[string]any{"disable": []any{"narration"}, "narration": map[string]any{"disable": []any{"history"}}}, "narration settings are set but narration is disabled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,6 +116,17 @@ func TestVocabWordsReachTheAnalyzer(t *testing.T) {
 	want := []string{`declares LegacyClient, which contains the banned word "legacy client"`}
 	if !slices.Equal(got, want) {
 		t.Errorf("words set: findings = %q, want %q", got, want)
+	}
+}
+
+func TestVocabScopeAndReplacementsReachTheAnalyzer(t *testing.T) {
+	got := findings(t, map[string]any{"vocab": map[string]any{"words": []any{"legacy client=modern client"}, "scope": []any{"idents", "comments"}}}, "vocab")
+	want := []string{
+		`declares LegacyClient, which contains the retired word "legacy client": use modern client`,
+		`comment contains the retired word "legacy client": use modern client`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("words with a replacement, scope idents and comments: findings = %q, want %q", got, want)
 	}
 }
 
@@ -199,6 +220,36 @@ func TestCannotfailSettingsReachTheAnalyzer(t *testing.T) {
 		}
 		if !ok {
 			t.Errorf("cannotfail %v: findings = %q, want %q", tc.settings, got, tc.want)
+		}
+	}
+}
+
+func TestLayeringSettingsReachTheAnalyzers(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings map[string]any
+		want     string // the start of the one finding; "" for none
+	}{
+		{"decodeindex", nil, ""},
+		{"decodeindex", map[string]any{"decodeindex": map[string]any{"decoders": []any{"Decode"}}}, "parts[0] indexes what Decode decoded"},
+		{"loopwait", nil, ""},
+		{"loopwait", map[string]any{"loopwait": map[string]any{"create": []any{"Load"}, "resolve": []any{"Await"}}}, "c.Load(k).Await() creates a future"},
+		{"ctxthread", nil, ""},
+		{"ctxthread", map[string]any{"ctxthread": map[string]any{"capability": "layering.Tx", "openers": []any{"layering.Begin"}, "nested-only": true}}, "layering.Begin opens a new layering.Tx"},
+		{"errorigin", nil, ""},
+		{"errorigin", map[string]any{"errorigin": map[string]any{"allow": []any{"errs/..."}}}, "errors.New originates an error"},
+		{"errorigin", map[string]any{"errorigin": map[string]any{"allow": []any{"layering"}}}, ""},
+		{"oneowner", nil, ""},
+		{"oneowner", map[string]any{"oneowner": map[string]any{"rules": []any{map[string]any{"ints": []any{7}, "subject": "code", "owners": []any{"store"}}}}}, "code == 7 decides what 7 means"},
+		{"errtemplate", nil, ""},
+		{"errtemplate", map[string]any{"errtemplate": map[string]any{"ctor": "layering.Table.New"}}, `table.New passes no field "size"`},
+	} {
+		got := findingsIn(t, tc.settings, tc.name, "layering")
+		switch {
+		case tc.want == "" && len(got) != 0:
+			t.Errorf("%s %v: findings = %q, want none", tc.name, tc.settings, got)
+		case tc.want != "" && (len(got) != 1 || !strings.HasPrefix(got[0], tc.want)):
+			t.Errorf("%s %v: findings = %q, want one starting %q", tc.name, tc.settings, got, tc.want)
 		}
 	}
 }
