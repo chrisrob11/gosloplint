@@ -10,12 +10,18 @@ import (
 	"github.com/chrisrob11/gosloplint/cannotfail"
 	"github.com/chrisrob11/gosloplint/comment"
 	"github.com/chrisrob11/gosloplint/ctxthread"
+	"github.com/chrisrob11/gosloplint/decodeindex"
 	"github.com/chrisrob11/gosloplint/dupl"
 	"github.com/chrisrob11/gosloplint/emptyid"
 	"github.com/chrisrob11/gosloplint/emptyskip"
+	"github.com/chrisrob11/gosloplint/errorigin"
+	"github.com/chrisrob11/gosloplint/errtemplate"
 	"github.com/chrisrob11/gosloplint/errtext"
 	"github.com/chrisrob11/gosloplint/fileplace"
+	"github.com/chrisrob11/gosloplint/loopwait"
 	"github.com/chrisrob11/gosloplint/narration"
+	"github.com/chrisrob11/gosloplint/oneowner"
+	"github.com/chrisrob11/gosloplint/only"
 	"github.com/chrisrob11/gosloplint/selfassert"
 	"github.com/chrisrob11/gosloplint/singletable"
 	"github.com/chrisrob11/gosloplint/steer"
@@ -31,12 +37,18 @@ func Analyzers() []*analysis.Analyzer {
 		cannotfail.Analyzer,
 		comment.Analyzer,
 		ctxthread.Analyzer,
+		decodeindex.Analyzer,
 		dupl.Analyzer,
 		emptyid.Analyzer,
 		emptyskip.Analyzer,
+		errorigin.Analyzer,
+		errtemplate.Analyzer,
 		errtext.Analyzer,
 		fileplace.Analyzer,
+		loopwait.Analyzer,
 		narration.Analyzer,
+		oneowner.Analyzer,
+		only.Analyzer,
 		selfassert.Analyzer,
 		singletable.Analyzer,
 		steer.Analyzer,

@@ -57,6 +57,15 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                limits: {func: 12, inline: 4}
                density: 25            # percent; default 20
                density-min-lines: 200 # default 100
+             ctxthread:
+               # Check another capability instead of context.Context; see
+               # analyzers/ctxthread.md. Default: none, so context.Context.
+               capability: example.com/app/db.Tx
+               openers: [example.com/app/db.DB.Transact]
+               nested-only: true # default false
+             decodeindex:
+               # Decoders whose result is read by position; default [Unpack].
+               decoders: [Unpack, example.com/app/keys.Decode]
              dupl:
                min-nodes: 80      # default 60
                min-statements: 3  # default 1
@@ -67,6 +76,21 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                # Final name words that mark an ID; replaces the default
                # [id, ids, key, keys, name]. Each entry is one name word.
                suffixes: [id, ids, key, keys, name, ref]
+             errorigin:
+               # Directories where errors may originate. Default: none, so
+               # errorigin reports nothing.
+               allow: [internal/errs/...]
+             errtemplate:
+               # The templated error constructor. Default: none, so
+               # errtemplate reports nothing. The rest are its defaults
+               # except optional and reserved.
+               ctor: example.com/app/errcode.Table.New
+               code-arg: 0
+               field: Message
+               placeholder: '\{([A-Za-z_][A-Za-z0-9_]*)(?::[A-Za-z0-9_]+)?\}'
+               optional: "[]"     # default none
+               reserved: [op, err] # default none
+               attrs: [log/slog.String, log/slog.Int, log/slog.Any]
              fileplace:
                # Rules to turn off, and off-by-default rules to turn on.
                disable: [tiny]
@@ -79,9 +103,23 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                exempt:
                  testname: [example.com/app/internal/e2e/...]
                  receiver: ["*_gen.go"]
+             loopwait:
+               # Methods that start a read, and that wait on one; default
+               # [Get] and [Get, MustGet].
+               create: [Get, Load]
+               resolve: [Get, MustGet, Await]
              narration:
                # Checks to turn off: history, warnsign, restate, hedge.
                disable: [warnsign]
+             oneowner:
+               # Decisions and the directories that own them. Default: none,
+               # so oneowner reports nothing.
+               rules:
+                 - type: example.com/app/errs.Code
+                   owners: [internal/errs/...]
+                 - ints: [1007, 1020]
+                   subject: code
+                   owners: [internal/store/...]
              steer:
                # Checks to turn off: returns-any, returns-interface,
                # returns-one-concrete, sole-implementation,
@@ -105,7 +143,8 @@ Every finding is reported under the `gosloplint` linter, its message
 prefixed with the analyzer's name, and for cannotfail, steer, comment,
 fileplace and narration, with the check's. Every setting is optional, and a zero number means its
 default. A missing or malformed baseline file, a misspelt or unknown field,
-an unknown analyzer, check or rule, a
+an unknown analyzer, check or rule, a malformed directory glob, capability,
+constructor or decision rule, a
 blank word, a suffix of more than one word (`user_id`), a negative or
 out-of-range number, a malformed exemption pattern, and settings for a
 disabled analyzer are errors when golangci-lint loads the configuration, not

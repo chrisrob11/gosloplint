@@ -18,8 +18,18 @@ linters:
             exempt: ["*_gen.go"]
           emptyid:
             suffixes: [id, ids, key, keys, name, ref]
+          errorigin:
+            allow: [store/...]
+          errtemplate:
+            ctor: example.com/slop/store.Table.New
           fileplace:
             enable: [typefile]
+            exempt:
+              typefile: [example.com/slop/store]
+          oneowner:
+            rules:
+              - type: example.com/slop/store.Code
+                owners: [store/...]
           steer:
             recursion-packages: ["..."]
           vocab:

@@ -16,13 +16,19 @@ import (
 	"github.com/chrisrob11/gosloplint"
 	"github.com/chrisrob11/gosloplint/cannotfail"
 	"github.com/chrisrob11/gosloplint/comment"
+	"github.com/chrisrob11/gosloplint/ctxthread"
+	"github.com/chrisrob11/gosloplint/decodeindex"
 	"github.com/chrisrob11/gosloplint/dupl"
 	"github.com/chrisrob11/gosloplint/emptyid"
+	"github.com/chrisrob11/gosloplint/errorigin"
+	"github.com/chrisrob11/gosloplint/errtemplate"
 	"github.com/chrisrob11/gosloplint/fileplace"
 	"github.com/chrisrob11/gosloplint/internal/baseline"
 	"github.com/chrisrob11/gosloplint/internal/camel"
 	"github.com/chrisrob11/gosloplint/internal/ignore"
+	"github.com/chrisrob11/gosloplint/loopwait"
 	"github.com/chrisrob11/gosloplint/narration"
+	"github.com/chrisrob11/gosloplint/oneowner"
 	"github.com/chrisrob11/gosloplint/steer"
 	"github.com/chrisrob11/gosloplint/vocab"
 )
@@ -40,16 +46,73 @@ type Settings struct {
 	// Baseline is a file written by `gosloplint baseline`: each analyzer
 	// reports a package's findings of a check only once they outnumber its
 	// count there.
-	Baseline   string             `json:"baseline"`
-	Disable    []string           `json:"disable"`
-	Cannotfail CannotfailSettings `json:"cannotfail"`
-	Comment    CommentSettings    `json:"comment"`
-	Dupl       DuplSettings       `json:"dupl"`
-	Emptyid    EmptyidSettings    `json:"emptyid"`
-	Fileplace  FileplaceSettings  `json:"fileplace"`
-	Narration  NarrationSettings  `json:"narration"`
-	Steer      SteerSettings      `json:"steer"`
-	Vocab      VocabSettings      `json:"vocab"`
+	Baseline    string              `json:"baseline"`
+	Disable     []string            `json:"disable"`
+	Cannotfail  CannotfailSettings  `json:"cannotfail"`
+	Comment     CommentSettings     `json:"comment"`
+	Ctxthread   CtxthreadSettings   `json:"ctxthread"`
+	Decodeindex DecodeindexSettings `json:"decodeindex"`
+	Dupl        DuplSettings        `json:"dupl"`
+	Emptyid     EmptyidSettings     `json:"emptyid"`
+	Errorigin   ErroriginSettings   `json:"errorigin"`
+	Errtemplate ErrtemplateSettings `json:"errtemplate"`
+	Fileplace   FileplaceSettings   `json:"fileplace"`
+	Loopwait    LoopwaitSettings    `json:"loopwait"`
+	Narration   NarrationSettings   `json:"narration"`
+	Oneowner    OneownerSettings    `json:"oneowner"`
+	Steer       SteerSettings       `json:"steer"`
+	Vocab       VocabSettings       `json:"vocab"`
+}
+
+// CtxthreadSettings mirrors ctxthread.Settings. Unset, ctxthread checks
+// context.Context.
+type CtxthreadSettings struct {
+	Capability string   `json:"capability"`
+	Openers    []string `json:"openers"`
+	NestedOnly bool     `json:"nested-only"`
+}
+
+// DecodeindexSettings mirrors decodeindex.Settings.
+type DecodeindexSettings struct {
+	Decoders []string `json:"decoders"`
+}
+
+// ErroriginSettings mirrors errorigin.Settings. Unset, errorigin reports
+// nothing.
+type ErroriginSettings struct {
+	Allow []string `json:"allow"`
+}
+
+// ErrtemplateSettings mirrors errtemplate.Settings. Unset, errtemplate
+// reports nothing.
+type ErrtemplateSettings struct {
+	Ctor        string   `json:"ctor"`
+	CodeArg     int      `json:"code-arg"`
+	Field       string   `json:"field"`
+	Placeholder string   `json:"placeholder"`
+	Optional    string   `json:"optional"`
+	Reserved    []string `json:"reserved"`
+	Attrs       []string `json:"attrs"`
+}
+
+// LoopwaitSettings mirrors loopwait.Settings.
+type LoopwaitSettings struct {
+	Create  []string `json:"create"`
+	Resolve []string `json:"resolve"`
+}
+
+// OneownerSettings mirrors oneowner.Settings. Unset, oneowner reports
+// nothing.
+type OneownerSettings struct {
+	Rules []OneownerRule `json:"rules"`
+}
+
+// OneownerRule mirrors oneowner.Rule.
+type OneownerRule struct {
+	Type    string   `json:"type"`
+	Ints    []int64  `json:"ints"`
+	Subject string   `json:"subject"`
+	Owners  []string `json:"owners"`
 }
 
 // CannotfailSettings mirrors cannotfail.Settings.
@@ -173,6 +236,9 @@ func build(s Settings) ([]*analysis.Analyzer, error) {
 	}
 	cannotfailS, narrationS := cannotfail.Settings(s.Cannotfail), narration.Settings(s.Narration)
 	commentS, duplS, fileplaceS, steerS := commentSettings(s.Comment), dupl.Settings(s.Dupl), fileplace.Settings(s.Fileplace), steer.Settings(s.Steer)
+	ctxthreadS, erroriginS, errtemplateS := ctxthread.Settings(s.Ctxthread), errorigin.Settings(s.Errorigin), errtemplate.Settings(s.Errtemplate)
+	oneownerS := oneownerSettings(s.Oneowner)
+	none := func() error { return nil }
 	for _, c := range []struct {
 		name     string
 		zero     bool
@@ -180,9 +246,15 @@ func build(s Settings) ([]*analysis.Analyzer, error) {
 	}{
 		{"cannotfail", reflect.ValueOf(s.Cannotfail).IsZero(), cannotfailS.Validate},
 		{"comment", reflect.ValueOf(s.Comment).IsZero(), commentS.Validate},
+		{"ctxthread", reflect.ValueOf(s.Ctxthread).IsZero(), ctxthreadS.Validate},
+		{"decodeindex", reflect.ValueOf(s.Decodeindex).IsZero(), none},
 		{"dupl", reflect.ValueOf(s.Dupl).IsZero(), duplS.Validate},
+		{"errorigin", reflect.ValueOf(s.Errorigin).IsZero(), erroriginS.Validate},
+		{"errtemplate", reflect.ValueOf(s.Errtemplate).IsZero(), errtemplateS.Validate},
 		{"fileplace", reflect.ValueOf(s.Fileplace).IsZero(), fileplaceS.Validate},
+		{"loopwait", reflect.ValueOf(s.Loopwait).IsZero(), none},
 		{"narration", reflect.ValueOf(s.Narration).IsZero(), narrationS.Validate},
+		{"oneowner", reflect.ValueOf(s.Oneowner).IsZero(), oneownerS.Validate},
 		{"steer", reflect.ValueOf(s.Steer).IsZero(), steerS.Validate},
 	} {
 		if disabled[c.name] && !c.zero {
@@ -202,14 +274,26 @@ func build(s Settings) ([]*analysis.Analyzer, error) {
 			a = cannotfail.New(cannotfailS)
 		case a.Name == "comment":
 			a = comment.New(commentS)
+		case a.Name == "ctxthread":
+			a = ctxthread.New(ctxthreadS)
+		case a.Name == "decodeindex":
+			a = decodeindex.New(decodeindex.Settings(s.Decodeindex))
 		case a.Name == "dupl":
 			a = dupl.New(duplS)
 		case a.Name == "emptyid":
 			a = emptyid.New(emptyid.Settings{Suffixes: s.Emptyid.Suffixes})
+		case a.Name == "errorigin":
+			a = errorigin.New(erroriginS)
+		case a.Name == "errtemplate":
+			a = errtemplate.New(errtemplateS)
 		case a.Name == "fileplace":
 			a = fileplace.New(fileplaceS)
+		case a.Name == "loopwait":
+			a = loopwait.New(loopwait.Settings(s.Loopwait))
 		case a.Name == "narration":
 			a = narration.New(narrationS)
+		case a.Name == "oneowner":
+			a = oneowner.New(oneownerS)
 		case a.Name == "steer":
 			a = steer.New(steerS)
 		case a.Name == "vocab":
@@ -226,6 +310,14 @@ func build(s Settings) ([]*analysis.Analyzer, error) {
 		return nil, fmt.Errorf("baseline: %w", err)
 	}
 	return baseline.Wrap(out, func() (baseline.Counts, error) { return counts, nil }), nil
+}
+
+func oneownerSettings(o OneownerSettings) oneowner.Settings {
+	var out oneowner.Settings
+	for _, r := range o.Rules {
+		out.Rules = append(out.Rules, oneowner.Rule(r))
+	}
+	return out
 }
 
 func commentSettings(c CommentSettings) comment.Settings {
