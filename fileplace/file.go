@@ -81,6 +81,23 @@ func (f *file) names() []string {
 	return out
 }
 
+// onlyBlankImports reports whether the file holds nothing but blank imports,
+// import _ "driver": it exists to register what it imports.
+func (f *file) onlyBlankImports() bool {
+	for _, d := range f.ast.Decls {
+		g, ok := d.(*ast.GenDecl)
+		if !ok || g.Tok != token.IMPORT {
+			return false
+		}
+		for _, s := range g.Specs {
+			if is := s.(*ast.ImportSpec); is.Name == nil || is.Name.Name != "_" {
+				return false
+			}
+		}
+	}
+	return len(f.ast.Decls) > 0
+}
+
 // declaresType reports whether the file has a top-level type declaration.
 func (f *file) declaresType() bool {
 	return slices.ContainsFunc(f.ast.Decls, func(d ast.Decl) bool {

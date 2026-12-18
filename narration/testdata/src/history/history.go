@@ -8,8 +8,14 @@ func Load() {}
 // take a context.
 func Save() {}
 
-// Index keeps the keys sorted. The code was refactored for speed. // want `"was refactored"`
+// Index keeps the keys sorted. The code was refactored for speed. // want `"The code was refactored"`
 func Index() {}
+
+// Sweep drops expired rows; these helpers were rewritten to share a pool. // want `"these helpers were rewritten"`
+func Sweep() {}
+
+// Messages returns the chain as messages (renamed from Dump). // want `history: "renamed from" narrates how the code changed: say what the code does now and why; the story of the change belongs in the commit message`
+func Messages() {}
 
 // Scan walks the tree; it used to return a slice. // want `"it used to return"`
 func Scan() {}
@@ -83,7 +89,7 @@ func Pick() {}
 // Parse reads "a, b" pairs; this function now uses a scanner. // want `"this function now"`
 func Parse() {}
 
-// Halve takes a "dangling quote and was renamed from Cut. // want `renamed from`
+// Halve takes a "dangling quote; renamed from Cut. // want `renamed from`
 func Halve() {}
 
 // Shrink is deprecated.

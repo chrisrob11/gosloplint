@@ -35,7 +35,9 @@ func TestBlocksWithinTheirLimitsAndGeneratedFilesAreClean(t *testing.T) {
 func TestAnEscapeWithoutAReasonIsReportedAndExemptsNothing(t *testing.T) {
 	got := diagnostics(t, lengthOnly, "noreason")
 	want := []string{
-		"length: func comment is 9 lines, limit 8: shorten it, or exempt the block with //gosloplint:comment-ok <reason>",
+		"length: func comment is 9 lines, limit 8: keep the why and the contract (what a caller must know: units, defaults, nil, errors, concurrency) " +
+			"and cut what restates the name or signature, narrates the body step by step, recounts history or shows an obvious example; " +
+			"move reference detail to the package doc or a doc page and link it, or exempt the block with //gosloplint:comment-ok <reason>",
 		"length: //gosloplint:comment-ok needs a reason after it, saying why this block needs the room",
 	}
 	slices.Sort(got)
@@ -86,8 +88,34 @@ func TestFlags(t *testing.T) {
 	}
 }
 
+func TestBodyIsItsOwnCheck(t *testing.T) {
+	bodyOnly := comment.New(comment.Settings{Disable: []string{comment.Length, comment.Density}})
+	if got := diagnostics(t, bodyOnly, "blockcomment"); len(got) != 1 || !strings.HasPrefix(got[0], "body: ") {
+		t.Errorf("length disabled: %q, want the body finding", got)
+	}
+	lengthOnly := comment.New(comment.Settings{Disable: []string{comment.Body, comment.Density}})
+	if got := diagnostics(t, lengthOnly, "blockcomment"); len(got) != 0 {
+		t.Errorf("body disabled: %q, want none", got)
+	}
+}
+
+func TestOnlyBodyFindingsHaveACategory(t *testing.T) {
+	var rec recorder
+	for _, r := range analysistest.Run(&rec, analysistest.TestData(), comment.Analyzer, "kinds", "dense") {
+		for _, d := range r.Diagnostics {
+			want := ""
+			if strings.HasPrefix(d.Message, comment.Body+": ") {
+				want = comment.Body
+			}
+			if d.Category != want {
+				t.Errorf("%q: category %q, want %q", d.Message, d.Category, want)
+			}
+		}
+	}
+}
+
 func TestDisable(t *testing.T) {
-	a := comment.New(comment.Settings{Disable: []string{comment.Length, comment.Density}})
+	a := comment.New(comment.Settings{Disable: []string{comment.Length, comment.Body, comment.Density}})
 	for _, pkg := range []string{"kinds", "dense", "noreason"} {
 		if got := diagnostics(t, a, pkg); len(got) != 0 {
 			t.Errorf("both disabled, %s: %q", pkg, got)
@@ -117,7 +145,7 @@ func TestBadSettings(t *testing.T) {
 		s    comment.Settings
 		want string
 	}{
-		{comment.Settings{Disable: []string{"lengths"}}, `disable[0]: unknown check "lengths" (known: length, density)`},
+		{comment.Settings{Disable: []string{"lengths"}}, `disable[0]: unknown check "lengths" (known: length, body, density)`},
 		{comment.Settings{Limits: comment.Limits{Inline: -1}}, "limits.inline: -1 is negative"},
 		{comment.Settings{Density: 101}, "density: 101 is not a percentage from 1 to 100"},
 		{comment.Settings{Density: -1}, "density: -1 is not a percentage"},

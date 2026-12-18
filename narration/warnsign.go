@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -19,29 +20,71 @@ type unit struct {
 // contains reports whether cg lies inside u.
 func (u unit) contains(cg *ast.CommentGroup) bool { return u.start <= cg.Pos() && cg.End() <= u.end }
 
-// warnsign reports every warning marker of f after the first in its unit.
-// A unit is the innermost of: a top-level declaration with its doc; one
-// spec of a grouped type, const or var declaration with its doc and line
-// comment; one field of a struct or one method of an interface declared by
-// a type spec, with its doc and line comment. A comment block outside every
-// declaration is its own unit.
+// warnsign reports every warning marker of f after the first in its unit,
+// the innermost of: a top-level declaration with its doc; one spec of a
+// grouped declaration, or one struct field or interface method, with its
+// doc and line comment; one element of a composite literal (tableRows). A
+// block outside every declaration is its own unit. A block counts once
+// however many of its paragraphs open with a marker, as a long doc listing
+// cases may; a second marker in one paragraph counts again.
 func warnsign(pass *analysis.Pass, f *ast.File) {
 	seen := map[unit]int{}
+	rows := tableRows(pass.Fset, f)
 	for _, cg := range f.Comments {
-		u := unitOf(f, cg)
+		u := rowOf(pass.Fset, rows, cg, unitOf(f, cg))
+		counted, inPara := false, 0
 		for _, l := range prose(f, cg) {
+			if strings.TrimSpace(l.text) == "" {
+				inPara = 0
+				continue
+			}
 			m := marker(l.text)
 			if m == "" {
 				continue
 			}
+			if inPara++; counted && inPara == 1 {
+				continue
+			}
+			counted = true
 			seen[u]++
 			if n := seen[u]; n > 1 {
 				pass.Report(analysis.Diagnostic{Pos: l.pos, Category: Warnsign,
-					Message: fmt.Sprintf("%s: %q is warning marker %d in %s: a marker on every comment marks none; keep one per declaration, on the comment a reader must not miss, and say what goes wrong instead",
+					Message: fmt.Sprintf("%s: %q is warning marker %d in %s: a marker on every comment marks none; keep it on the one "+
+						"comment a reader must not miss, and make the others plain sentences that say what goes wrong",
 						Warnsign, m, n, u.name)})
 			}
 		}
 	}
+}
+
+// tableRows are the elements of f's composite literals, each spanning its
+// own lines; a test table's rows are among them.
+func tableRows(fset *token.FileSet, f *ast.File) []unit {
+	var out []unit
+	ast.Inspect(f, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok {
+			for _, e := range lit.Elts {
+				out = append(out, unit{e.Pos(), e.End(), "a row at line " + strconv.Itoa(fset.Position(e.Pos()).Line)})
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// rowOf returns the innermost row inside outer holding cg: one whose lines
+// cg starts on, or that starts on the line after cg ends; outer if none.
+func rowOf(fset *token.FileSet, rows []unit, cg *ast.CommentGroup, outer unit) unit {
+	line := func(p token.Pos) int { return fset.Position(p).Line }
+	best := outer
+	for _, r := range rows {
+		first, last := line(r.start), line(r.end)
+		holds := first <= line(cg.Pos()) && line(cg.Pos()) <= last || line(cg.End())+1 == first
+		if holds && outer.start <= r.start && r.end <= outer.end && (best == outer || last-first < line(best.end)-line(best.start)) {
+			best = r
+		}
+	}
+	return best
 }
 
 // unitOf returns the innermost unit holding cg.

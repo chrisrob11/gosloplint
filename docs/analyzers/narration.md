@@ -15,15 +15,15 @@ Checks:
   |---|---|---|
   | `this`/`this <code noun>` + `now`, `no longer`, `used to` | this now returns, this function no longer locks | the cache now holds n entries; the lock is no longer held |
   | `this`/`this <noun>`/`the <noun>` + `was`/`has been`/`got` + changed, switched, updated, converted, renamed, moved, replaced, migrated + to/from/into/with/by/here | this function was changed to take ctx | the value was changed to new |
-  | `was`/`has been` + refactored, rewritten, reworked | the code was refactored | |
+  | `this`/`these`/`this <noun>`/`the <noun>(s)` + `was`/`were`/`has been` + refactored, rewritten, reworked | the code was refactored; these helpers were rewritten | the column was rewritten; the file was rewritten or replaced (what the program does to its data) |
   | `we`/`it used to` + a verb (be, return, call, take, use, ...) | it used to return a slice | the columns used to compute the hash |
   | `now` + uses, delegates, lives, relies on, goes through | Get now uses the cache | |
   | `we` + replaced, refactored, rewrote, reworked, renamed, switched from/to/over, used to, changed this/it/the noun to | we replaced the mutex | we change the key to lower case |
   | `previously` opening a sentence, then a comma or a subject | Previously, it panicked | the previously stored value |
-  | after, before, since, during, in, with + the/this/that/my/our + refactor, rewrite, rework, cleanup, ending the clause | simpler after the refactor | after the rewrite rules run; after the cleanup goroutine exits; if it fails after a refactor (no particular change) |
+  | after, before, since, during, in, with + the/this/that/my/our + refactor, rewrite, rework, ending the clause | simpler after the refactor | after the rewrite rules run; if it fails after a refactor (no particular change); the memberships go later, with the cleanup (a cleanup the program runs) |
   | per/addressing review, requested/suggested in review, review feedback | per review | the documents waiting for review |
   | fix(es/ed) the/a bug/issue/regression where/that/when/with | this fixes the bug where | the test for the bug where |
-  | renamed from, moved here from, formerly called/named/known as | Join was renamed from Concat | rows moved from the source table |
+  | `renamed from` opening a sentence or a parenthesis, or after a capitalised name + was/has been; moved here from; formerly called/named/known as | Join was renamed from Concat; (renamed from Dump) | rows moved from the source table; a folder renamed from cur to dst; the id it was renamed from |
   | a change verb + in/by/for + `#123`/`PR 123`, or `#123` + a change verb | added in #123, (#456) changed | see #123 for why; added in Go 1.21 |
   | the old/previous/original + implementation, approach, code path | the old implementation | the previous value |
   | added/introduced to fix, address, work around | added to fix a flaky test | |
@@ -34,6 +34,9 @@ Checks:
   paragraph from a line opening with `Deprecated:` to the next blank line is
   godoc's deprecation notice, which says what changed by design ("Deprecated:
   this no longer has any effect"), so it is not read; the rest of the block is.
+  Nor is a sentence naming a release (`v1.2`, `version 1.2`, `Go 1.21`):
+  "Renamed from Pad in v0.144.0" tells a caller what to update, which is
+  documentation, not narration.
 
 - `warnsign`: a second warning marker in one declaration. A marker is ⚠
   anywhere on a line, or `WARNING:`, `IMPORTANT:`, `NOTE:`, `CAUTION:`,
@@ -45,11 +48,15 @@ Checks:
   `const ( ... )` or `var ( ... )`, with its doc and line comment (a comment
   between specs belongs to the group); one field of a struct type or one
   method of an interface type, with its doc and line comment, named
-  `Type.Field`. Each documents a separate thing a reader looks up on its own,
-  so a marker on each is not overuse. A function body is one unit with its
-  doc, struct literals and test tables included. A comment block outside
-  every declaration is its own unit. A single marker is never reported:
-  `Note:` is ordinary Go documentation.
+  `Type.Field`; one element of a composite literal, a test table's row,
+  with the comments on its lines and the block directly above it. Each
+  documents a separate thing a reader looks up on its own, so a marker on
+  each is not overuse. Otherwise a function body is one unit with its doc. A
+  comment block outside every declaration is its own unit. One block counts
+  once however many of its paragraphs open with a marker, as a long doc
+  listing values with a note under some does; a second marker in the same
+  paragraph counts again. A single marker is never reported: `Note:` is
+  ordinary Go documentation.
 
 - `restate`: a one-line doc comment, `// Name verbs ...`, that repeats the
   function's name. The verb is the name's leading word in the third person
@@ -66,8 +73,10 @@ Checks:
   `for simplicity`, `simplified version`, `in a real implementation`, `in
   production you would`, `placeholder implementation`, `not yet implemented`.
   A bare "placeholder" is not one (a versionstamp placeholder is a domain
-  term), and neither is `for now()`. One finding per block, text inside
-  closed quotes is not read.
+  term), and neither is `for now()`. A `for now` whose sentence gives its
+  reason or its end is not one either: because, since, until, unless, once,
+  while, pending, "so", "as it", an issue (`#123`, "issue"), a link, or
+  "see". One finding per block, text inside closed quotes is not read.
 
 ```go
 // Bad: the comment is a changelog.
@@ -95,3 +104,73 @@ Flags:
 - `-narration.disable` (default empty): comma-separated checks not to run,
   `history`, `warnsign`, `restate` and `hedge`. In golangci-lint it is the `narration.disable`
   setting.
+
+## How to fix
+
+`history`: say what the code does now and why; the story of the change
+belongs in the commit message. A rename callers must follow keeps its
+release: `Renamed from Dump in v0.14.0` is not reported.
+
+```go
+// Before
+// failure is now LOGGED (it used to be swallowed by an `if err == nil`), so
+// the underlying DB error is finally visible.
+
+// After
+// A failure is logged, so the DB error is visible.
+```
+
+`warnsign`: keep the marker on the one comment a reader must not miss, and
+make the others plain sentences that say what goes wrong.
+
+```go
+// Before
+// NOTE: No per-directory CLAUDE.md is created for any agent.
+// ...
+// NOTE: Claude settings are installed by the agent at startup, not here.
+// ...
+// NOTE: Witness hooks are installed by witness/manager.go:Start().
+
+// After
+// No per-directory CLAUDE.md is created for any agent.
+// ...
+// Claude settings are installed by the agent at startup, not here.
+// ...
+// IMPORTANT: Witness hooks are installed by witness/manager.go:Start(); a
+// second install here would run each hook twice.
+```
+
+`restate`: say what the name cannot (where, when, why, what it guards), or
+delete the comment from an unexported function.
+
+```go
+// Before
+// SetRaw sets the relative key.
+
+// After
+// SetRaw stores key as given, without joining it to the prefix.
+```
+
+`hedge`: for `for now`, name what ends it, or delete it. For the others,
+write the code the comment promises, or say what it does and why it stops
+there.
+
+```go
+// Before
+// Only "off" is supported for now.
+
+// After
+// Only "off" is supported until the server reports modes (#5520).
+```
+
+## When an ignore is right
+
+"False positive" alone is not a reason: each phrase tells a reader something
+the code does not show or cannot keep true. An ignore is right when:
+
+- the comment quotes an external text whose wording is fixed (a spec, an
+  RFC, an upstream API's documentation);
+- a test pins a past bug's behaviour and must name the old behaviour to say
+  what it guards (prefer naming the issue: "regression for #123" is not
+  reported);
+- a marker is required by a tool that reads it.

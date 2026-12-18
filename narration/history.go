@@ -8,31 +8,35 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
+// versioned matches a release a sentence names: v1.2, version 1.2, Go 1.21.
+// A change pinned to a release ("Renamed from Dump in v0.144.0") is a
+// compatibility note for callers, not narration.
+var versioned = regexp.MustCompile(`(?i)\bv\d+(?:\.\d+)+\b|\b(?:version|release|since|go) ?\d+\.\d+`)
+
 // history reports each comment block of f whose prose matches a phrase, at
 // the line the earliest match starts on. A paragraph from a line opening
 // with Deprecated: to the next blank line is godoc's deprecation notice,
-// which says what changed by design, so it is not read.
+// which says what changed by design, so it is not read; nor is a match in
+// a sentence naming a release.
 func history(pass *analysis.Pass, f *ast.File, phrases []*regexp.Regexp) {
 	for _, cg := range f.Comments {
 		lines := prose(f, cg)
-		var b strings.Builder
-		starts := make([]int, len(lines))
-		deprecated := false
-		for i, l := range lines {
-			starts[i] = b.Len()
-			words := strings.Fields(l.text)
-			deprecated = len(words) > 0 && (deprecated || words[0] == "Deprecated:")
-			if len(words) > 0 && !deprecated {
-				b.WriteString(strings.Join(words, " "))
-				b.WriteByte(' ')
-			}
-		}
-		text := b.String()
+		text, starts := joinProse(lines, true)
 		match := unquoted(text)
 		first := []int{len(text), 0}
 		for _, re := range phrases {
-			if m := re.FindStringSubmatchIndex(match); m != nil && m[0] < first[0] {
-				first = m
+			for _, m := range re.FindAllStringSubmatchIndex(match, -1) {
+				if m[0] >= first[0] {
+					break
+				}
+				at := m[0]
+				if len(m) > 2 && m[2] >= 0 {
+					at = m[2]
+				}
+				if !versioned.MatchString(sentenceAt(match, at)) {
+					first = m
+					break
+				}
 			}
 		}
 		if first[0] == len(text) {
@@ -42,15 +46,55 @@ func history(pass *analysis.Pass, f *ast.File, phrases []*regexp.Regexp) {
 		if len(first) > 2 {
 			quote = first[2:4]
 		}
-		at := 0
-		for i, s := range starts {
-			if s <= quote[0] {
-				at = i
-			}
-		}
-		pass.Report(analysis.Diagnostic{Pos: lines[at].pos, Category: History,
-			Message: History + `: "` + text[quote[0]:quote[1]] + `" narrates how the code changed: say what it does and why; its history belongs in the commit message`})
+		pass.Report(analysis.Diagnostic{Pos: lines[lineAt(starts, quote[0])].pos, Category: History,
+			Message: History + `: "` + text[quote[0]:quote[1]] + `" narrates how the code changed: say what the code does now and why; ` +
+				`the story of the change belongs in the commit message`})
 	}
+}
+
+// joinProse joins the words of lines into one line, each line's words
+// followed by a space, and returns where each line starts in it. With
+// skipDeprecated, a paragraph opening with Deprecated: is left out.
+func joinProse(lines []line, skipDeprecated bool) (string, []int) {
+	var b strings.Builder
+	starts := make([]int, len(lines))
+	deprecated := false
+	for i, l := range lines {
+		starts[i] = b.Len()
+		words := strings.Fields(l.text)
+		deprecated = skipDeprecated && len(words) > 0 && (deprecated || words[0] == "Deprecated:")
+		if len(words) > 0 && !deprecated {
+			b.WriteString(strings.Join(words, " "))
+			b.WriteByte(' ')
+		}
+	}
+	return b.String(), starts
+}
+
+// lineAt is the index of the line holding offset off of joined prose.
+func lineAt(starts []int, off int) int {
+	at := 0
+	for i, s := range starts {
+		if s <= off {
+			at = i
+		}
+	}
+	return at
+}
+
+// sentenceAt is the sentence of text holding offset at: from the last ". ",
+// "! " or "? " before it to the next one after it.
+func sentenceAt(text string, at int) string {
+	start, end := 0, len(text)
+	for _, sep := range []string{". ", "! ", "? "} {
+		if i := strings.LastIndex(text[:at], sep); i >= 0 && i+len(sep) > start {
+			start = i + len(sep)
+		}
+		if i := strings.Index(text[at:], sep); i >= 0 && at+i+1 < end {
+			end = at + i + 1
+		}
+	}
+	return text[start:end]
 }
 
 // unquoted returns text with the inside of each closed "…", `…` and “…”

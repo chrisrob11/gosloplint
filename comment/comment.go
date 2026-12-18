@@ -1,6 +1,7 @@
 // Package comment defines an Analyzer that reports comment blocks longer
 // than a per-kind line limit, and packages whose comment density runs past a
-// ceiling.
+// ceiling. Each finding says what to cut and what to keep, so a block is
+// shortened rather than deleted.
 //
 // A doc comment is read once, by someone arriving; a comment inside a
 // function body competes with the code around it. One limit for both is the
@@ -9,7 +10,8 @@
 // package clause), type, func, field, value and inline (one inside a
 // declaration documenting nothing). What a block documents comes from the
 // AST, so a comment separated from a declaration by a blank line is not its
-// doc comment.
+// doc comment. An inline block inside a function body is the body check:
+// a long explanation there asks for a named function, not a shorter comment.
 //
 // One block is exempted with a directive line inside it, and the reason is
 // required:
@@ -35,6 +37,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -62,7 +65,7 @@ func New(s Settings) *analysis.Analyzer {
 func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name: "comment",
-		Doc:  "comment: report comment blocks over a per-kind line limit and packages over a comment-density ceiling\n\nChecks: length (package 60, file 20, type 10, func 8, field 4, value 8, inline 3 lines by default) and density (20% of a package's non-blank lines). " + Escape + " <reason> exempts one block.",
+		Doc:  "comment: report comment blocks over a per-kind line limit and packages over a comment-density ceiling\n\nChecks: length (package 60, file 20, type 10, func 8, field 4, value 8, inline 3 lines by default), body (an inline block in a function body, over the inline limit) and density (20% of a package's non-blank lines). " + Escape + " <reason> exempts one block.",
 		URL:  "https://github.com/chrisrob11/gosloplint#comment",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {
@@ -73,7 +76,7 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 		return nil, nil
 	}
 	if withFlags {
-		a.Flags.Var(listflag.List{Items: &s.Disable}, "disable", "comma-separated checks not to run: length, density")
+		a.Flags.Var(listflag.List{Items: &s.Disable}, "disable", "comma-separated checks not to run: "+strings.Join(Checks, ", "))
 		for _, f := range []struct {
 			k Kind
 			p *int
@@ -92,11 +95,9 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 }
 
 func run(pass *analysis.Pass, s Settings) {
-	if s.enabled(Length) {
-		for _, f := range pass.Files {
-			if !ast.IsGenerated(f) {
-				length(pass, f, s.Limits)
-			}
+	for _, f := range pass.Files {
+		if !ast.IsGenerated(f) {
+			length(pass, f, s)
 		}
 	}
 	if s.enabled(Density) {
@@ -104,10 +105,12 @@ func run(pass *analysis.Pass, s Settings) {
 	}
 }
 
-// length reports each block of f over its kind's limit, and each escape
-// with no reason.
-func length(pass *analysis.Pass, f *ast.File, lim Limits) {
+// length reports each block of f over its kind's limit, under the length
+// check or, for an inline block in a function body, the body check; and,
+// under length, each escape with no reason.
+func length(pass *analysis.Pass, f *ast.File, s Settings) {
 	kinds := classify(f)
+	bodies := funcBodies(f)
 	for _, cg := range f.Comments {
 		exempt := false
 		for _, c := range cg.List {
@@ -115,7 +118,9 @@ func length(pass *analysis.Pass, f *ast.File, lim Limits) {
 			switch {
 			case !ok:
 			case reason == "":
-				pass.Reportf(c.Pos(), "%s: %s needs a reason after it, saying why this block needs the room", Length, Escape)
+				if s.enabled(Length) {
+					pass.Reportf(c.Pos(), "%s: %s needs a reason after it, saying why this block needs the room", Length, Escape)
+				}
 			default:
 				exempt = true
 			}
@@ -124,12 +129,52 @@ func length(pass *analysis.Pass, f *ast.File, lim Limits) {
 			continue
 		}
 		kind := kinds[cg]
-		n, limit := countedLines(pass.Fset, cg), lim.For(kind)
-		if n > limit {
-			pass.Reportf(cg.Pos(), "%s: %s comment is %d lines, limit %d: shorten it, or exempt the block with %s <reason>",
-				Length, kind, n, limit, Escape)
+		n, limit := countedLines(pass.Fset, cg), s.Limits.For(kind)
+		if n <= limit {
+			continue
+		}
+		inBody := kind == KindInline && slices.ContainsFunc(bodies, func(b *ast.BlockStmt) bool { return b.Lbrace < cg.Pos() && cg.End() <= b.Rbrace })
+		switch {
+		case inBody && s.enabled(Body):
+			pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: Body, Message: fmt.Sprintf(
+				"%s: comment in a function body is %d lines, limit %d: a long explanation in a body says the code wants a name; "+
+					"move the lines it explains into a function whose name and doc comment carry it, and cut what narrates the next lines, "+
+					"or exempt the block with %s <reason>", Body, n, limit, Escape)})
+		case !inBody && s.enabled(Length):
+			pass.Reportf(cg.Pos(), "%s: %s comment is %d lines, limit %d: %s, or exempt the block with %s <reason>",
+				Length, kind, n, limit, fixFor(kind), Escape)
 		}
 	}
+}
+
+// fixFor says what to cut and what to keep in a block of kind k.
+func fixFor(k Kind) string {
+	switch k {
+	case KindFile:
+		return "it documents nothing; make what matters the doc comment of the declaration it explains, and cut the rest"
+	case KindInline:
+		return "cut what restates the lines beside it; keep only what the code cannot say"
+	}
+	return "keep the why and the contract (what a caller must know: units, defaults, nil, errors, concurrency) and cut " +
+		"what restates the name or signature, narrates the body step by step, recounts history or shows an obvious example; " +
+		"move reference detail to the package doc or a doc page and link it"
+}
+
+// funcBodies are the bodies of f's functions and function literals.
+func funcBodies(f *ast.File) []*ast.BlockStmt {
+	var out []*ast.BlockStmt
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			if n.Body != nil {
+				out = append(out, n.Body)
+			}
+		case *ast.FuncLit:
+			out = append(out, n.Body)
+		}
+		return true
+	})
+	return out
 }
 
 // escapeReason reports whether text is the escape directive, and the reason

@@ -91,3 +91,25 @@ func Known() {}
 
 // Closer closes the input.
 func Closer() {}
+
+// Wrote is true when the metadata column was rewritten: "was rewritten" with
+// no code for its subject is what the program does to its data.
+func Wrote() {}
+
+// Tail reads the file whole again when it was rewritten or replaced.
+func Tail() {}
+
+// Leave keeps the members editing; the memberships go later, with the
+// cleanup. A cleanup the program runs is not a change to the code.
+func Leave() {}
+
+// Undo puts a folder renamed from cur to dst back, and byID finds a
+// provider by the id it was renamed from: renames the program performs.
+func Undo() {}
+
+// Fill pads the value. Renamed from Pad in v0.144.0: a note pinned to a
+// release tells callers what to update.
+func Fill() {}
+
+// Stop was renamed from Halt in version 2.1 of the API.
+func Stop() {}

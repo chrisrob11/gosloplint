@@ -3,6 +3,7 @@ package comment
 import (
 	"go/ast"
 	"go/token"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -44,8 +45,10 @@ func density(pass *analysis.Pass, ceiling, minLines int) {
 	}
 	at := densest(files)
 	pass.Reportf(at.f.Package, "%s: package %s is %s comment (%d comment lines to %d of code), ceiling %d%%: "+
-		"cut the comments that restate the code; this file has the most, %d lines",
-		Density, pass.Pkg.Name(), percent(comment, total), comment, code, ceiling, at.comment)
+		"start with %s, which has the most (%d lines); cut comments that restate the code, narrate the next lines or recount history, "+
+		"and shorten doc comments on exported names rather than delete them",
+		Density, pass.Pkg.Name(), percent(comment, total), comment, code, ceiling,
+		filepath.Base(pass.Fset.Position(at.f.Package).Filename), at.comment)
 }
 
 // densest is the file with the most comment lines, preferring one that
