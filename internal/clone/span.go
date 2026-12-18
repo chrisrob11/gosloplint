@@ -13,9 +13,7 @@ type Span struct {
 	Start, End int
 }
 
-// before reports whether s is the earlier occurrence: by file, then line.
-func (s Span) before(t Span) bool { return s.compare(t) < 0 }
-
+// compare orders spans by file, then line.
 func (s Span) compare(t Span) int {
 	return cmp.Or(cmp.Compare(s.File, t.File), cmp.Compare(s.Start, t.Start), cmp.Compare(s.End, t.End))
 }

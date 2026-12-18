@@ -31,7 +31,9 @@ func (t Totals) Monthly(weeks []int) int { return t.clampedMean(weeks) }
 
 A clone is reported once per pair of functions, at the later occurrence (by
 file name, then line), naming the lines of the earlier one: `lines 31-48
-duplicate lines 8-25 of totals.go (Totals.Weekly)`. Each side's lines cover
+duplicate lines 8-25 of totals.go (Totals.Weekly)`. Each copy is reported
+once, against the earliest copy before it, so a run copied into twelve
+functions makes eleven findings, not one for every two of them. Each side's lines cover
 every run the pair shares, except that the two sides never overlap: within
 one function, a run that would widen one side into the other is left out.
 

@@ -19,7 +19,9 @@ error. It takes the dupl flags, unprefixed: `-min-nodes`, `-min-statements`,
 `-tests` and `-exempt`. A copy within one package is reported both here and
 by the dupl analyzer. The package patterns default to `./...`.
 
-Each copy belongs to the package of its later copy, where it is reported. A
+Each copy is reported once, against the earliest copy before it in its own
+package, else the earliest copy anywhere, so a copy within a package is
+paired here as the analyzer pairs it. Each copy belongs to the package of its later copy, where it is reported. A
 copy whose earlier copy is in another package is of the check `dupl:cross`;
 one whose two copies share a package is the dupl analyzer's own, `dupl`.
 `-baseline file` holds each package to the counts of both in a

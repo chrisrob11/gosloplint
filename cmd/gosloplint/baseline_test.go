@@ -44,8 +44,8 @@ func TestBaselineWritesThenFilters(t *testing.T) {
 
 	write(t, "b/b2.go", "package b\n\nfunc Third(in input) (int, error) {\n"+body+"\nfunc Fourth(in input) (int, error) {\n"+body)
 	r := run(t, bin, "-baseline", "bl.json", "./...")
-	if r.code != 3 || strings.Count(r.out, "(3 dupl findings in this package, over its baseline of 1)") != 3 || strings.Contains(r.out, "fileplace") {
-		t.Errorf("over the baseline = %d, %q, want b's three dupl findings, noted, and nothing else: b2.go is still b's one tiny file", r.code, r.out)
+	if r.code != 3 || strings.Count(r.out, "duplicate lines 8-20 of b.go (Second)") != 2 || strings.Count(r.out, "(2 dupl findings in this package, over its baseline of 1)") != 2 || strings.Contains(r.out, "fileplace") {
+		t.Errorf("over the baseline = %d, %q, want b's two dupl findings, each copy against the first, noted, and nothing else: b2.go is still b's one tiny file", r.code, r.out)
 	}
 	if r := run(t, bin, "-baseline", "missing.json", "./..."); r.code == 0 || !strings.Contains(r.out, "missing.json") {
 		t.Errorf("a missing baseline = %d, %q, want an error naming it", r.code, r.out)
@@ -127,8 +127,8 @@ func TestBaselineRecordsCopiesAcrossPackages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b := counts["example.com/m/b"]; b["dupl:cross"] != 2 || b["dupl"] != 1 {
-		t.Errorf("b's counts = %v, want dupl:cross 2 and dupl 1", b)
+	if b := counts["example.com/m/b"]; b["dupl:cross"] != 1 || b["dupl"] != 1 {
+		t.Errorf("b's counts = %v, want dupl:cross 1 (b.go against a) and dupl 1 (b3.go against b.go)", b)
 	}
 	if c := counts["example.com/m/c"]; c["dupl:cross"] != 0 {
 		t.Errorf("c's counts = %v, want no dupl:cross without -dupl.tests", c)
@@ -143,8 +143,8 @@ func TestBaselineRecordsCopiesAcrossPackages(t *testing.T) {
 	if counts, err = baseline.Read("tests.json"); err != nil {
 		t.Fatal(err)
 	}
-	if c := counts["example.com/m/c"]; c["dupl:cross"] != 3 {
-		t.Errorf("-dupl.tests: c's counts = %v, want dupl:cross 3, c_test.go's copies", c)
+	if c := counts["example.com/m/c"]; c["dupl:cross"] != 1 {
+		t.Errorf("-dupl.tests: c's counts = %v, want dupl:cross 1, c_test.go's copy against a's", c)
 	}
 	if r := run(t, bin, "dupl", "-tests", "-baseline", "tests.json", "./..."); r.code != 0 || r.out != "" {
 		t.Errorf("dupl -tests -baseline = %d, %q, want 0 and nothing", r.code, r.out)

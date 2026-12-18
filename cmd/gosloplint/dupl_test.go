@@ -126,10 +126,10 @@ func TestDuplBaselineHoldsEachKey(t *testing.T) {
 	const (
 		b      = "example.com/m/b"
 		within = "b/b3.go:4:2: lines 4-16 duplicate lines 8-20 of b/b.go (Second): move the shared statements into one function both call\n"
-		note   = " (2 dupl:cross findings in this package, over its baseline of 1)"
+		across = "b/b.go:8:2: lines 8-20 duplicate lines 8-20 of a/a.go (First): move the shared statements into one function both call\n"
 	)
-	if code, out, _ := duplCmd("./..."); code != 1 || strings.Count(out, "\n") != 3 || !strings.Contains(out, within) {
-		t.Fatalf("no baseline = %d, %q, want 1 and three copies, one within b", code, out)
+	if code, out, _ := duplCmd("./..."); code != 1 || out != across+within {
+		t.Fatalf("no baseline = %d, %q, want 1 and b's two copies, each once: b.go against a.go, b3.go against b.go in its own package", code, out)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -139,19 +139,16 @@ func TestDuplBaselineHoldsEachKey(t *testing.T) {
 		want   string
 	}{
 		{"under", baseline.Counts{b: {"dupl:cross": 3, "dupl": 2}}, 0, 0, ""},
-		{"at", baseline.Counts{b: {"dupl:cross": 2, "dupl": 1}}, 0, 0, ""},
-		{"across over", baseline.Counts{b: {"dupl:cross": 1, "dupl": 1}}, 1, 2, "of a/a.go (First): move the shared statements into one function both call" + note + "\n"},
-		{"within over", baseline.Counts{b: {"dupl:cross": 2}}, 1, 1, within},
-		{"dupl does not hold copies across", baseline.Counts{b: {"dupl": 5}}, 1, 2, "of a/a.go (First): move the shared statements into one function both call\n"},
-		{"another package's count", baseline.Counts{"example.com/m/a": {"dupl:cross": 5, "dupl": 5}}, 1, 3, within},
+		{"at", baseline.Counts{b: {"dupl:cross": 1, "dupl": 1}}, 0, 0, ""},
+		{"across over", baseline.Counts{b: {"dupl": 1}}, 1, 1, across},
+		{"within over", baseline.Counts{b: {"dupl:cross": 1}}, 1, 1, within},
+		{"dupl does not hold copies across", baseline.Counts{b: {"dupl": 5}}, 1, 1, across},
+		{"another package's count", baseline.Counts{"example.com/m/a": {"dupl:cross": 5, "dupl": 5}}, 1, 2, within},
 	} {
 		writeBaseline(t, tc.counts)
 		code, out, errOut := duplCmd("-baseline", "bl.json", "./...")
 		if code != tc.code || strings.Count(out, "\n") != tc.lines || !strings.Contains(out, tc.want) {
 			t.Errorf("%s: dupl -baseline = %d, %q (stderr %q), want %d, %d line(s) holding %q", tc.name, code, out, errOut, tc.code, tc.lines, tc.want)
-		}
-		if tc.name == "across over" && strings.Count(out, note) != 2 {
-			t.Errorf("%s: %q, want both copies across noted", tc.name, out)
 		}
 	}
 }
@@ -161,12 +158,12 @@ func TestDuplBaselineHoldsEachKey(t *testing.T) {
 func TestDuplBaselineOutputIsDeterministic(t *testing.T) {
 	module(t)
 	third(t)
-	writeBaseline(t, baseline.Counts{"example.com/m/b": {"dupl:cross": 1}, "example.com/m/c": {"dupl:cross": 2}})
+	writeBaseline(t, baseline.Counts{"example.com/m/a": {"dupl": 1}})
 	_, first, _ := duplCmd("-tests", "-baseline", "bl.json", "./...")
 	lines := strings.Split(strings.TrimSuffix(first, "\n"), "\n")
-	if len(lines) != 6 || !strings.HasPrefix(lines[0], "b/b.go:") || !strings.HasPrefix(lines[5], "c/c_test.go:") ||
-		strings.Count(first, "(3 dupl:cross findings in this package, over its baseline of 2)") != 3 {
-		t.Fatalf("dupl -tests -baseline = %q, want b's three copies, then c's three, noted", first)
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "b/b.go:") || !strings.HasPrefix(lines[1], "b/b3.go:") || !strings.HasPrefix(lines[2], "c/c_test.go:") ||
+		!strings.Contains(lines[2], "of a/a.go (First)") {
+		t.Fatalf("dupl -tests -baseline = %q, want b's two copies, then c's one, against a's, the earliest", first)
 	}
 	for range 20 {
 		if _, out, _ := duplCmd("-tests", "-baseline", "bl.json", "./..."); out != first {

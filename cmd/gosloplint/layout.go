@@ -96,7 +96,7 @@ func runLayout(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
-	found, err := findLayout(cfg, fs.Args())
+	found, err := findLayout(cfg, fs.Args(), func(w string) { _, _ = fmt.Fprintf(stderr, "gosloplint layout: %s\n", w) })
 	if err != nil {
 		return fail(err)
 	}
@@ -169,11 +169,25 @@ type layoutPackage struct {
 type layoutRun struct {
 	fset *token.FileSet
 	used map[*ignore.Directive]bool
+	// held is the paths of the modules whose packages oneimporter holds
+	// back, as a module that failed to load may import them; holdAll holds
+	// back every package. skippedDirs is the directories of those modules.
+	held        map[string]bool
+	holdAll     bool
+	skippedDirs []string
+}
+
+// skippedModule is a module that failed to load, left out of the run.
+type skippedModule struct {
+	gomod string
+	err   error
 }
 
 // findLayout reads the modules cfg names and reports the packages and
-// modules patterns match (all when there are none), ordered by position.
-func findLayout(cfg layoutConfig, patterns []string) ([]layoutFinding, error) {
+// modules patterns match (all when there are none), ordered by position. A
+// module that fails to load is left out and passed to warn, with what it
+// holds back, unless no scanned module loads.
+func findLayout(cfg layoutConfig, patterns []string, warn func(string)) ([]layoutFinding, error) {
 	if cfg.minLines < 1 {
 		return nil, fmt.Errorf("-min-lines is %d, want at least 1", cfg.minLines)
 	}
@@ -201,10 +215,13 @@ func findLayout(cfg layoutConfig, patterns []string) ([]layoutFinding, error) {
 			return nil, err
 		}
 	}
-	run := &layoutRun{fset: token.NewFileSet(), used: map[*ignore.Directive]bool{}}
-	mods, all, err := run.loadAll(scanned, consumers)
+	run := &layoutRun{fset: token.NewFileSet(), used: map[*ignore.Directive]bool{}, held: map[string]bool{}}
+	mods, all, skipped, err := run.loadAll(scanned, consumers)
 	if err != nil {
 		return nil, err
+	}
+	for _, s := range skipped {
+		warn(run.holdBack(s))
 	}
 	match, err := newLayoutMatcher(wd, patterns, mods)
 	if err != nil {
@@ -224,8 +241,9 @@ func findLayout(cfg layoutConfig, patterns []string) ([]layoutFinding, error) {
 	return found, nil
 }
 
-// errNoModules is findModules' error when the directories hold no go.mod.
-var errNoModules = errors.New("no go.mod")
+// errNoModules is findModules' error when the directories hold no go.mod
+// with a module line.
+var errNoModules = errors.New("no go.mod with a module line")
 
 // findModules is the go.mod files at or below dirs, absolute with symlinks
 // resolved and sorted, skipping the directories the go command skips in
@@ -254,11 +272,85 @@ func findModules(dirs []string) ([]string, error) {
 			return nil, err
 		}
 	}
+	out = slices.DeleteFunc(out, moduleless)
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%w at or below %s", errNoModules, strings.Join(dirs, ", "))
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+// moduleless reports whether gomod parses but has no module line: such a
+// go.mod, often empty, keeps its directory out of the module above it, and
+// is no module itself.
+func moduleless(gomod string) bool {
+	data, err := os.ReadFile(gomod)
+	if err != nil {
+		return false
+	}
+	f, err := modfile.ParseLax(gomod, data, nil)
+	return err == nil && f.Module == nil
+}
+
+// holdBack records what the skipped module s may import, the modules its
+// go.mod requires, so oneimporter holds their packages back, and returns
+// the warning for s. A go.mod that cannot be read, or one before go 1.17
+// whose requirements may be incomplete, holds back every package.
+func (r *layoutRun) holdBack(s skippedModule) string {
+	r.skippedDirs = append(r.skippedDirs, filepath.Dir(s.gomod))
+	held := "every package, as its requirements cannot be read"
+	if reqs, ok := requirements(s.gomod); !ok {
+		r.holdAll = true
+	} else if len(reqs) == 0 {
+		held = "nothing, as it requires no module"
+	} else {
+		for _, p := range reqs {
+			r.held[p] = true
+		}
+		held = "the packages of the modules it requires: " + strings.Join(reqs, ", ")
+	}
+	return fmt.Sprintf("skipped %s, which failed to load (%s): oneimporter holds back %s", rel(s.gomod), firstError(s.err), held)
+}
+
+// requirements is the module paths gomod requires; false when it cannot be
+// read, has no module line, or is before go 1.17 and so may not list every
+// module its packages import.
+func requirements(gomod string) ([]string, bool) {
+	data, err := os.ReadFile(gomod)
+	if err != nil {
+		return nil, false
+	}
+	f, err := modfile.Parse(gomod, data, nil)
+	if err != nil || f.Module == nil || f.Go == nil || version.Compare("go"+f.Go.Version, "go1.17") < 0 {
+		return nil, false
+	}
+	reqs := []string{}
+	for _, req := range f.Require {
+		reqs = append(reqs, req.Mod.Path)
+	}
+	return reqs, true
+}
+
+// firstError is the first line of err that says more than a heading,
+// noting how many more there are. The go command's download progress is
+// left out: it comes before the cause.
+func firstError(err error) string {
+	var lines []string
+	for l := range strings.SplitSeq(err.Error(), "\n") {
+		if i := strings.Index(l, "go: downloading "); i >= 0 {
+			l = l[:i]
+		}
+		if l = strings.TrimSpace(l); l != "" && !strings.HasSuffix(l, ":") {
+			lines = append(lines, l)
+		}
+	}
+	switch len(lines) {
+	case 0:
+		return err.Error()
+	case 1:
+		return lines[0]
+	}
+	return fmt.Sprintf("%s, and %d more", lines[0], len(lines)-1)
 }
 
 // resolve is dir made absolute with its symlinks resolved, so the paths
@@ -273,8 +365,9 @@ func resolve(dir string) (string, error) {
 
 // loadAll loads the scanned modules, then the consumers not scanned too, a
 // few at a time, as load does: the modules in that order and every package
-// loaded. The first error, in that order, is the error.
-func (r *layoutRun) loadAll(scanned, consumers []string) ([]*layoutModule, []*packages.Package, error) {
+// loaded. A module that fails to load is returned as skipped; when no
+// scanned module loads, the first error, in that order, is the error.
+func (r *layoutRun) loadAll(scanned, consumers []string) ([]*layoutModule, []*packages.Package, []skippedModule, error) {
 	type job struct {
 		gomod    string
 		consumer bool
@@ -303,13 +396,24 @@ func (r *layoutRun) loadAll(scanned, consumers []string) ([]*layoutModule, []*pa
 	wg.Wait()
 	var mods []*layoutModule
 	var all []*packages.Package
+	var skipped []skippedModule
+	var first error
+	loaded := false
 	for _, j := range jobs {
 		if j.err != nil {
-			return nil, nil, j.err
+			if first == nil {
+				first = j.err
+			}
+			skipped = append(skipped, skippedModule{j.gomod, j.err})
+			continue
 		}
+		loaded = loaded || !j.consumer
 		mods, all = append(mods, j.mod), append(all, j.pkgs...)
 	}
-	return mods, all, nil
+	if !loaded {
+		return nil, nil, nil, first
+	}
+	return mods, all, skipped, nil
 }
 
 // load reads the module of gomod and loads its packages with their tests,
@@ -504,7 +608,7 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 	}
 	var out []layoutFinding
 	for _, m := range mods {
-		if m.consumer {
+		if m.consumer || r.holdAll || r.held[m.path] {
 			continue
 		}
 		for _, p := range m.pkgs {
@@ -604,7 +708,7 @@ func (r *layoutRun) tinyModules(mods []*layoutModule, match layoutMatcher, minLi
 				importable = importable || p.name != "main" && !isInternal(p.path)
 			}
 		}
-		if !importable || pkgs > 1 && lines >= minLines || isolates(m, scanned, requiredBy) || encloses(m, scanned) {
+		if !importable || pkgs > 1 && lines >= minLines || isolates(m, scanned, requiredBy) || encloses(m, scanned) || r.enclosesSkipped(m) {
 			continue
 		}
 		pos := m.pos(m.file.Module.Syntax)
@@ -652,6 +756,14 @@ func isolates(m *layoutModule, scanned []*layoutModule, requiredBy map[string]in
 		}
 	}
 	return false
+}
+
+// enclosesSkipped reports whether m's directory holds a module that failed
+// to load, which encloses would have counted.
+func (r *layoutRun) enclosesSkipped(m *layoutModule) bool {
+	return slices.ContainsFunc(r.skippedDirs, func(dir string) bool {
+		return strings.HasPrefix(dir, m.dir+string(filepath.Separator))
+	})
 }
 
 // encloses reports whether m's directory holds another scanned module's:

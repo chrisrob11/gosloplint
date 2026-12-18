@@ -35,6 +35,14 @@ type Detector struct {
 	fset   *token.FileSet
 	cfg    Config
 	byHash map[uint64][]Span
+	group  func(file string) string
+}
+
+// GroupBy sets the groups Clones prefers when it picks the copy a later
+// one is reported against. The dupl command groups by package, so it pairs
+// a copy within a package as the analyzer does.
+func (d *Detector) GroupBy(group func(file string) string) {
+	d.group = group
 }
 
 // NewDetector returns a Detector reading positions from fset, with cfg's
@@ -60,26 +68,18 @@ func (d *Detector) Add(f *ast.File) {
 }
 
 // Clones returns every clone among the files added, sorted by the later
-// occurrence's position.
-//
-// The pairs of one pair of declarations fold into one clone, each side
-// widened, in order of position. Within one declaration a pair that would
-// make the two sides overlap is left out: three copies there are pairs
-// that interleave, and their union would name lines as copies of
-// themselves.
+// occurrence's position. Each copy pairs once, with the copy earliest picks,
+// so N copies make N-1 clones. The pairs of one pair of declarations fold
+// into one clone, each side widened; within one declaration, a fold that
+// would make the sides overlap is left out, as it would name lines as
+// copies of themselves.
 func (d *Detector) Clones() []Clone {
 	var pairs []Clone
 	for _, ws := range d.byHash {
-		for x := range ws {
-			for y := x + 1; y < len(ws); y++ {
-				a, b := ws[x], ws[y]
-				if b.before(a) {
-					a, b = b, a
-				}
-				// Overlapping runs are a statement repeated in place.
-				if !a.overlaps(b) {
-					pairs = append(pairs, Clone{A: a, B: b})
-				}
+		ws = slices.SortedFunc(slices.Values(ws), Span.compare)
+		for y := 1; y < len(ws); y++ {
+			if x := d.earliest(ws[:y], ws[y]); x >= 0 {
+				pairs = append(pairs, Clone{A: ws[x], B: ws[y]})
 			}
 		}
 	}
@@ -103,6 +103,25 @@ func (d *Detector) Clones() []Clone {
 		return cmp.Or(p.B.compare(q.B), p.A.compare(q.A))
 	})
 	return out
+}
+
+// earliest is the index in before, sorted by position, of the copy b is
+// reported against: the first that b does not overlap, of b's group when
+// one is; -1 when b overlaps them all.
+func (d *Detector) earliest(before []Span, b Span) int {
+	first := -1
+	for x, a := range before {
+		if a.overlaps(b) {
+			continue
+		}
+		if d.group == nil || d.group(a.File) == d.group(b.File) {
+			return x
+		}
+		if first < 0 {
+			first = x
+		}
+	}
+	return first
 }
 
 // windows records, for each statement of list, the shortest run starting

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -293,6 +294,65 @@ func TestLayoutFindsTheModuleAbove(t *testing.T) {
 	}
 }
 
+// TestLayoutSkipsAModulelessGoMod: a go.mod with no module line, as an
+// empty one keeping a directory of C out of the module, is no module.
+func TestLayoutSkipsAModulelessGoMod(t *testing.T) {
+	layoutTree(t)
+	write(t, "cgen/go.mod", "")
+	write(t, "cgen/webp.c", "int main(void) { return 0; }\n")
+	want := staleGone + tinyPair + tinyTiny + oneVerify
+	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 1 || out != want || errOut != "" {
+		t.Errorf("with an empty go.mod = %d, %q (stderr %q), want 1 and\n%s", code, out, errOut, want)
+	}
+}
+
+// TestLayoutSkipsAModuleThatFailsToLoad: a broken module is left out with a
+// warning, holding back the oneimporter findings of the modules it
+// requires, which it may import.
+func TestLayoutSkipsAModuleThatFailsToLoad(t *testing.T) {
+	layoutTree(t)
+	const broken = "package broken\n\nimport \"github.com/acme/nowhere\"\n\nvar _ = nowhere.X\n"
+	write(t, "broken/go.mod", "module github.com/acme/kit/broken\n\ngo 1.22\n\nrequire github.com/acme/kit v0.0.0\n\nreplace github.com/acme/kit => ../\n")
+	write(t, "broken/broken.go", broken)
+	code, out, errOut := layoutCmd("-min-lines", "30")
+	if want := staleGone + tinyPair + tinyTiny; code != 1 || out != want {
+		t.Errorf("with a broken module requiring kit = %d, %q, want verify held back:\n%s", code, out, want)
+	}
+	if !strings.Contains(errOut, "gosloplint layout: skipped "+filepath.Join("broken", "go.mod")+", which failed to load (") ||
+		!strings.Contains(errOut, "oneimporter holds back the packages of the modules it requires: github.com/acme/kit\n") {
+		t.Errorf("stderr = %q, want the skipped module and what it holds back", errOut)
+	}
+
+	write(t, "broken/go.mod", "module github.com/acme/kit/broken\n\ngo 1.22\n")
+	code, out, errOut = layoutCmd("-min-lines", "30")
+	if want := staleGone + tinyPair + tinyTiny + oneVerify; code != 1 || out != want || !strings.Contains(errOut, "holds back nothing, as it requires no module") {
+		t.Errorf("with a broken module requiring nothing = %d, %q (stderr %q), want every finding:\n%s", code, out, errOut, want)
+	}
+
+	write(t, "broken/go.mod", "module github.com/acme/kit/broken\n\ngo 1.16\n")
+	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 1 || out != staleGone+tinyPair+tinyTiny || !strings.Contains(errOut, "holds back every package") {
+		t.Errorf("with a broken go 1.16 module = %d, %q (stderr %q), want every package held back", code, out, errOut)
+	}
+
+	write(t, "../app2/go.mod", "module github.com/acme/app2\n\ngo 1.22\n")
+	write(t, "../app2/main.go", broken)
+	if code, _, errOut := layoutCmd("-min-lines", "30", "-modules", "tiny,pair", "-consumers", "../app2"); code != 1 || !strings.Contains(errOut, "skipped ") {
+		t.Errorf("with a broken consumer = %d, stderr %q, want it skipped with a warning", code, errOut)
+	}
+}
+
+func TestFirstError(t *testing.T) {
+	for in, want := range map[string]string{
+		"loading the packages of /m:\n\tx.go:1:1: undefined: y\n\tx.go:2:1: undefined: z":                                                             "x.go:1:1: undefined: y, and 1 more",
+		"/m: err: exit status 1: stderr: go: downloading a.com/b v1.0.0\ngo: downloading a.com/c v1.0.0\nverifying a.com/b@v1.0.0: checksum mismatch": "verifying a.com/b@v1.0.0: checksum mismatch",
+		"broken": "broken",
+	} {
+		if got := firstError(errors.New(in)); got != want {
+			t.Errorf("firstError(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestLayoutErrors(t *testing.T) {
 	layoutTree(t)
 	write(t, "../bad/broken/go.mod", "module github.com/acme/broken\n\ngo 1.22\n")
@@ -308,7 +368,6 @@ func TestLayoutErrors(t *testing.T) {
 		{"-modules", "../bad/garbled"},
 		{"-modules", "../bad/nameless"},
 		{"-consumers", "verify"},
-		{"-consumers", "../bad/broken"},
 		{"./missing"},
 	} {
 		if code, _, errOut := layoutCmd(args...); code != 2 || errOut == "" {

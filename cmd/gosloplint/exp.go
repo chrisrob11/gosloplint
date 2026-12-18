@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -105,6 +106,15 @@ func loadErrors(what string, pkgs []*packages.Package) error {
 	})
 	if len(errs) == 0 {
 		return nil
+	}
+	// One error from reading a newer Go's packages comes with hundreds:
+	// say what to do instead.
+	for _, e := range errs {
+		if m := newerGo.FindStringSubmatch(e); m != nil {
+			if msg := toolchainProblem(runtime.Version(), m[1]); msg != "" {
+				return errors.New(msg)
+			}
+		}
 	}
 	return fmt.Errorf("loading %s:\n\t%s", what, strings.Join(errs, "\n\t"))
 }
