@@ -86,7 +86,7 @@ linters:
 | [comment](docs/analyzers/comment.md) | comment blocks over a per-kind line limit, a long explanation inside a function body that wants extracting, and packages past a comment-density ceiling; each finding says what to cut and what to keep |
 | [ctxthread](docs/analyzers/ctxthread.md) | a `context.Context` made from nothing (naming the ctx, `cmd.Context()` or `t.Context()` to use), stored in a struct, or read and set outside a small accessor or with a basic-typed key; or, configured, another capability (a transaction) opened again where one was received |
 | [decodeindex](docs/analyzers/decodeindex.md) | `tup[i]` on a decoded value whose guard exits silently, so a layout change skips every value |
-| [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside, but not the lists of one function |
+| [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside, but not the lists of one function or thin wrappers of one shared helper; a copy between test files (`test`) is fixed by a table-driven test |
 | [emptyid](docs/analyzers/emptyid.md) | a guard on an empty ID that turns it into success: a nil error, a permission granted (fail open), or a call that silently does nothing |
 | [emptyskip](docs/analyzers/emptyskip.md) | a test or subtest whose whole body is a skip |
 | [errorigin](docs/analyzers/errorigin.md) | opt-in: an error originated (`errors.New`, `fmt.Errorf` without `%w`, a new error type) outside the packages allowed to |

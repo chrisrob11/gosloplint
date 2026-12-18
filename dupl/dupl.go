@@ -1,20 +1,12 @@
 // Package dupl defines an Analyzer that reports copied code within one
 // package: two runs of statements with the same syntax tree shape, names and
 // literal values aside, long enough that one function both call was the
-// better choice.
+// better choice. docs/analyzers/dupl.md says what is compared and left out.
 //
-// A statement's shape keeps its node kinds, operators and literal kinds, so
-// a copy with renamed variables and changed constants still matches, while
-// one operator changed does not. Composite literals and a switch's clauses
-// are data, not runs, and so are two lists of one function (runs of three
-// or more statements of one shape, such as counters added one per line).
-// Each clone is reported once per pair of declarations, at the later
-// occurrence, naming the lines of the earlier one. Generated files (by
-// header, or named *.autogen.go) are skipped, and so are _test.go files
-// unless Tests is set.
-//
-// Copies across packages are invisible to an analysis pass, which sees one
-// package; `gosloplint dupl ./...` reports those with the same detector.
+// A copy between two _test.go files, read when Tests is set, is the check
+// test, fixed by one table-driven test. Copies across packages, the check
+// cross, are invisible to an analysis pass: `gosloplint dupl ./...`
+// reports them with the same detector.
 package dupl
 
 import (
@@ -32,7 +24,14 @@ const Directive = clone.Directive
 // Cross is the check of a copy across packages: `gosloplint dupl` reports
 // it, never the Analyzer, so `//gosloplint:ignore dupl:cross` suppresses it
 // at the later copy and its baseline key is dupl:cross.
-const Cross = "cross"
+const Cross = clone.Cross
+
+// Test is the check of a copy between two _test.go files of a package, read
+// when Tests is set: its fix is a table-driven test, not a function.
+const Test = clone.Test
+
+// Checks are dupl's checks beside its core one, a copy within a package.
+var Checks = []string{Cross, Test}
 
 // The defaults a zero Settings field takes.
 const (
@@ -101,6 +100,7 @@ func run(pass *analysis.Pass, cfg clone.Config) {
 		}
 	}
 	for _, c := range d.Clones() {
-		pass.Report(analysis.Diagnostic{Pos: c.B.Pos, Message: c.Message(filepath.Base(c.A.File))})
+		check := c.Check(false)
+		pass.Report(analysis.Diagnostic{Pos: c.B.Pos, Category: check, Message: c.Message(filepath.Base(c.A.File), check)})
 	}
 }

@@ -14,8 +14,8 @@ The syntax is `//gosloplint:ignore <analyzer>[:<check>] <reason>`, with no
 space after `//`. `<analyzer>` is an analyzer's name; `<check>`, for
 cannotfail, comment, dupl, errtext, fileplace, narration and steer, narrows it to one of their checks (the
 `analyzer:check` names of the [baseline](baseline.md);
-dupl's one, `cross`, is the copies across packages that only `gosloplint dupl` reports,
-and errtext's one, `dup`, the sentinel messages declared in two packages that only
+dupl's `cross` is the copies across packages that only `gosloplint dupl` reports,
+and errtext's `dup` the sentinel messages declared in two packages that only
 `gosloplint errtext` reports),
 and without it every check of the analyzer is suppressed. A directive
 covers:

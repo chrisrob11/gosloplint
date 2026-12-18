@@ -13,11 +13,31 @@ import (
 )
 
 func TestCopiesAreReportedAtTheLaterOccurrence(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), dupl.Analyzer, "copied", "renamed", "bare", "clauses", "calls", "blocks")
+	analysistest.Run(t, analysistest.TestData(), dupl.Analyzer, "copied", "renamed", "bare", "clauses", "calls", "blocks", "wrapped")
+}
+
+// TestACopyBetweenTestsIsTheTestCheck: two tests that differ in a value
+// are one table-driven test, a fix of their own.
+func TestACopyBetweenTestsIsTheTestCheck(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), dupl.New(dupl.Settings{Tests: true}), "tablecopy")
+	for _, r := range analysistest.Run(&recorder{}, analysistest.TestData(), dupl.New(dupl.Settings{Tests: true}), "tablecopy") {
+		for _, d := range r.Diagnostics {
+			if d.Category != dupl.Test {
+				t.Errorf("%q: category %q, want %q", d.Message, d.Category, dupl.Test)
+			}
+		}
+	}
+	for _, r := range analysistest.Run(&recorder{}, analysistest.TestData(), dupl.Analyzer, "copied") {
+		for _, d := range r.Diagnostics {
+			if d.Category != "" {
+				t.Errorf("%q: category %q, want none, the core check", d.Message, d.Category)
+			}
+		}
+	}
 }
 
 func TestSimilarButDifferentCodeIsClean(t *testing.T) {
-	for _, pkg := range []string{"differ", "kinds", "overlap", "switch", "table", "exempt", "generated", "autogen", "list"} {
+	for _, pkg := range []string{"differ", "kinds", "overlap", "switch", "table", "exempt", "generated", "autogen", "list", "wrapper"} {
 		if got := diagnostics(t, dupl.Analyzer, pkg); len(got) != 0 {
 			t.Errorf("%s: %q, want none", pkg, got)
 		}

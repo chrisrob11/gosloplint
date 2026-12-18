@@ -37,6 +37,27 @@ gosloplint baseline ./...                      # records dupl and dupl:cross
 gosloplint dupl -baseline gosloplint-baseline.json ./...
 ```
 
+A copy between two `_test.go` files of one package, read with `-tests`, is
+of the check `dupl:test`, as the analyzer reports it.
+
+## How to fix
+
+A `dupl:cross` copy names the earlier copy's file and function. Move the
+shared statements into one function of a package both copies can import:
+the earlier copy's package when the later one may import it, else a new
+internal package for the concept the statements share. Then call it from
+both places, passing what differs as parameters.
+
+```go
+// Before: handler/lark.go and handler/dingtalk.go each redeem a binding
+// code with the same twenty lines.
+// After: binding.Redeem(ctx, store, code) in internal/binding, called from both.
+```
+
+Two packages that must not depend on each other (two drivers kept apart,
+a frozen copy of an old version) are a reason for
+`//gosloplint:ignore dupl:cross <reason>`, given below.
+
 `//gosloplint:ignore dupl:cross <reason>` at the later copy suppresses a
 copy across packages. Plain `dupl` there suppresses it too, but the dupl
 analyzer, which never sees that copy, then reports the directive as stale;

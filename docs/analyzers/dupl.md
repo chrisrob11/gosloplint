@@ -29,6 +29,14 @@ func (t Totals) Weekly(days []int) int   { return t.clampedMean(days) }
 func (t Totals) Monthly(weeks []int) int { return t.clampedMean(weeks) }
 ```
 
+Checks, each with its own fix:
+
+| check | reports | fix |
+|---|---|---|
+| `dupl` | a copy within a package's code | one function both copies call |
+| `dupl:test` | a copy between two `_test.go` files of a package, with `tests` set | one table-driven test, or a helper that calls `t.Helper()` |
+| `dupl:cross` | a copy across packages, reported by [`gosloplint dupl`](../dupl-command.md) alone | one function in a package both import |
+
 A clone is reported once per pair of functions, at the later occurrence (by
 file name, then line), naming the lines of the earlier one: `lines 31-48
 duplicate lines 8-25 of totals.go (Totals.Weekly)`. Each copy is reported
@@ -61,7 +69,14 @@ all of one shape, such as the two halves of one list of counters added
 (`d.Hits += o.Hits`, ...), of fields decoded one `if` at a time, or the
 field lists of two `case` bodies, are entries of data, not a copy (a list
 in one function is still compared with a list in another); a statement
-repeated in place, two overlapping runs of one block; generated files, by
+repeated in place, two overlapping runs of one block; a thin typed wrapper
+of a shared helper, a run whose one call passes function literals to a
+function (generic or not), with nothing else around it but log calls and a
+return of plain values, and which reaches the minimum only with the
+literals' bodies (`deps := collect(list, func(d *data) []string {...},
+parsePip, keyOf)` in `collectPip` and again in `collectNpm`): the helper is
+already shared, and each literal's body is still compared on its own, so a
+literal copied into two wrappers is reported there; generated files, by
 their `// Code generated ... DO NOT EDIT.` header or a name ending in
 `.autogen.go`; `_test.go` files unless `tests` is set, since test tables
 and setup repeat by design.
@@ -108,7 +123,8 @@ nothing, as a missing one does, so the copy is reported.
 Move the shared statements into one function and call it from both
 places, passing what differs as parameters. Two copies that differ only
 in a value become one function of that value; two that differ in a step
-take the step as a func parameter, or stay apart if that reads worse.
+take the step as a func parameter, a generic helper with typed wrappers
+when the copies differ in a type, or stay apart if that reads worse.
 
 ```go
 // Before: the second block is the first with "start" renamed "end".
@@ -126,6 +142,48 @@ if !ok {
 }
 ```
 
+### `test`
+
+Two tests that differ in an input and its expected result are one test
+with two cases: make it table-driven, a case per value that differs, and
+run each case in `t.Run`. When the copies are setup steps rather than
+cases, move them into a helper that takes `t` and calls `t.Helper()`, so a
+failure is reported at the test's line.
+
+```go
+// Before: TestParseLong is TestParseShort with "ab" and 2 changed.
+func TestParseShort(t *testing.T) {
+	got, err := parse("ab")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if got != 2 {
+		t.Errorf("parse = %d, want 2", got)
+	}
+}
+
+// After
+func TestParse(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{{"ab", 2}, {"abcdef", 6}} {
+		t.Run(tc.in, func(t *testing.T) {
+			got, err := parse(tc.in)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("parse = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+```
+
+A copy across packages, `dupl:cross`, moves into one function of a package
+both import: see [`gosloplint dupl`](../dupl-command.md#how-to-fix).
+
 ## When an ignore is right
 
 "False positive" alone is not a reason: two copies drift apart the first
@@ -141,7 +199,8 @@ function) is right when:
 
 Scope: one package pass, so a copy between two packages is not seen; run
 [`gosloplint dupl`](../dupl-command.md) for those,
-whose check and baseline key is `dupl:cross`.
+whose check and baseline key is `dupl:cross`. A copy within a package keeps
+the key `dupl`, and one between two test files is `dupl:test`.
 
 Flags:
 
