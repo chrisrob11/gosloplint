@@ -179,7 +179,9 @@ gosloplint layout -consumers ../apps      # count the apps' imports too
 count as importers. It exits 1 on findings, 0 when clean and 2 on an
 error; `-baseline` holds each package or module to its `layout:<check>`
 counts, and the ignore directive goes in a package doc comment or a
-`go.mod`. [docs/layout-command.md](docs/layout-command.md) has the rules
+`go.mod`. A directive is stale only if it would suppress nothing without
+`-consumers` too, so a library's CI, which cannot see the apps, and a run
+naming them can both be clean. [docs/layout-command.md](docs/layout-command.md) has the rules
 and flags. Like `gosloplint dupl`, it is not part of the golangci-lint
 plugin.
 
