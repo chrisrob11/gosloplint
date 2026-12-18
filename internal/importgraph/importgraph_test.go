@@ -148,3 +148,14 @@ func TestImportsDependsOnAndTestImports(t *testing.T) {
 		}
 	}
 }
+
+func TestTestImporters(t *testing.T) {
+	_, pkgs := load(t)
+	g := New(pkgs)
+	if got := g.TestImporters("example.com/m/leaf"); !slices.Equal(got, []string{"example.com/m/side"}) {
+		t.Errorf("TestImporters(leaf) = %v, want [side]: leaf's own test is no importer", got)
+	}
+	if got := g.TestImporters("example.com/m/top"); len(got) != 0 {
+		t.Errorf("TestImporters(top) = %v, want none", got)
+	}
+}

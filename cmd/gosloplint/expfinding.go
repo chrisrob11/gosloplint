@@ -110,16 +110,11 @@ func printFindings(found []expFinding, rank bool, counts baseline.Counts, w io.W
 			return cmp.Or(b.fanIn-a.fanIn, b.direct-a.direct)
 		})
 	}
-	shown, notes := make([]bool, len(found)), make([]string, len(found))
-	type group struct{ pkg, key string }
-	groups := map[group][]int{}
+	pkgs, keys := make([]string, len(found)), make([]string, len(found))
 	for i, f := range found {
-		g := group{f.pkg, expKey(f.check)}
-		groups[g] = append(groups[g], i)
+		pkgs[i], keys[i] = f.pkg, expKey(f.check)
 	}
-	for g, idx := range groups {
-		baseline.Filter(counts[g.pkg], slices.Repeat([]string{g.key}, len(idx)), func(j int, note string) { shown[idx[j]], notes[idx[j]] = true, note })
-	}
+	shown, notes := baseline.FilterAll(counts, pkgs, keys)
 	var b strings.Builder
 	reported := 0
 	for i, f := range found {

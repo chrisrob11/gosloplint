@@ -92,6 +92,7 @@ linters:
 | [errtemplate](docs/analyzers/errtemplate.md) | opt-in: fields passed to a templated error constructor that do not match its template's placeholders |
 | [errtext](docs/analyzers/errtext.md) | deciding on an error by its message text (`strings.Contains(err.Error(), "...")`, `==`, a switch) where `errors.Is` or `errors.As` belongs; with `gosloplint errtext`, one sentinel message declared in two packages |
 | [fileplace](docs/analyzers/fileplace.md) | code in the wrong file, and file names and sizes that say nothing about what a file holds |
+| [layout](docs/layout-command.md) | a command, `gosloplint layout`, not an analyzer: a package only one package of another module imports, a module of one package or a few lines versioned apart, a `go.mod` replace the go command ignores |
 | [loopwait](docs/analyzers/loopwait.md) | a future created and waited on in the same loop iteration (N+1), directly or through a helper |
 | [narration](docs/analyzers/narration.md) | comments that narrate how the code came to be, a second warning marker in one declaration, a doc that restates its function's name, and hedges ("for now", "for simplicity") |
 | [oneowner](docs/analyzers/oneowner.md) | opt-in: a decision (a switch or `==` on a type's constants, or on raw codes) made outside the package that owns it |
@@ -153,6 +154,34 @@ The errtext analyzer's `dup` check is the same kind: one sentinel message
 declared in two packages that need not import each other.
 `gosloplint errtext ./...` reports it, and `-baseline` holds each package to
 its `errtext:dup` count; see [docs/analyzers/errtext.md](docs/analyzers/errtext.md).
+
+## Packages and modules that should not stand alone
+
+`gosloplint layout` reads every module whose `go.mod` is at or below the
+working directory, with the import graph across all of them, and reports
+three layout faults:
+
+```sh
+gosloplint layout                         # every go.mod at or below here
+gosloplint layout -consumers ../apps      # count the apps' imports too
+```
+
+- `oneimporter`: a package, neither `main` nor `internal`, whose only
+  importer is one package of another module: fold it in, or make it
+  internal there;
+- `tinymodule`: a module of one package, or under `-min-lines` (1000)
+  lines, that isolates no dependency: make it a package of a neighbouring
+  module;
+- `stalereplace`: a `replace` of a module the `go.mod` neither requires
+  nor imports, which the go command ignores.
+
+`-consumers` names the modules of the apps using a library, whose imports
+count as importers. It exits 1 on findings, 0 when clean and 2 on an
+error; `-baseline` holds each package or module to its `layout:<check>`
+counts, and the ignore directive goes in a package doc comment or a
+`go.mod`. [docs/layout-command.md](docs/layout-command.md) has the rules
+and flags. Like `gosloplint dupl`, it is not part of the golangci-lint
+plugin.
 
 ## Experimental (unstable)
 

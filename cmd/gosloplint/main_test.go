@@ -22,6 +22,9 @@ func TestTheBinaryDispatches(t *testing.T) {
 	if code := exitCode(err); code != 3 || !strings.Contains(string(out), "b2.go:4:2: lines 4-16 duplicate lines 8-20 of b.go (Second)") {
 		t.Errorf("gosloplint -dupl ./b = %d, %q, want the multichecker's 3 and the copy", code, out)
 	}
+	if out, err := exec.Command(bin, "layout").CombinedOutput(); exitCode(err) != 0 || len(out) != 0 {
+		t.Errorf("gosloplint layout = %d, %q, want 0 and nothing: one module", exitCode(err), out)
+	}
 }
 
 // TestTheBinaryHonoursIgnore: a directive suppresses the finding below it

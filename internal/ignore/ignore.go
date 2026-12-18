@@ -7,7 +7,8 @@
 // its own line and the line below; in a declaration's doc comment, the
 // whole declaration with its doc. Wrap applies it around each analyzer's
 // Run, and reports a directive that cannot be trusted: one with no reason,
-// an unknown analyzer or check, or one that suppresses nothing.
+// an unknown analyzer or check, or one that suppresses nothing. ParseMod
+// reads the same directives from a go.mod file.
 package ignore
 
 import (
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/mod/modfile"
 	"golang.org/x/tools/go/analysis"
 )
 
@@ -48,18 +50,10 @@ func Parse(fset *token.FileSet, f *ast.File) []*Directive {
 	var out []*Directive
 	for _, cg := range f.Comments {
 		for _, c := range cg.List {
-			rest, ok := strings.CutPrefix(c.Text, Prefix)
-			if !ok || rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+			d := parseComment(c.Text, c.Pos(), fset.Position(c.Pos()))
+			if d == nil {
 				continue
 			}
-			target, reason := strings.TrimSpace(rest), ""
-			if i := strings.IndexAny(target, " \t"); i >= 0 {
-				target, reason = target[:i], target[i:]
-			}
-			name, check, _ := strings.Cut(target, ":")
-			pos := fset.Position(c.Pos())
-			d := &Directive{Pos: c.Pos(), Analyzer: name, Check: check, Reason: strings.TrimSpace(reason), file: pos.Filename,
-				spans: [][2]int{{pos.Line, pos.Line + 1}}}
 			if span, ok := decls[cg]; ok {
 				d.spans = append(d.spans, span)
 			}
@@ -67,6 +61,68 @@ func Parse(fset *token.FileSet, f *ast.File) []*Directive {
 		}
 	}
 	return out
+}
+
+// ParseMod returns the directives of a go.mod file, in source order: its
+// syntax, as modfile.Parse reads it, and tf, the file holding its lines in
+// the file set the findings are positioned in. A directive covers its own
+// line and the line below, as in Go source, and also the statement its
+// comment is attached to: a whole-line comment directly above a statement,
+// or one ending it, covers that statement, and one above a block, as
+// `replace (`, the whole block.
+func ParseMod(tf *token.File, syntax *modfile.FileSyntax) []*Directive {
+	var out []*Directive
+	add := func(cs []modfile.Comment, start, end int) {
+		for _, c := range cs {
+			pos := tf.Pos(c.Start.Byte)
+			d := parseComment(c.Token, pos, tf.Position(pos))
+			if d == nil {
+				continue
+			}
+			if start > 0 {
+				d.spans = append(d.spans, [2]int{start, end})
+			}
+			out = append(out, d)
+		}
+	}
+	for _, stmt := range syntax.Stmt {
+		switch x := stmt.(type) {
+		case *modfile.Line:
+			add(x.Before, x.Start.Line, x.End.Line)
+			add(x.Suffix, x.Start.Line, x.End.Line)
+			add(x.After, 0, 0)
+		case *modfile.LineBlock:
+			add(x.Before, x.Start.Line, x.RParen.Pos.Line)
+			add(x.Suffix, x.Start.Line, x.RParen.Pos.Line)
+			for _, l := range x.Line {
+				add(l.Before, l.Start.Line, l.End.Line)
+				add(l.Suffix, l.Start.Line, l.End.Line)
+			}
+			add(x.RParen.Before, 0, 0)
+			add(x.After, 0, 0)
+		case *modfile.CommentBlock:
+			add(x.Before, 0, 0)
+			add(x.After, 0, 0)
+		}
+	}
+	add(syntax.After, 0, 0)
+	return out
+}
+
+// parseComment is the directive the comment text at pos is, covering its
+// own line and the line below; nil when it is not one.
+func parseComment(text string, pos token.Pos, at token.Position) *Directive {
+	rest, ok := strings.CutPrefix(text, Prefix)
+	if !ok || rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return nil
+	}
+	target, reason := strings.TrimSpace(rest), ""
+	if i := strings.IndexAny(target, " \t"); i >= 0 {
+		target, reason = target[:i], target[i:]
+	}
+	name, check, _ := strings.Cut(target, ":")
+	return &Directive{Pos: pos, Analyzer: name, Check: check, Reason: strings.TrimSpace(reason), file: at.Filename,
+		spans: [][2]int{{at.Line, at.Line + 1}}}
 }
 
 // docSpans maps each doc comment of f's declarations to the lines from the
@@ -148,8 +204,7 @@ func Wrap(analyzers []*analysis.Analyzer, known, elsewhere map[string][]string) 
 			}
 			for _, d := range mine {
 				if !used[d] && err == nil && !slices.Contains(elsewhere[a.Name], d.Check) {
-					pass.Report(analysis.Diagnostic{Pos: d.Pos, Category: Category,
-						Message: fmt.Sprintf("%s: %s %s suppresses no %s finding: delete it", Category, Prefix, d.target(), a.Name)})
+					pass.Report(analysis.Diagnostic{Pos: d.Pos, Category: Category, Message: Category + ": " + Stale(d)})
 				}
 			}
 			return result, err
@@ -164,6 +219,18 @@ func (d *Directive) target() string {
 		return d.Analyzer
 	}
 	return d.Analyzer + ":" + d.Check
+}
+
+// Problem is what is wrong with d as Wrap judges it against known, "" when
+// nothing is, for a command that reads directives no analyzer sees: no
+// analyzer named, an unknown analyzer or check, or no reason.
+func Problem(d *Directive, known map[string][]string) string {
+	return problem(d, d.Analyzer, true, known)
+}
+
+// Stale is the message for d when it suppresses nothing.
+func Stale(d *Directive) string {
+	return fmt.Sprintf("%s %s suppresses no %s finding: delete it", Prefix, d.target(), d.Analyzer)
 }
 
 // problem is what is wrong with d for the copy of analyzer to report, ""

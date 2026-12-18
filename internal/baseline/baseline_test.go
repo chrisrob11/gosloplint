@@ -66,6 +66,19 @@ func TestOverTheBaselineEverythingIsReported(t *testing.T) {
 	}
 }
 
+func TestFilterAllHoldsEachPackageAndKey(t *testing.T) {
+	counts := baseline.Counts{"a": {"x": 1, "y": 2}, "b": {"x": 2}}
+	pkgs := []string{"a", "b", "a", "a", "b", "c"}
+	keys := []string{"x", "x", "x", "y", "x", "x"}
+	shown, notes := baseline.FilterAll(counts, pkgs, keys)
+	if want := []bool{true, false, true, false, false, true}; !slices.Equal(shown, want) {
+		t.Errorf("shown = %v, want %v: a's two x pass its count of 1, b and a's y stay within theirs, c has none", shown, want)
+	}
+	if want := " (2 x findings in this package, over its baseline of 1)"; notes[0] != want || notes[2] != want || notes[5] != "" {
+		t.Errorf("notes = %q, want a's x noted and c's not", notes)
+	}
+}
+
 func TestNoBaselineFiltersNothing(t *testing.T) {
 	if got := findings(t, nil); len(got) != 3 {
 		t.Errorf("nil counts: %q, want all three", got)

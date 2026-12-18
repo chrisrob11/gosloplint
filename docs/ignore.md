@@ -52,6 +52,12 @@ counts only the findings no directive suppresses. The experimental
 [`gosloplint exp`](exp-command.md) checks honour `exp:exports`,
 `exp:cohesion`, `exp:passthrough`, `exp:layer` and `exp:drift`; no analyzer
 reports those checks, so their directives are never judged stale.
+[`gosloplint layout`](layout-command.md) honours `layout`,
+`layout:oneimporter`, `layout:tinymodule` and `layout:stalereplace`, read
+from package doc comments and from `go.mod` files, where a directive above
+the `module` line covers the module and one above a `replace` that replace;
+it reports its own directives that have no reason, an unknown check or
+nothing to suppress, with the prefix `ignore:`.
 
 It is implemented once, as a wrapper around every analyzer's run, so it
 works wherever gosloplint runs: the binary, `go vet -vettool`, and the

@@ -130,6 +130,25 @@ func report(pass *analysis.Pass, analyzer string, recorded map[string]int, held 
 	})
 }
 
+// FilterAll applies Filter to the findings of many packages, pkgs[i] and
+// keys[i] being finding i's package and Key, and returns which of them it
+// lets through and the note of each.
+func FilterAll(c Counts, pkgs, keys []string) (shown []bool, notes []string) {
+	shown, notes = make([]bool, len(keys)), make([]string, len(keys))
+	byPkg := map[string][]int{}
+	for i, pkg := range pkgs {
+		byPkg[pkg] = append(byPkg[pkg], i)
+	}
+	for pkg, idx := range byPkg {
+		own := make([]string, len(idx))
+		for j, i := range idx {
+			own[j] = keys[i]
+		}
+		Filter(c[pkg], own, func(j int, note string) { shown[idx[j]], notes[idx[j]] = true, note })
+	}
+	return shown, notes
+}
+
 // Filter calls emit, in order, for each of one package's findings that its
 // counts in recorded let through: keys[i] is finding i's Key. The findings
 // of a Key pass once they outnumber its count, all of them, and note ends
