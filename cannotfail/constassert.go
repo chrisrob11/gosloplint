@@ -18,15 +18,11 @@ var (
 )
 
 // constAsserts reports the assertions of f that its literals make pass
-// whatever the code does. Only literals count: two named constants that
-// agree are a real check that independent declarations match. An equality
-// of two identical literals is selfassert's.
-//
-// A check its literals make fail is not reported: it fails when reached, so
-// it is a deliberate "never get here", not a test that cannot fail. That
-// covers an if whose condition is always true, whose body runs every time
-// and decides the outcome itself, as in the scoping idiom
-// if _, err := f(); true { check(t, err) }.
+// whatever the code does. Only literals count: named constants that agree
+// check that independent declarations match. Two identical literals are
+// selfassert's. A check its literals make fail is a deliberate "never get
+// here", and an always-true if runs a body that decides the outcome itself
+// (the scoping idiom if _, err := f(); true { check(t, err) }).
 func constAsserts(c *checker, f *ast.File) {
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {

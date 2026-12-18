@@ -1,13 +1,9 @@
 // Package testhelper defines an Analyzer that reports must* test helpers
 // which hide an error of the code under test.
 //
-// Reported: a must/Must function in a _test.go file that takes a *testing.T,
-// *testing.B or testing.TB, returns values but no error, calls Fatal, Fatalf
-// or FailNow on a testing value, and calls a function of its own module,
-// outside the test files, that returns an error: no test that uses it can
-// assert that function's error cases. Helpers over the standard library or
-// another module (mustJSON over json.Marshal) build fixtures and are left
-// alone.
+// Reported: a must/Must helper in a _test.go file that fails the test on an
+// error of the package under test, so no test that uses it can assert that
+// function's error cases. Helpers over other packages build fixtures.
 package testhelper
 
 import (
@@ -25,7 +21,7 @@ import (
 // code under test.
 var Analyzer = &analysis.Analyzer{
 	Name: "testhelper",
-	Doc:  "testhelper: report must* test helpers that hide an error of the code under test\n\nReports a must/Must function in a _test.go file that takes a *testing.T, *testing.B or testing.TB, returns values but no error, calls t.Fatal, t.Fatalf or t.FailNow, and wraps a function of its own module that returns an error. Return (T, error) and check it in the test, or call the function directly with require.NoError.",
+	Doc:  "testhelper: report must* test helpers that hide an error of the code under test\n\nReports a must/Must function in a _test.go file that takes a *testing.T, *testing.B or testing.TB, returns values but no error, calls t.Fatal, t.Fatalf or t.FailNow, and wraps a function of the package under test that returns an error. Return (T, error) and check it in the test, or call the function directly with require.NoError.",
 	URL:  "https://github.com/chrisrob11/gosloplint#testhelper",
 	Run:  run,
 }

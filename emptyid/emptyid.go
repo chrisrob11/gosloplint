@@ -17,13 +17,8 @@
 //   - no-op: in a function with no results, the guard returns: the call
 //     does nothing and its caller never hears of it.
 //
-// The guard is read for what it means, not how it is spelled:
-//
-//	if userID == "" { return nil }
-//	if !ok || orderID == "" { return nil } // riding along with another test
-//	if len(sessionKey) == 0 { return }     // a string or a []byte
-//	switch userID { case "": return nil }  // the switch spelling
-//	if m["userID"] == "" { return nil }    // a map entry, named by its key
+// The guard is read for what it means: ==, len, a switch case, a map entry,
+// or one test of several joined by ||.
 //
 // Not reported, because it is how Go says "nothing to do": continue, which
 // filters an empty entry out of data; nil returned for a pointer, map, slice
@@ -31,14 +26,11 @@
 // slice or map of IDs; a guard in a function literal, nearly always a
 // callback skipping one item; a bare return from a function whose name says
 // it removes (Clear, Release, Invalidate, ...), where removing what was never
-// stored is rightly nothing to do; and a body that reports before leaving,
-// by a log, a print, an error, a panic, an HTTP response, a send on a
-// channel or setting an error.
+// stored is rightly nothing to do; and a body that reports before leaving.
 //
-// What counts as an identifier is decided by the last camelCase or
-// snake_case word of its name, matched case-insensitively against the
-// -suffixes flag (default id,ids,key,keys,name). Matching whole words keeps
-// "valid" and "grid" out. Files ending in _test.go are skipped.
+// An identifier is a name whose last camelCase or snake_case word is in
+// -suffixes (default id,ids,key,keys,name), so "valid" and "grid" stay out.
+// Files ending in _test.go are skipped.
 package emptyid
 
 import (
