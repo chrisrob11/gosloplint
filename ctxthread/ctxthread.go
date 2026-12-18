@@ -6,12 +6,31 @@
 // one in a struct or a global, or uses it to pass values, makes the data flow
 // invisible at the call site.
 //
-// Reported, in non-test files of non-main packages, skipping generated files:
-//   - a call to context.Background or context.TODO;
-//   - each use of a package-level variable initialised by one of them;
-//   - a struct field of type context.Context, embedded or named;
-//   - a call to context.WithValue;
-//   - a call to the Value method of a context.Context.
+// Reported, in non-test files of non-main packages, skipping generated files,
+// each under the check (the finding's category) whose fix fits it:
+//   - a call to context.Background or context.TODO: background-in-scope
+//     when a context (or an *http.Request) is already in scope,
+//     background-nil-fallback for `if ctx == nil { ctx = ... }`,
+//     background-wrapper for a function F that only calls FContext with
+//     one (unless F is marked Deprecated:), background-cobra inside a
+//     function with a *cobra.Command parameter, background-test inside one
+//     with a testing.TB, background-init in init, background-global in a
+//     package-level variable, and background otherwise;
+//   - each use of a package-level variable initialised by one of them:
+//     background-global;
+//   - a struct field of type context.Context, embedded or named:
+//     struct-field. Not reported when the struct also holds a cancel func,
+//     so it owns the context's lifetime, or is sent on a channel, a work
+//     item carrying its context as http.Request does;
+//   - context.WithValue and ctx.Value with a key of a built-in or unnamed
+//     type: basic-key;
+//   - ctx.Value outside an accessor (a small func that returns what it
+//     reads): value-outside-accessor; context.WithValue outside a setter (a
+//     small func that returns a context or a request):
+//     withvalue-outside-setter. In an accessor or setter, a key of an
+//     exported type declared in this package is exported-key; one of an
+//     unexported type, or of another package's type, is not reported: that
+//     is the shape the context package documents.
 //
 // Package main and tests are where a context legitimately starts, so they
 // are skipped.
@@ -48,11 +67,36 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/chrisrob11/gosloplint/internal/funcname"
 	"github.com/chrisrob11/gosloplint/internal/listflag"
 )
+
+// The checks, each a finding's category.
+const (
+	Background             = "background"
+	BackgroundInScope      = "background-in-scope"
+	BackgroundNilFallback  = "background-nil-fallback"
+	BackgroundWrapper      = "background-wrapper"
+	BackgroundCobra        = "background-cobra"
+	BackgroundTest         = "background-test"
+	BackgroundInit         = "background-init"
+	BackgroundGlobal       = "background-global"
+	StructField            = "struct-field"
+	BasicKey               = "basic-key"
+	ExportedKey            = "exported-key"
+	ValueOutsideAccessor   = "value-outside-accessor"
+	WithValueOutsideSetter = "withvalue-outside-setter"
+)
+
+// Checks is every check of the context mode.
+var Checks = []string{
+	Background, BackgroundInScope, BackgroundNilFallback, BackgroundWrapper, BackgroundCobra,
+	BackgroundTest, BackgroundInit, BackgroundGlobal, StructField, BasicKey, ExportedKey,
+	ValueOutsideAccessor, WithValueOutsideSetter,
+}
 
 // Analyzer reports contexts created from nothing, stored, or used as a value
 // bag, or with -capability another capability created from nothing or
@@ -117,7 +161,7 @@ func New(s Settings) *analysis.Analyzer {
 func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name: "ctxthread",
-		Doc:  "ctxthread: report a context created from nothing, stored in a struct or global, or used as a value bag\n\nReports context.Background and context.TODO, uses of a package-level variable holding one, struct fields of type context.Context, context.WithValue, and ctx.Value, in non-test, non-generated files outside package main. With -capability and -openers it checks another capability type instead: an opener called inside a function that received one, and (unless -nested-only) any other opener call.",
+		Doc:  "ctxthread: report a context created from nothing, stored in a struct or global, or used as a value bag\n\nChecks: background, background-in-scope, background-nil-fallback, background-wrapper, background-cobra, background-test, background-init, background-global, struct-field, basic-key, exported-key, value-outside-accessor, withvalue-outside-setter. Reports context.Background and context.TODO, uses of a package-level variable holding one, struct fields of type context.Context (unless the struct holds its cancel func or is sent on a channel), context.WithValue outside a small setter and ctx.Value outside a small accessor, and keys of a built-in type, in non-test, non-generated files outside package main. With -capability and -openers it checks another capability type instead: an opener called inside a function that received one, and (unless -nested-only) any other opener call.",
 		URL:  "https://github.com/chrisrob11/gosloplint#ctxthread",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {
@@ -156,21 +200,30 @@ func run(pass *analysis.Pass, s *Settings) {
 		return
 	}
 	standins := standinVars(pass, files)
-	for _, f := range files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.StructType:
-				checkStruct(pass, x)
-			case *ast.CallExpr:
-				checkCall(pass, x)
-			case *ast.Ident:
-				if v, ok := pass.TypesInfo.Uses[x].(*types.Var); ok && standins[v] {
-					pass.Reportf(x.Pos(), "%s holds a context made from nothing: thread the caller's ctx instead", x.Name)
-				}
-			}
+	names := structNames(pass, files)
+	sent := sentOnChannels(pass)
+	kinds := []ast.Node{(*ast.StructType)(nil), (*ast.CallExpr)(nil), (*ast.Ident)(nil)}
+	inspector.New(files).WithStack(kinds, func(n ast.Node, push bool, stack []ast.Node) bool {
+		if !push {
 			return true
-		})
-	}
+		}
+		switch x := n.(type) {
+		case *ast.StructType:
+			checkStruct(pass, x, names[x], sent)
+		case *ast.CallExpr:
+			checkCall(pass, x, stack)
+		case *ast.Ident:
+			if v, ok := pass.TypesInfo.Uses[x].(*types.Var); ok && standins[v] {
+				report(pass, x, BackgroundGlobal, x.Name+" holds a context made at import, which no caller can cancel: delete it and take ctx as the first parameter from the caller")
+			}
+		}
+		return true
+	})
+}
+
+// report reports n under check, the message led by the check's name.
+func report(pass *analysis.Pass, n ast.Node, check, msg string) {
+	pass.Report(analysis.Diagnostic{Pos: n.Pos(), Category: check, Message: check + ": " + msg})
 }
 
 // standinVars returns the package-level variables initialised by
@@ -200,30 +253,17 @@ func standinVars(pass *analysis.Pass, files []*ast.File) map[*types.Var]bool {
 	return out
 }
 
-func checkStruct(pass *analysis.Pass, st *ast.StructType) {
-	for _, field := range st.Fields.List {
-		if !isContextType(pass.TypesInfo.TypeOf(field.Type)) {
-			continue
-		}
-		const msg = "context.Context stored in a struct: pass ctx as the first parameter of each call instead"
-		if len(field.Names) == 0 {
-			pass.Reportf(field.Pos(), msg)
-		}
-		for _, name := range field.Names {
-			pass.Reportf(name.Pos(), msg)
-		}
-	}
-}
-
-func checkCall(pass *analysis.Pass, call *ast.CallExpr) {
+// checkCall checks call, whose enclosing nodes are stack, outermost first.
+func checkCall(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node) {
 	switch {
 	case isContextFunc(pass, call, "Background", "TODO"):
-		fn := typeutil.Callee(pass.TypesInfo, call)
-		pass.Reportf(call.Pos(), "context.%s creates a context from nothing: take ctx from the caller", fn.Name())
-	case isContextFunc(pass, call, "WithValue"):
-		pass.Reportf(call.Pos(), "context.WithValue uses the context as a value bag: pass the value as a parameter")
-	case isContextValue(pass, call):
-		pass.Reportf(call.Pos(), "ctx.Value reads from the context as a value bag: pass the value as a parameter")
+		if check, msg := backgroundCase(pass, call, stack); check != "" {
+			report(pass, call, check, msg)
+		}
+	case isContextFunc(pass, call, "WithValue") && len(call.Args) == 3:
+		checkWithValue(pass, call, stack)
+	case isContextValue(pass, call) && len(call.Args) == 1:
+		checkValue(pass, call, stack)
 	}
 }
 

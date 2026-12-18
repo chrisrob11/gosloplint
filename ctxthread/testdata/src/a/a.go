@@ -2,16 +2,16 @@ package a
 
 import c "context" // an aliased import is still package context
 
-var bg = c.Background() // want `context.Background creates a context from nothing`
+var bg = c.Background() // want `background-global: context.Background in a package-level variable makes a context at import`
 
-type s struct{ ctx c.Context } // want `context.Context stored in a struct`
+type s struct{ ctx c.Context } // want `struct-field: context.Context stored in a struct`
 
 type embeds struct {
-	c.Context // want `context.Context stored in a struct`
+	c.Context // want `struct-field: context.Context stored in a struct`
 }
 
 type two struct {
-	a, b c.Context // want `context.Context stored in a struct` `context.Context stored in a struct`
+	a, b c.Context // want `struct-field: context.Context stored in a struct` `struct-field: context.Context stored in a struct`
 }
 
 type v struct{}
@@ -21,16 +21,16 @@ func (v) Value() int { return 0 }
 type key struct{}
 
 func use() {
-	_ = bg // want `bg holds a context made from nothing`
-	_ = bg // want `bg holds a context made from nothing`
+	_ = bg // want `background-global: bg holds a context made at import`
+	_ = bg // want `background-global: bg holds a context made at import`
 }
 
 func g(ctx c.Context, x v) {
-	_ = ctx.Value(key{})                 // want `ctx.Value reads from the context as a value bag`
-	_ = c.WithValue(ctx, key{}, 1)       // want `context.WithValue uses the context as a value bag`
-	_ = c.TODO()                         // want `context.TODO creates a context from nothing`
+	_ = ctx.Value(key{})                 // want `value-outside-accessor: ctx.Value\(key\{\}\) outside an accessor`
+	_ = c.WithValue(ctx, key{}, 1)       // want `withvalue-outside-setter: context.WithValue outside a setter`
+	_ = c.TODO()                         // want `background-in-scope: context.TODO ignores ctx`
 	_ = x.Value()                        // a Value method that is not a context's
-	_ = embeds{ctx}.Value(key{})         // want `ctx.Value reads from the context as a value bag`
+	_ = embeds{ctx}.Value(key{})         // want `value-outside-accessor: embeds\{…\}.Value\(key\{\}\) outside an accessor`
 	h := func(ctx v) { _ = ctx.Value() } // a parameter named ctx that is not a context
 	_ = h
 }

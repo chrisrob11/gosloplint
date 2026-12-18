@@ -241,6 +241,68 @@ func TestSubtestSmoke(t *testing.T) {
 	t.Run("quiet", func(t *testing.T) { _ = query() }) // want `empty-subtest: subtest "quiet" calls no`
 }
 
+// Smoke tests that say so by name or comment: a stress or soak run, a nil
+// receiver or argument.
+
+func TestStressRapidCreateRemove(t *testing.T) { _ = query() }
+
+func TestLongRun(t *testing.T) {
+	// Soak: runs the loop long enough to surface leaks under -race.
+	_ = query()
+}
+
+func TestSetAttr_NilSpan(t *testing.T) { MustSave("") }
+
+func TestNilEngineEnqueue(t *testing.T) { _ = query() }
+
+// A method called on a nil pointer, asserting nothing, says it is safe on
+// nil: the only way the test can fail is the panic it guards against.
+
+func TestTrimmerMarkIsNoop(t *testing.T) {
+	var tr *Config
+	tr.Normalize()
+}
+
+func TestNormalizeOnConvertedNil(t *testing.T) {
+	(*Config)(nil).Normalize()
+}
+
+func TestNormalizeOnAssignedNil(t *testing.T) {
+	c := (*Config)(nil)
+	c.Normalize()
+}
+
+func TestSubtestNilReceivers(t *testing.T) {
+	t.Run("unwrap is safe", func(t *testing.T) {
+		var c *Config
+		c.Normalize()
+	})
+}
+
+func TestNormalizeOnAValue(t *testing.T) { // want `no-assert: TestNormalizeOnAValue calls no`
+	c := &Config{}
+	c.Normalize()
+}
+
+// A test of nothing but compile-time interface checks checks nothing at run
+// time: the build does it whether the test runs or not.
+
+type stringer interface{ String() string }
+
+type osFS struct{}
+
+func (osFS) String() string { return "" }
+
+func TestOsFSImplementsStringer(t *testing.T) { // want `no-assert: TestOsFSImplementsStringer only holds a compile-time interface check, which the build does whether the test runs or not: move the var _ line to package level beside the type, where it documents the contract, and delete the test`
+	var _ stringer = osFS{}
+	var _ stringer = (*osFS)(nil)
+}
+
+func TestInterfaceCheckAndMore(t *testing.T) { // want `no-assert: TestInterfaceCheckAndMore calls no`
+	var _ stringer = osFS{}
+	_ = query()
+}
+
 // TestHelperProcess is run as a subprocess by a test that asserts on it.
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER") != "1" {
