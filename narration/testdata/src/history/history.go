@@ -14,6 +14,9 @@ func Index() {}
 // Sweep drops expired rows; these helpers were rewritten to share a pool. // want `"these helpers were rewritten"`
 func Sweep() {}
 
+// The tests below were rewritten to use a fake clock. // want `"tests below were rewritten"`
+var fakeClock = 1
+
 // Messages returns the chain as messages (renamed from Dump). // want `history: "renamed from" narrates how the code changed: say what the code does now and why; the story of the change belongs in the commit message`
 func Messages() {}
 

@@ -149,7 +149,7 @@ func historyPhrases() []*regexp.Regexp {
 	const (
 		noun    = `(?:function|func|method|type|struct|package|code|test|helper|check|logic|implementation|analyzer|handler|wrapper)`
 		subject = `(?:this|this ` + noun + `|the ` + noun + `)`
-		plural  = `(?:this|these|this ` + noun + `|these ` + noun + `s|the ` + noun + `s?)`
+		plural  = `(?:this|these|this ` + noun + `|these ` + noun + `s|the ` + noun + `s?|` + noun + `s? (?:below|above))`
 		change  = `(?:changed|switched|updated|converted|renamed|moved|replaced|migrated)`
 		edit    = `(?:added|changed|removed|fixed|introduced|moved|renamed|replaced|reverted|updated)`
 		ref     = `(?:#|\bpr ?#?|\bissue ?#?|\bpull request ?#?)\d+`
