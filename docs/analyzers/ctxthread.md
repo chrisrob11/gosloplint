@@ -27,9 +27,9 @@ Reported, each under the check (the finding's category, the word after
   `background-global`;
 - a struct field of type `context.Context`, named or embedded:
   `struct-field`;
-- `context.WithValue` and `ctx.Value` with a key of a built-in or unnamed
-  type: `basic-key`. A key declared as a package-level constant or variable
-  is reported once, at its declaration (or at its first use when another
+- `basic-key`: `context.WithValue` and `ctx.Value` with a key of a built-in
+  or unnamed type; a key declared as a package-level constant or variable is
+  reported once, at its declaration (or at its first use when another
   package declares it), not at every use;
 - `ctx.Value` outside an accessor: `value-outside-accessor`;
 - `context.WithValue` outside a setter: `withvalue-outside-setter`;
