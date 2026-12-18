@@ -1,138 +1,268 @@
 package a
 
 import (
+	"encoding/json"
+	"net/url"
+	"os"
 	"testing"
 
+	"a/sub"
+	"github.com/lib/conf"
 	"other"
 )
 
-// Reported: each builds a value and fails the test on an error the caller
-// never sees.
+// Reported: each wraps code of this module and fails the test on its error,
+// so no test that uses the helper can assert that error.
 
-func mustX(t *testing.T) int { // want `mustX fails the test on an error it hides`
+func mustParse(t *testing.T, s string) *Doc { // want `mustParse fails the test on the error of Parse, so no test can assert Parse's error cases: return \(T, error\) and check it in the test, or call Parse directly with require.NoError`
 	t.Helper()
-	t.Fatal("x")
-	return 1
+	d, err := Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
-func mustKey(b *testing.B, s string) []byte { // want `mustKey fails the test`
-	b.Fatalf("x %s", s)
-	return nil
+func mustKey(b *testing.B, s *Store) string { // want `mustKey fails the test on the error of Get`
+	v, err := s.Get("k")
+	if err != nil {
+		b.Fatalf("get: %v", err)
+	}
+	return v
 }
 
-func MustVal(tb testing.TB) string { // want `MustVal fails the test`
-	tb.FailNow()
-	return ""
+func MustVal(tb testing.TB) int { // want `MustVal fails the test on the error of Open`
+	n, err := sub.Open("x")
+	if err != nil {
+		tb.FailNow()
+	}
+	return n
 }
 
-func mustMk(t *testing.T) int { // want `mustMk fails the test`
-	func() { t.Fatal("x") }()
-	return 1
+func mustMk(t *testing.T) *Doc { // want `mustMk fails the test on the error of Parse`
+	var d *Doc
+	func() {
+		var err error
+		if d, err = Parse("x"); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	return d
 }
 
 type h struct{}
 
-func (h) mustY(t *testing.T) int { // want `mustY fails the test`
-	t.Fatal("x")
-	return 1
+func (h) mustY(t *testing.T) *Doc { // want `mustY fails the test on the error of Parse`
+	d, err := Parse("y")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
-func mustRng(n int, t *testing.T) (int, int) { // want `mustRng fails the test`
-	t.Fatal("x")
-	return n, n
+func mustRng(n int, t *testing.T) (int, int) { // want `mustRng fails the test on the error of Open`
+	m, err := sub.Open("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n, m
 }
 
-func mustTwo(t *testing.T) (int, bool) { // want `mustTwo fails the test`
-	t.Fatal("x")
-	return 0, false
+// Reported: a stdlib error beside it does not excuse the module's.
+func mustMixed(t *testing.T, path string) *Doc { // want `mustMixed fails the test on the error of Parse`
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Parse(string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 // Reported: an alias of testing.T is still testing.T.
 type tAlias = testing.T
 
-func mustAlias(t *tAlias) int { // want `mustAlias fails the test`
-	t.Fatal("x")
-	return 1
+func mustAlias(t *tAlias) *Doc { // want `mustAlias fails the test on the error of Parse`
+	d, err := Parse("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// Not reported: fixture builders over the standard library. The test has no
+// error case of json.Marshal, url.Parse or os.ReadFile to assert.
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func mustParseURL(t *testing.T, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func mustRead(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// Not reported: the error comes from another module.
+func mustConf(t *testing.T) int {
+	n, err := conf.Load("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Not reported: this module's code is called, but none of it can fail.
+func mustCount(t *testing.T, s string) int {
+	n := Count(s)
+	if n == 0 {
+		t.Fatal("empty")
+	}
+	return n
+}
+
+// Not reported: a lookup that fails the test when the row is missing hides
+// no error.
+func mustFind(t *testing.T, rows []string, want string) int {
+	for i, r := range rows {
+		if r == want {
+			return i
+		}
+	}
+	t.Fatalf("no row %q", want)
+	return -1
+}
+
+// Not reported: the error comes from a helper in a test file, not from code
+// under test.
+func loadGolden(name string) (string, error) { return name, nil }
+
+func mustGolden(t *testing.T) string {
+	s, err := loadGolden("g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// Not reported: a call through a func value names no function.
+func mustCall(t *testing.T, f func() (int, error)) int {
+	n, err := f()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // Not reported: an assertion helper with no result.
 func mustAssert(t *testing.T) {
 	t.Helper()
-	t.Fatal("x")
+	if _, err := Parse("x"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Not reported: the error is returned to the caller.
-func mustBuild(t *testing.T) (int, error) {
+func mustBuild(t *testing.T) (*Doc, error) {
 	t.Fatal("x")
-	return 0, nil
-}
-
-func mustRun(t *testing.T) error {
-	t.Fatal("x")
-	return nil
+	return Parse("x")
 }
 
 // Not reported: a setup fixture without the must prefix.
-func openDB(t *testing.T) int {
-	t.Fatal("x")
-	return 1
+func openDB(t *testing.T) *Doc {
+	d, err := Parse("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 // Not reported: "must" inside the name is not the prefix.
-func commust(t *testing.T) int {
-	t.Fatal("x")
-	return 1
+func commust(t *testing.T) *Doc {
+	d, err := Parse("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 // Not reported: no fatal call.
-func mustGet(t *testing.T) int {
+func mustGet(t *testing.T) *Doc {
 	t.Helper()
-	t.Log("x")
-	return 1
+	d, err := Parse("x")
+	if err != nil {
+		t.Log(err)
+	}
+	return d
 }
 
 // Not reported: no testing parameter.
 type fataler interface{ Fatal(...any) }
 
-func mustGetFrom(s fataler) int {
-	s.Fatal("x")
-	return 1
+func mustGetFrom(s fataler) *Doc {
+	d, err := Parse("x")
+	if err != nil {
+		s.Fatal(err)
+	}
+	return d
 }
 
 // Not reported: the testing value is not a parameter, so the helper is not
 // handed a test to fail.
 var sharedT *testing.T
 
-func mustShared() int {
-	sharedT.Fatal("x")
-	return 1
+func mustShared() *Doc {
+	d, err := Parse("x")
+	if err != nil {
+		sharedT.Fatal(err)
+	}
+	return d
 }
 
 // Not reported: a T from another package.
-func mustOther(t *other.T) int {
-	t.Fatal("x")
-	return 1
+func mustOther(t *other.T) *Doc {
+	d, err := Parse("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 // Not reported: Fatal on a value that is not from package testing.
-func mustLogged(t *testing.T, s fataler) int {
+func mustLogged(t *testing.T, s fataler) *Doc {
 	t.Helper()
-	s.Fatal("x")
-	return 1
+	d, err := Parse("x")
+	if err != nil {
+		s.Fatal(err)
+	}
+	return d
 }
 
 // Not reported: entry points never start with must.
 func TestA(t *testing.T) {
-	t.Fatal("x")
+	if _, err := Parse("x"); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func BenchmarkA(b *testing.B) {
-	b.Fatal("x")
-}
-
-func FuzzA(f *testing.F) {
-	f.Fatal("x")
-}
-
-var _ = []any{mustX, mustKey, MustVal, mustMk, h.mustY, mustRng, mustTwo, mustAlias,
-	mustAssert, mustBuild, mustRun, openDB, commust, mustGet, mustGetFrom, mustOther, mustLogged, mustShared}
+var _ = []any{mustParse, mustKey, MustVal, mustMk, h.mustY, mustRng, mustMixed, mustAlias,
+	mustJSON, mustParseURL, mustRead, mustConf, mustCount, mustFind, mustGolden, mustCall,
+	mustAssert, mustBuild, openDB, commust, mustGet, mustGetFrom, mustOther, mustLogged, mustShared}

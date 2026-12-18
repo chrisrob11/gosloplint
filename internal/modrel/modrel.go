@@ -3,8 +3,10 @@
 package modrel
 
 import (
+	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -40,6 +42,30 @@ func ModulePath(pass *analysis.Pass) string {
 		return m
 	}
 	return ""
+}
+
+// Owns reports whether pkg is in the module of pass's package. With no
+// module known, the import paths must share a root: github.com/org/repo
+// under a host with a dot, else the first element.
+func Owns(pass *analysis.Pass, pkg *types.Package) bool {
+	if pkg == nil {
+		return false
+	}
+	path := strings.TrimSuffix(pkg.Path(), "_test")
+	if m := ModulePath(pass); m != "" {
+		_, ok := Dir(m, path)
+		return ok
+	}
+	return slices.Equal(root(path), root(PkgPath(pass)))
+}
+
+// root is the part of an import path that names its module.
+func root(path string) []string {
+	parts := strings.Split(path, "/")
+	if !strings.Contains(parts[0], ".") {
+		return parts[:1]
+	}
+	return parts[:min(3, len(parts))]
 }
 
 // Dir returns pkgPath's directory relative to module, "." for the module

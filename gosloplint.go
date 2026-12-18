@@ -79,6 +79,7 @@ func Checks() map[string][]string {
 	out[fileplace.Analyzer.Name] = slices.Clone(fileplace.Rules)
 	out[narration.Analyzer.Name] = slices.Clone(narration.Checks)
 	out[steer.Analyzer.Name] = slices.Clone(steer.Checks)
+	out[testsleep.Analyzer.Name] = slices.Clone(testsleep.Checks)
 	out["exp"] = []string{"exports", "cohesion", "passthrough", "layer", "drift", "ambient", "gostray", "boolparam", "orphantodo", "testhook"}
 	out["layout"] = []string{"oneimporter", "tinymodule", "stalereplace"}
 	return out

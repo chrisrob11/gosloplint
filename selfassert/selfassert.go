@@ -8,23 +8,29 @@
 //
 // Three shapes are reported, all in _test.go files:
 //   - a testify equality assertion whose two compared arguments are the same
-//     expression: assert.Equal(t, f(x), f(x));
+//     expression: assert.Equal(t, got.Name, got.Name);
 //   - x == x or x != x with the same expression on both sides (floating-point
 //     operands are skipped: x != x is the NaN test);
 //   - two locals given the same initialiser, each assigned once, then compared
 //     to each other, directly or inside larger expressions that differ only in
-//     which of the two they name: a := f(); b := f(); assert.Equal(t, a[k], b[k]).
-//     Only when nothing between the two definitions and the comparison could
-//     change either value (the rule of internal/sideeffect): a call between
-//     them makes the pair a before/after snapshot, which is a real check.
+//     which of the two they name: a := cfg.Name; b := cfg.Name;
+//     assert.Equal(t, a, b). Only when nothing between the two definitions and
+//     the comparison could change either value (the rule of
+//     internal/sideeffect, also applied to what the initialiser reads).
 //
 // "The same expression" is decided on the printed syntax tree, so formatting
 // does not matter. Two different expressions that happen to evaluate to the
 // same value are not reported.
 //
-// The not-equal assertions (NotEqual, NotSame, ...) are deliberately left
-// out: assert.NotEqual(t, newID(), newID()) is the strongest way to say a
-// function does not return the same thing twice.
+// Not reported: a side, or an initialiser, that can give a different value
+// each time it is evaluated: a channel receive, a call to a function of this
+// module, a call through a func value, make or new. f(x) != f(x) is how a
+// test says f is deterministic, New() == New() how it says New returns a
+// singleton, and first := New(); second := New(); first == second how it
+// says New never hands out the same value twice. A call into the standard
+// library or another module is still the same expression twice: such a
+// comparison checks none of this module's code. The not-equal assertions
+// (NotEqual, NotSame, ...) are never reported either.
 package selfassert
 
 import (
@@ -35,7 +41,9 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
 
+	"github.com/chrisrob11/gosloplint/internal/modrel"
 	"github.com/chrisrob11/gosloplint/internal/sideeffect"
 	"github.com/chrisrob11/gosloplint/internal/testapi"
 )
@@ -43,10 +51,13 @@ import (
 // Analyzer reports assertions that compare a value to itself.
 var Analyzer = &analysis.Analyzer{
 	Name: "selfassert",
-	Doc:  "selfassert: report test assertions that compare a value to itself\n\nReports, in _test.go files, a testify equality assertion or an == / != whose two sides are the same expression, and a comparison of two locals built by the same initialiser. Such an assertion cannot fail.",
+	Doc:  "selfassert: report test assertions that compare a value to itself\n\nReports, in _test.go files, a testify equality assertion or an == / != whose two sides are the same expression, and a comparison of two locals built by the same initialiser. Such an assertion cannot fail: compare against the expected value instead. A side holding a receive or a call into this module is a determinism or uniqueness check and is not reported.",
 	URL:  "https://github.com/chrisrob11/gosloplint#selfassert",
 	Run:  run,
 }
+
+// fix is what every finding tells the author to do instead.
+const fix = "compare against the expected value, written out independently of the code under test"
 
 func run(pass *analysis.Pass) (any, error) {
 	for _, file := range pass.Files {
@@ -76,8 +87,8 @@ func checkAssert(pass *analysis.Pass, call *ast.CallExpr) {
 	if !ok {
 		return
 	}
-	if left := testapi.Render(pass.Fset, x); left != "" && left == testapi.Render(pass.Fset, y) {
-		pass.Reportf(call.Pos(), "%s compares %s to itself", name, left)
+	if left := testapi.Render(pass.Fset, x); left != "" && left == testapi.Render(pass.Fset, y) && !varies(pass, x) {
+		pass.Reportf(call.Pos(), "%s compares %s to itself, so it passes whatever %s holds: %s", name, left, left, fix)
 	}
 }
 
@@ -88,19 +99,19 @@ func checkBinary(pass *analysis.Pass, bin *ast.BinaryExpr) {
 	if isFloat(pass.TypesInfo.TypeOf(bin.X)) {
 		return
 	}
-	if left := testapi.Render(pass.Fset, bin.X); left != "" && left == testapi.Render(pass.Fset, bin.Y) {
-		pass.Reportf(bin.Pos(), "%s compares %s to itself", bin.Op, left)
+	if left := testapi.Render(pass.Fset, bin.X); left != "" && left == testapi.Render(pass.Fset, bin.Y) && !varies(pass, bin.X) {
+		pass.Reportf(bin.Pos(), "%s compares %s to itself, so it is %v whatever %s holds: %s", bin.Op, left, bin.Op == token.EQL, left, fix)
 	}
 }
 
 // checkAliasedInits reports, inside one function, a comparison of two
 // different locals that hold the same initialiser and are assigned once.
 //
-// Only an initialiser that calls something counts: a := 1; b := 1 is
-// uninteresting, and two make(...) containers are usually filled by
-// different routes before they are compared.
+// An initialiser that varies does not count: two calls of this module's code
+// are a determinism or uniqueness check, and two make(...) containers are
+// usually filled by different routes before they are compared.
 func checkAliasedInits(pass *analysis.Pass, fn *ast.FuncDecl) {
-	inits, counts, defs := collectInits(pass, fn)
+	inits, counts, defs, reads := collectInits(pass, fn)
 	parents := parentsOf(fn.Body)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		var x, y ast.Expr
@@ -112,13 +123,14 @@ func checkAliasedInits(pass *analysis.Pass, fn *ast.FuncDecl) {
 				return true
 			}
 		case *ast.BinaryExpr:
-			// Only ==: a != b over two names holding the same computation is
-			// the determinism idiom, not a defect.
-			if node.Op != token.EQL {
+			if node.Op != token.EQL && node.Op != token.NEQ {
 				return true
 			}
 			x, y, name = node.X, node.Y, node.Op.String()
 		default:
+			return true
+		}
+		if varies(pass, x) || varies(pass, y) {
 			return true
 		}
 		rx, ry := testapi.Render(pass.Fset, x), testapi.Render(pass.Fset, y)
@@ -127,9 +139,10 @@ func checkAliasedInits(pass *analysis.Pass, fn *ast.FuncDecl) {
 				if u == v || counts[u] != 1 || counts[v] != 1 || inits[u] == "" || inits[u] != inits[v] {
 					continue
 				}
-				if alphaRename(rx, u.Name()) == alphaRename(ry, v.Name()) && quietBetween(pass, parents, defs[u], defs[v], n, u, v) {
-					pass.Reportf(n.Pos(), "%s compares %s and %s, which hold the same initialiser %s",
-						name, u.Name(), v.Name(), inits[u])
+				guarded := func(o types.Object) bool { return o == u || o == v || slices.Contains(reads[u], o) }
+				if alphaRename(rx, u.Name()) == alphaRename(ry, v.Name()) && quietBetween(pass, parents, defs[u], defs[v], n, guarded) {
+					pass.Reportf(n.Pos(), "%s compares %s and %s, which hold the same initialiser %s, so it passes whatever that evaluates to: %s",
+						name, u.Name(), v.Name(), inits[u], fix)
 					return true
 				}
 			}
@@ -138,13 +151,47 @@ func checkAliasedInits(pass *analysis.Pass, fn *ast.FuncDecl) {
 	})
 }
 
+// varies reports whether e can give a different value each time it is
+// evaluated: it holds a receive, make or new, a call through a func value,
+// or a call to a function of this module. A conversion, another builtin, or
+// a call into the standard library or another module does not count: two of
+// them over the same operands are the same value as far as this module's
+// tests can tell.
+func varies(pass *analysis.Pass, e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.UnaryExpr:
+			found = n.Op == token.ARROW
+		case *ast.CallExpr:
+			if tv, ok := pass.TypesInfo.Types[n.Fun]; ok && tv.IsType() {
+				return true
+			}
+			switch callee := typeutil.Callee(pass.TypesInfo, n).(type) {
+			case *types.Builtin:
+				found = callee.Name() == "make" || callee.Name() == "new"
+			case *types.Func:
+				found = modrel.Owns(pass, callee.Pkg())
+			default:
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
 // collectInits maps each local assigned exactly once in fn to its rendered
-// initialiser and the node assigning it, and counts assignments so a
-// reassigned local is discarded.
-func collectInits(pass *analysis.Pass, fn *ast.FuncDecl) (map[types.Object]string, map[types.Object]int, map[types.Object]ast.Node) {
-	inits := map[types.Object]string{}
-	counts := map[types.Object]int{}
-	defs := map[types.Object]ast.Node{}
+// initialiser, the node assigning it and the variables the initialiser
+// reads, and counts assignments so a reassigned local is discarded.
+func collectInits(pass *analysis.Pass, fn *ast.FuncDecl) (inits map[types.Object]string, counts map[types.Object]int, defs map[types.Object]ast.Node, reads map[types.Object][]types.Object) {
+	inits = map[types.Object]string{}
+	counts = map[types.Object]int{}
+	defs = map[types.Object]ast.Node{}
+	reads = map[types.Object][]types.Object{}
 	obj := func(e ast.Expr) types.Object {
 		id, ok := e.(*ast.Ident)
 		if !ok || id.Name == "_" {
@@ -168,8 +215,9 @@ func collectInits(pass *analysis.Pass, fn *ast.FuncDecl) (map[types.Object]strin
 		}
 		counts[o]++
 		defs[o] = at
-		if containsCall(pass, rhs[0]) {
+		if !varies(pass, rhs[0]) {
 			inits[o] = testapi.Render(pass.Fset, rhs[0])
+			reads[o] = objectsIn(pass, rhs[0])
 		}
 	}
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -194,7 +242,7 @@ func collectInits(pass *analysis.Pass, fn *ast.FuncDecl) (map[types.Object]strin
 		}
 		return true
 	})
-	return inits, counts, defs
+	return inits, counts, defs, reads
 }
 
 // parentsOf maps each node under root to its parent.
@@ -237,12 +285,11 @@ func listed(parents map[ast.Node]ast.Node, n ast.Node) (ast.Stmt, ast.Node, []as
 	return nil, nil, nil
 }
 
-// quietBetween reports whether the definitions du and dv of u and v share a
-// statement list, the comparison cmp comes after both in it, and no
-// statement between, nor any before cmp in a list nested between, could
-// change u or v by sideeffect.Harmless.
-func quietBetween(pass *analysis.Pass, parents map[ast.Node]ast.Node, du, dv, cmp ast.Node, u, v types.Object) bool {
-	guarded := func(o types.Object) bool { return o == u || o == v }
+// quietBetween reports whether the definitions du and dv share a statement
+// list, the comparison cmp comes after both in it, and no statement between,
+// nor any before cmp in a list nested between, could change a guarded
+// variable by sideeffect.Harmless.
+func quietBetween(pass *analysis.Pass, parents map[ast.Node]ast.Node, du, dv, cmp ast.Node, guarded func(types.Object) bool) bool {
 	su, owner, list := listed(parents, du)
 	sv, ownerV, _ := listed(parents, dv)
 	if owner == nil || owner != ownerV {
@@ -336,29 +383,6 @@ func isIdentStart(c byte) bool {
 }
 
 func isIdentPart(c byte) bool { return isIdentStart(c) || (c >= '0' && c <= '9') }
-
-// containsCall reports whether e calls something other than the make and new
-// builtins. Conversions such as string(b) are not calls.
-func containsCall(pass *analysis.Pass, e ast.Expr) bool {
-	found := false
-	ast.Inspect(e, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || found {
-			return !found
-		}
-		if tv, ok := pass.TypesInfo.Types[call.Fun]; ok && tv.IsType() {
-			return true
-		}
-		if id, ok := call.Fun.(*ast.Ident); ok {
-			if b, ok := pass.TypesInfo.Uses[id].(*types.Builtin); ok && (b.Name() == "make" || b.Name() == "new") {
-				return false
-			}
-		}
-		found = true
-		return false
-	})
-	return found
-}
 
 func isFloat(t types.Type) bool {
 	if t == nil {
