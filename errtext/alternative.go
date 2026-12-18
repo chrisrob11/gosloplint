@@ -54,8 +54,10 @@ type imported struct {
 }
 
 func newEnv(pass *analysis.Pass) *env {
+	exportBuilders(pass)
 	sentinels := Sentinels(pass.Fset, pass.Files, pass.TypesInfo)
-	e := &env{pass: pass, own: map[string][]string{}, built: builtTexts(pass.Fset, pass.Files, pass.TypesInfo)}
+	builder := func(fn *types.Func) bool { return isBuilder(pass, fn) }
+	e := &env{pass: pass, own: map[string][]string{}, built: builtTexts(pass.Fset, pass.Files, pass.TypesInfo, builder)}
 	for _, s := range sentinels {
 		e.own[Normalize(s.Message)] = append(e.own[Normalize(s.Message)], s.Name)
 	}
@@ -73,12 +75,14 @@ func newEnv(pass *analysis.Pass) *env {
 
 // alternative is, for text, the errors that carry it and the match to
 // write, its %s the error matched, named as qual names packages; "", ""
-// when none does. A sentinel of the package comes first, then one an
-// import declares with this message, then the standard library's texts,
-// then the one sentinel of an import whose message holds text. An
-// import's sentinel counts only with minWords in its message and in text.
-func (e *env) alternative(text string, qual func(*types.Package) string) (string, string) {
-	if names := e.carrier(text); len(names) > 0 {
+// when none does. With std unset: a sentinel of the package, then of an
+// import outside the standard library with this message, then the one
+// whose message holds text (with minWords in both). With std set: a
+// standard library sentinel whose whole message text is (or its message
+// past its "pkg: " prefix, for a text past minWords), then stdTexts.
+// "out of range" is not strconv.ErrRange, "value out of range".
+func (e *env) alternative(text string, qual func(*types.Package) string, std bool) (string, string) {
+	if names := e.carrier(text); !std && len(names) > 0 {
 		return strings.Join(names, " or "), "errors.Is(%s, " + names[0] + ")"
 	}
 	norm := Normalize(text)
@@ -87,22 +91,32 @@ func (e *env) alternative(text string, qual func(*types.Package) string) (string
 	}
 	var holding []string
 	for _, s := range e.imported {
+		if stdPackage(s.pkg) != std {
+			continue
+		}
 		name := qual(s.pkg) + "." + s.Name
 		switch msg := Normalize(s.Message); {
 		case words(msg) < minWords:
-		case msg == norm:
+		case msg == norm || std && words(norm) > minWords && strings.TrimPrefix(msg, s.pkg.Name()+": ") == norm:
 			return name, "errors.Is(%s, " + name + ")"
-		case words(norm) >= minWords && strings.Contains(msg, norm):
+		case !std && words(norm) >= minWords && strings.Contains(msg, norm):
 			holding = append(holding, name)
 		}
 	}
-	if t, ok := stdTexts[norm]; ok {
+	if t, ok := stdTexts[norm]; ok && std {
 		return t.name, t.match
 	}
 	if len(holding) == 1 {
 		return holding[0], "errors.Is(%s, " + holding[0] + ")"
 	}
 	return "", ""
+}
+
+// stdPackage reports whether p is of the standard library: the first
+// element of its path has no dot.
+func stdPackage(p *types.Package) bool {
+	first, _, _ := strings.Cut(p.Path(), "/")
+	return !strings.Contains(first, ".")
 }
 
 // carrier names the sentinels of the package whose message is text, or

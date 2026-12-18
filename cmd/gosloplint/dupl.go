@@ -22,7 +22,7 @@ const duplUsage = `usage: gosloplint dupl [flags] [packages]
 Reports copied statement runs across all the packages named (default ./...),
 the copies the per-package dupl analyzer cannot see. With -baseline, a
 package's copies are held to its dupl:cross count, and those within it to
-its dupl count. It exits 1 on findings, 0 when clean and 2 on an error.
+its dupl count (dupl:test between two of its test files). It exits 1 on findings, 0 when clean and 2 on an error.
 Flags:
 `
 
@@ -71,7 +71,7 @@ func runDupl(args []string, stdout, stderr io.Writer) int {
 		}
 		reported++
 		pos := pkgs[0].Fset.Position(c.B.Pos)
-		fmt.Fprintf(&b, "%s:%d:%d: %s%s\n", rel(pos.Filename), pos.Line, pos.Column, c.Message(rel(c.A.File)), notes[i])
+		fmt.Fprintf(&b, "%s:%d:%d: %s%s\n", rel(pos.Filename), pos.Line, pos.Column, c.Message(rel(c.A.File), c.check), notes[i])
 	}
 	if _, err := io.WriteString(stdout, b.String()); err != nil {
 		return fail(err)
@@ -83,12 +83,13 @@ func runDupl(args []string, stdout, stderr io.Writer) int {
 }
 
 // duplicate is a copy `gosloplint dupl` finds: pkg is the import path of
-// the package holding the later copy, where it is reported and counted,
-// and key its baseline Key: dupl:cross when the earlier copy is in another
-// package, else dupl, the count the dupl analyzer records for it.
+// the package holding the later copy, where it is reported and counted;
+// check its check, cross when the earlier copy is in another package, and
+// key its baseline Key, dupl:cross for those, else the key the dupl
+// analyzer records for it.
 type duplicate struct {
 	clone.Clone
-	pkg, key string
+	pkg, check, key string
 }
 
 // duplicates is every copy in pkgs under cfg, in the detector's order, but
@@ -113,14 +114,11 @@ func duplicates(pkgs []*packages.Package, cfg clone.Config) []duplicate {
 	d.GroupBy(func(file string) string { return pkgOf[file] })
 	var out []duplicate
 	for _, c := range d.Clones() {
-		check := ""
-		if pkgOf[c.A.File] != pkgOf[c.B.File] {
-			check = dupl.Cross
-		}
+		check := c.Check(pkgOf[c.A.File] != pkgOf[c.B.File])
 		if !slices.ContainsFunc(dirs, func(dir *ignore.Directive) bool {
 			return dir.Analyzer == dupl.Analyzer.Name && dir.Covers(fset, check, c.B.Pos)
 		}) {
-			out = append(out, duplicate{c, pkgOf[c.B.File], baseline.Key(dupl.Analyzer.Name, analysis.Diagnostic{Category: check})})
+			out = append(out, duplicate{c, pkgOf[c.B.File], check, baseline.Key(dupl.Analyzer.Name, analysis.Diagnostic{Category: check})})
 		}
 	}
 	return out

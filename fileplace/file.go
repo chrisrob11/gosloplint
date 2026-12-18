@@ -98,6 +98,50 @@ func (f *file) onlyBlankImports() bool {
 	return len(f.ast.Decls) > 0
 }
 
+// oneDecl reports whether the file declares one thing besides its imports:
+// one function, or one var or const.
+func (f *file) oneDecl() bool {
+	n := 0
+	for _, d := range f.ast.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			n++
+		case *ast.GenDecl:
+			if d.Tok != token.IMPORT {
+				n += len(d.Specs)
+			}
+		}
+	}
+	return n == 1
+}
+
+// onlyTypes reports whether the file declares types and their methods
+// alone, besides its imports, and at least one type.
+func (f *file) onlyTypes() bool {
+	for _, d := range f.ast.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				return false
+			}
+		case *ast.GenDecl:
+			if d.Tok != token.IMPORT && d.Tok != token.TYPE {
+				return false
+			}
+		}
+	}
+	return f.declaresType()
+}
+
+// namedForItsTests reports whether a test file's stem spells a run of the
+// camelCase words of a name the file declares, the last maybe plural: a
+// test file named for the behaviour its tests exercise, as net/http's
+// clientserver_test.go is, retries_test.go holding TestResponseRetry, or
+// acceptance_test.go TestAcceptanceReply.
+func (f *file) namedForItsTests() bool {
+	return slices.ContainsFunc(f.names(), func(n string) bool { return covers(norm(f.stem), n, false) })
+}
+
 // declaresType reports whether the file has a top-level type declaration.
 func (f *file) declaresType() bool {
 	return slices.ContainsFunc(f.ast.Decls, func(d ast.Decl) bool {

@@ -49,7 +49,7 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                # Functions that fail a test without being passed one.
                assert-funcs: [example.com/app/testkit.Expect]
              comment:
-               # Checks to turn off: length, body, density.
+               # Checks to turn off: length, field, inline, body, narrates, density.
                disable: [density]
                # Per-kind block limits, in lines; an unset kind keeps its
                # default (package 60, file 20, type 10, func 8, field 4,
@@ -109,7 +109,7 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                create: [Get, Load]
                resolve: [Get, MustGet, Await]
              narration:
-               # Checks to turn off: history, warnsign, restate, hedge.
+               # Checks to turn off: history, warnsign, restate, hedge, temporary, uncertain.
                disable: [warnsign]
              oneowner:
                # Decisions and the directories that own them. Default: none,

@@ -2,12 +2,9 @@
 // package (package foo_test) that does not import foo, the package under
 // test.
 //
-// An external test package exists to test its package through the exported
-// API. One that no longer imports that package is a leftover from a
-// refactor: its tests moved or its last use of the package went away. It
-// still compiles, but it misleads readers and breaks tools that rewrite the
-// package under test and bridge its external tests through that import
-// (gobco's condition coverage, for one).
+// One that no longer imports its package is a leftover from a refactor. It
+// still compiles, but it misleads readers and breaks tools that bridge
+// external tests through that import (gobco's condition coverage).
 //
 // Reported: every file of an external test package, at its package clause,
 // when the directory holds the package under test and no file of the
@@ -20,12 +17,15 @@
 //     of a package that does, and is not a leftover;
 //   - a directory with only external test files, or whose non-test files are
 //     all excluded by build constraints, where there is no package to import;
-//   - internal test files (package foo in foo_test.go).
+//   - internal test files (package foo in foo_test.go);
+//   - one importing a package that imports foo: in package foo, its tests
+//     would make an import cycle.
 package xtestimport
 
 import (
 	"go/ast"
 	"go/build"
+	"go/types"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -57,6 +57,9 @@ func run(pass *analysis.Pass) (any, error) {
 			return nil, nil
 		}
 	}
+	if reaches(pass.Pkg.Imports(), path, map[string]bool{}) {
+		return nil, nil
+	}
 	dir := filepath.Dir(pass.Fset.File(pass.Files[0].Pos()).Name())
 	if !hasPackage(dir, name) {
 		return nil, nil
@@ -65,6 +68,22 @@ func run(pass *analysis.Pass) (any, error) {
 		pass.Reportf(file.Name.Pos(), "package %s does not import %s, the package under test: it is a leftover from a refactor. Move its tests into package %s, or delete them", pass.Pkg.Name(), path, name)
 	}
 	return nil, nil
+}
+
+// reaches reports whether a package of pkgs is path or imports it.
+func reaches(pkgs []*types.Package, path string, seen map[string]bool) bool {
+	for _, p := range pkgs {
+		if p.Path() == path {
+			return true
+		}
+		if !seen[p.Path()] {
+			seen[p.Path()] = true
+			if reaches(p.Imports(), path, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // imports reports whether file imports path, under any name.

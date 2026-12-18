@@ -17,14 +17,18 @@ var versioned = regexp.MustCompile(`(?i)\bv\d+(?:\.\d+)+\b|\b(?:version|release|
 // the line the earliest match starts on. A paragraph from a line opening
 // with Deprecated: to the next blank line is godoc's deprecation notice,
 // which says what changed by design, so it is not read; nor is a match in
-// a sentence naming a release.
+// a sentence naming a release, nor "the old approach" in a benchmark.
 func history(pass *analysis.Pass, f *ast.File, phrases []*regexp.Regexp) {
 	for _, cg := range f.Comments {
 		lines := prose(f, cg)
 		text, starts := joinProse(lines, true)
 		match := unquoted(text)
 		first := []int{len(text), 0}
+		bench := inBenchmark(f, cg)
 		for _, re := range phrases {
+			if bench && re.String() == oldCode {
+				continue
+			}
 			for _, m := range re.FindAllStringSubmatchIndex(match, -1) {
 				if m[0] >= first[0] {
 					break
@@ -85,6 +89,12 @@ func lineAt(starts []int, off int) int {
 // sentenceAt is the sentence of text holding offset at: from the last ". ",
 // "! " or "? " before it to the next one after it.
 func sentenceAt(text string, at int) string {
+	start, end := sentenceBounds(text, at)
+	return text[start:end]
+}
+
+// sentenceBounds are the start and end offsets of sentenceAt.
+func sentenceBounds(text string, at int) (int, int) {
 	start, end := 0, len(text)
 	for _, sep := range []string{". ", "! ", "? "} {
 		if i := strings.LastIndex(text[:at], sep); i >= 0 && i+len(sep) > start {
@@ -94,7 +104,18 @@ func sentenceAt(text string, at int) string {
 			end = at + i + 1
 		}
 	}
-	return text[start:end]
+	return start, end
+}
+
+// inBenchmark reports whether cg sits in a Benchmark function, where "the
+// old approach" names the baseline a benchmark compares against.
+func inBenchmark(f *ast.File, cg *ast.CommentGroup) bool {
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && strings.HasPrefix(fn.Name.Name, "Benchmark") && fn.Pos() <= cg.Pos() && cg.End() <= fn.End() {
+			return true
+		}
+	}
+	return false
 }
 
 // unquoted returns text with the inside of each closed "…", `…` and “…”

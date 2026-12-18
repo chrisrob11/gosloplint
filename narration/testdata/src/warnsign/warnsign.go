@@ -10,10 +10,10 @@ func One() {}
 
 // Two marks its doc and its body.
 //
-// NOTE: n is never negative.
+// NOTE: n is never negative. // want `warnsign: "NOTE:" is one of 3 warning markers in Two: a marker on every comment marks none; keep only ".+" at line 15, on the one comment a reader must not miss, and make this one a plain sentence that says what goes wrong`
 func Two(n int) int {
-	// ⚠ the slice aliases the input. // want `warnsign: "⚠" is warning marker 2 in Two: a marker on every comment marks none`
-	// **IMPORTANT:** keep this sorted. // want `"IMPORTANT:" is warning marker 3 in Two`
+	// ⚠ the slice aliases the input.
+	// **IMPORTANT:** keep this sorted. // want `"IMPORTANT:" is one of 3 warning markers in Two: a marker on every comment marks none; keep only ".+" at line 15`
 	return n
 }
 
@@ -26,15 +26,15 @@ type T struct {
 	Limit int
 	// CAUTION: not safe for concurrent use.
 	mu int
-	// NOTE: zero is off.
+	// NOTE: zero is off. // want `"NOTE:" is one of 2 warning markers in T.Mode`
 	//
 	// NOTE: one is on, in a paragraph of its own, so the block counts once.
-	Mode  int // ⚠ never two. // want `"⚠" is warning marker 2 in T.Mode: a marker on every comment marks none; keep it on the one comment a reader must not miss, and make the others plain sentences that say what goes wrong`
+	Mode  int // ⚠ never two.
 	Inner struct {
 		// NOTE: the inner field is its own unit.
 		Deep int
 		// NOTE: and so is its sibling.
-		Deeper int // NOTE: but not its line comment. // want `"NOTE:" is warning marker 2 in T.Inner.Deeper`
+		Deeper int // NOTE: but not its line comment. // want `"NOTE:" is one of 2 warning markers in T.Inner.Deeper`
 	}
 }
 
@@ -49,7 +49,7 @@ type Store interface {
 	Put(int)
 	// Del removes a row.
 	// NOTE: Del is idempotent.
-	// NOTE: and slow. // want `"NOTE:" is warning marker 2 in Store.Del`
+	// NOTE: and slow. // want `"NOTE:" is one of 2 warning markers in Store.Del`
 	Del()
 	// IMPORTANT: an embedded interface is a unit too.
 	fmt.Stringer
@@ -64,7 +64,7 @@ func (t *T) Reset() { t.mu = 0 }
 //
 // Important: the receiver grows.
 func (t T) Grow() {
-	// Warning: t is a copy. // want `"Warning:" is warning marker 2 in T.Grow`
+	// Warning: t is a copy. // want `"Warning:" is one of 2 warning markers in T.Grow: .*keep only "Important:"`
 	_ = t
 }
 
@@ -74,7 +74,7 @@ const (
 	// NOTE: b follows a, its own unit.
 	b = 2
 	// NOTE: c is last.
-	c = 3 // NOTE: and marked twice. // want `"NOTE:" is warning marker 2 in c`
+	c = 3 // NOTE: and marked twice. // want `"NOTE:" is one of 2 warning markers in c`
 )
 
 // The group has a marker on its doc, apart from its specs.
@@ -86,7 +86,7 @@ type (
 	// NOTE: U is a counter.
 	U int
 
-	// NOTE: a comment between specs belongs to the group. // want `"NOTE:" is warning marker 2 in this type group`
+	// NOTE: a comment between specs belongs to the group. // want `"NOTE:" is one of 2 warning markers in this type group`
 
 	// V holds one too.
 	//
@@ -95,7 +95,7 @@ type (
 )
 
 // ⚠ a section comment between declarations.
-// ⚠ and its second line. // want `"⚠" is warning marker 2 in this comment block`
+// ⚠ and its second line. // want `"⚠" is one of 2 warning markers in this comment block`
 
 // Policy lists its values, a paragraph each, and a note where one needs it:
 // a long doc whose paragraphs each carry a marker is one block, counted once.
@@ -117,14 +117,14 @@ var cases = []struct{ in, want string }{
 	// NOTE: a comment above a row belongs to that row.
 	{"X{9}", "-{9}-"},
 	// NOTE: a row may hold one note.
-	// NOTE: a second in the same paragraph counts. // want `"NOTE:" is warning marker 2 in a row at line \d+`
+	// NOTE: a second in the same paragraph counts. // want `"NOTE:" is one of 2 warning markers in a row at line \d+`
 	{"Y{1}", "-{1}-"},
 }
 
 // Notes has two notes in one paragraph: the second is reported.
 func Notes() {
 	// Note: id-token is left out; it has no read level.
-	// Note: projects is left out; it is an App-only scope. // want `"Note:" is warning marker 2 in Notes`
+	// Note: projects is left out; it is an App-only scope. // want `"Note:" is one of 2 warning markers in Notes`
 	_ = cases
 }
 
@@ -133,3 +133,23 @@ func Notes() {
 func None() {}
 
 var _, _, _ = a, b, c
+
+// Sling notes a detail first and warns of an ordering later: the note is
+// reported, and the warning, the one a reader must not miss, is kept.
+func Sling(dead bool) bool {
+	// Note: a pinned bead counts as hooked. // want `"Note:" is one of 2 warning markers in Sling: a marker on every comment marks none; keep only "IMPORTANT:" at line \d+`
+	force := false
+	if dead {
+		// IMPORTANT: the stale-hook check must run before the idempotency
+		// check, so a dead agent with a matching target triggers a re-sling.
+		force = true
+	}
+	return force
+}
+
+// Critical keeps its CRITICAL marker over a NB: and a second CRITICAL.
+func Critical() {
+	// NB: the order matters. // want `"NB:" is one of 3 warning markers in Critical: .*keep only "CRITICAL:"`
+	// CRITICAL: never call this twice.
+	// CRITICAL: nor from two goroutines. // want `"CRITICAL:" is one of 3 warning markers in Critical: .*keep only "CRITICAL:" at line \d+`
+}

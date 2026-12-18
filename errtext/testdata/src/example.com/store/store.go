@@ -27,6 +27,10 @@ func Renew(id string) error {
 	return fmt.Errorf("lease expired on %s", id)
 }
 
+// UnknownWord is wording an importer matches by name: it should be a
+// sentinel.
+const UnknownWord = "unknown rule word"
+
 // Scan builds a text example.com/cache builds too.
 func Scan() error { return errors.New("shard is offline") }
 

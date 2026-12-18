@@ -32,8 +32,13 @@ func restate(pass *analysis.Pass, f *ast.File) {
 		if !ok || isDirective(fn.Doc.List[0].Text) || !restates(fn.Name.Name, text) {
 			continue
 		}
+		fix := "say what the name does not, or drop it"
+		if fn.Name.IsExported() {
+			fix = "an exported name needs a doc, so say what the name does not: what nil or the zero value does, " +
+				"the errors it returns, whether it is safe for concurrent use, its side effects"
+		}
 		pass.Report(analysis.Diagnostic{Pos: fn.Doc.Pos(), Category: Restate,
-			Message: Restate + `: the comment restates the name ` + fn.Name.Name + `: say what the name does not, or drop it`})
+			Message: Restate + `: the comment restates the name ` + fn.Name.Name + `: ` + fix})
 	}
 }
 

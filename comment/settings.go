@@ -7,17 +7,23 @@ import (
 	"strings"
 )
 
-// The checks, by the name Settings.Disable and each message use. Body is
-// also its findings' category; length and density findings have none, so
-// baselines written before body keep their key.
+// The checks, by the name Settings.Disable and each message use; each is
+// also its findings' category. Length is a doc comment over its kind's
+// limit, or a comment attached to no declaration; Field a struct field's
+// doc; Inline a block inside a declaration outside any function body; Body
+// a long block in a body above code a function could take; Narrates a run
+// of comments narrating each step of a body.
 const (
-	Length  = "length"
-	Body    = "body"
-	Density = "density"
+	Length   = "length"
+	Field    = "field"
+	Inline   = "inline"
+	Body     = "body"
+	Narrates = "narrates"
+	Density  = "density"
 )
 
 // Checks is every check.
-var Checks = []string{Length, Body, Density}
+var Checks = []string{Length, Field, Inline, Body, Narrates, Density}
 
 // The defaults a zero Settings field takes.
 const (

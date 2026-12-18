@@ -49,7 +49,7 @@ func TestClonesAcrossFilesNameGenericReceivers(t *testing.T) {
 		t.Errorf("clone = %+v, want a.go pair.get before z.go stack.push", c)
 	}
 	want := "lines 4-12 duplicate lines 4-12 of a.go (pair.get): move the shared statements into one function both call"
-	if msg := c.Message("a.go"); msg != want {
+	if msg := c.Message("a.go", c.Check(false)); msg != want {
 		t.Errorf("Message = %q, want %q", msg, want)
 	}
 }

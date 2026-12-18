@@ -111,11 +111,25 @@ func (d Duplicate) Text() string {
 		d.Name, d.Message, strings.Join(names, ", "), fix)
 }
 
+// genericWords is the most words of a generic message: "invalid size" and
+// "not a regular file" are said by many producers that never meet.
+const genericWords = 4
+
+// Related reports whether an error of package pkg can meet sentinel o: one
+// package imports the other, or a package that matches o with errors.Is
+// imports pkg (or is it), so an errors.Is against o could be handed pkg's
+// error.
+type Related func(pkg string, o Declared) bool
+
 // Duplicates is the sentinels of all that share their message with an
 // exported sentinel of another package, in the order of all. Two
 // unexported sentinels with one message are not duplicates: no caller
-// outside their packages can match either, so only the text repeats.
-func Duplicates(all []Declared) []Duplicate {
+// outside their packages can match either, so only the text repeats. Nor
+// is an unexported sentinel of a generic message, of genericWords or
+// fewer, and a sentinel of another package that related says its errors
+// never meet: each package says the same short thing on its own. A nil
+// related takes every two packages to meet.
+func Duplicates(all []Declared, related Related) []Duplicate {
 	byMsg := map[string][]Declared{}
 	for _, d := range all {
 		byMsg[Normalize(d.Message)] = append(byMsg[Normalize(d.Message)], d)
@@ -123,8 +137,9 @@ func Duplicates(all []Declared) []Duplicate {
 	var out []Duplicate
 	for _, d := range all {
 		var others []Declared
+		generic := !d.Exported && words(Normalize(d.Message)) <= genericWords
 		for _, o := range byMsg[Normalize(d.Message)] {
-			if o.Pkg != d.Pkg && o.Exported {
+			if o.Pkg != d.Pkg && o.Exported && (!generic || related == nil || related(d.Pkg, o)) {
 				others = append(others, o)
 			}
 		}

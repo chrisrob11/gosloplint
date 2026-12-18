@@ -1,14 +1,14 @@
 # narration
 
-Reports comments that narrate how the code came to be instead of saying what
-it is. "This now uses a map" tells a reader about a version of the code they
+Reports comments that narrate how the code came to be, or hedge, instead of
+saying what it is. "This now uses a map" tells a reader about a version of the code they
 cannot see; the history belongs in the commit message, and the comment should
 say what the code does and why.
 
 Checks:
 
-- `history`: a comment block whose prose, joined across its lines and read
-  case aside, holds a phrase of narration. Each phrase is anchored so that the
+- `history`: a comment that tells how the code changed. Its block's prose,
+  joined across its lines and read case aside, holds a phrase of narration. Each phrase is anchored so that the
   words alone do not report: a subject that is the code, or a change verb.
 
   | phrase | reported | not reported |
@@ -23,9 +23,9 @@ Checks:
   | after, before, since, during, in, with + the/this/that/my/our + refactor, rewrite, rework, ending the clause | simpler after the refactor | after the rewrite rules run; if it fails after a refactor (no particular change); the memberships go later, with the cleanup (a cleanup the program runs) |
   | per/addressing review, requested/suggested in review, review feedback | per review | the documents waiting for review |
   | fix(es/ed) the/a bug/issue/regression where/that/when/with | this fixes the bug where | the test for the bug where |
-  | `renamed from` opening a sentence or a parenthesis, or after a capitalised name + was/has been; moved here from; formerly called/named/known as | Join was renamed from Concat; (renamed from Dump) | rows moved from the source table; a folder renamed from cur to dst; the id it was renamed from |
+  | `renamed from` opening a sentence or a parenthesis, or after a capitalised name + was/has been; `moved here from` opening a sentence or after this, it, was or a code noun; formerly called/named/known as | Join was renamed from Concat; (renamed from Dump); Pad was moved here from util | rows moved from the source table; a folder renamed from cur to dst; the id it was renamed from; the conversation moved here from another account |
   | a change verb + in/by/for + `#123`/`PR 123`, or `#123` + a change verb | added in #123, (#456) changed | see #123 for why; added in Go 1.21 |
-  | the old/previous/original + implementation, approach, code path | the old implementation | the previous value |
+  | the old/previous/original + implementation, approach, code path | the old implementation | the previous value; "Old approach" in a `Benchmark` function, naming the baseline it measures |
   | added/introduced to fix, address, work around | added to fix a flaky test | |
 
   The code nouns are function, func, method, type, struct, package, code,
@@ -39,11 +39,14 @@ Checks:
   documentation, not narration.
 
 - `warnsign`: a second warning marker in one declaration. A marker is ⚠
-  anywhere on a line, or `WARNING:`, `IMPORTANT:`, `NOTE:`, `CAUTION:`,
-  `NB:` (or `Warning:`, `Important:`, `Note:`, `Caution:`, bold or not)
-  opening one. One marker can say "a reader must not miss this"; a marker on
-  every comment marks none. So each unit may hold one, and every marker after
-  the first is reported. A unit is the innermost of: a top-level declaration,
+  anywhere on a line, or `WARNING:`, `IMPORTANT:`, `CRITICAL:`, `CAUTION:`,
+  `NOTE:`, `NB:` (or `Warning:`, `Important:`, `Critical:`, `Caution:`,
+  `Note:`, bold or not) opening one. One marker can say "a reader must not
+  miss this"; a marker on every comment marks none. So each unit keeps one
+  and every other is reported. The one kept is the unit's first strong
+  marker (any but `NOTE:` and `NB:`), else its first: a `Note:` above an
+  `IMPORTANT:` ordering warning is the one reported. A unit is the innermost
+  of: a top-level declaration,
   its doc and body together; one spec of a grouped `type ( ... )`,
   `const ( ... )` or `var ( ... )`, with its doc and line comment (a comment
   between specs belongs to the group); one field of a struct type or one
@@ -58,8 +61,8 @@ Checks:
   paragraph counts again. A single marker is never reported: `Note:` is
   ordinary Go documentation.
 
-- `restate`: a one-line doc comment, `// Name verbs ...`, that repeats the
-  function's name. The verb is the name's leading word in the third person
+- `restate`: a one-line doc comment that repeats its function's name:
+  `// Name verbs ...`. The verb is the name's leading word in the third person
   (`SetRaw sets`, `ClearRaw clears`), or `Reset...` with `sets`, or `Get...`
   with `returns`; and every word after it is one of the name's words or
   filler: the, a, given, relative, key, value, back, zero, specified. The
@@ -67,16 +70,38 @@ Checks:
   `// SetRaw sets the relative key.` and `// ResetFailureCount sets the
   failure count back to zero.` are reported; `// Close closes the input.`
   names what is closed, which the name does not, and is not. A comment
-  that says where, when or why (`sets the key under the lock`) is not.
+  that says where, when or why (`sets the key under the lock`) is not. An
+  exported name needs its doc, so its finding asks for what to add; an
+  unexported one's may be dropped.
 
-- `hedge`: a comment that admits the code is not the real thing: `for now`,
-  `for simplicity`, `simplified version`, `in a real implementation`, `in
-  production you would`, `placeholder implementation`, `not yet implemented`.
-  A bare "placeholder" is not one (a versionstamp placeholder is a domain
-  term), and neither is `for now()`. A `for now` whose sentence gives its
-  reason or its end is not one either: because, since, until, unless, once,
-  while, pending, "so", "as it", an issue (`#123`, "issue"), a link, or
-  "see". One finding per block, text inside closed quotes is not read.
+- `hedge`: a comment that admits the code is a stand-in: `for simplicity`,
+  `simplified version`, `in a real implementation`, `in production you
+  would`, `placeholder implementation`, `not yet implemented`. A bare
+  "placeholder" is not one (a versionstamp placeholder is a domain term).
+
+- `temporary`: a comment that says the code will change, with nothing
+  tracking what ends it: `for now`, `temporary workaround` (or hack, fix,
+  solution, shim, ...), `temporarily disabled` (or skipped, hard-coded,
+  stubbed, ...), `this is temporary`, `until we` migrate (or add,
+  implement, support, fix, switch, replace, remove, ...). An issue (`#123`,
+  "issue"), a link or a `TODO(owner)` in the sentence tracks it. A `for
+  now` counts only when it is about the code: opening a clause (`For now,
+  ...`) or in a clause with we, just, only, simplified, no-op or TODO.
+  "Another replica owns this for now" and "no room for now" are the
+  program's state, not the code's, and are not reported; nor is `for
+  now()`, or a `for now` whose sentence gives its reason or its end
+  (because, since, until, unless, once, while, pending, "so", "as it",
+  "see").
+
+- `uncertain`: a comment that guesses at what the code does: `this should
+  work` (or it, that, which; be fine, be safe, suffice, ...), `probably fine` (or safe, works,
+  redundant, ...), `I think`, `I believe`, `not sure if`, `hopefully`,
+  `seems to work`. In a test file a `should` is the test's expectation and
+  is not read, and a `should` with another subject states a requirement
+  ("Cleanup should work even if Provision fails"). "a 401 probably means the
+  key was revoked" is about the world, not the code. Neither is reported.
+
+  One finding per block and check; text inside closed quotes is not read.
 
 ```go
 // Bad: the comment is a changelog.
@@ -102,8 +127,13 @@ needs a change verb before it is narration.
 Flags:
 
 - `-narration.disable` (default empty): comma-separated checks not to run,
-  `history`, `warnsign`, `restate` and `hedge`. In golangci-lint it is the `narration.disable`
-  setting.
+  `history`, `warnsign`, `restate`, `hedge`, `temporary` and `uncertain`.
+  In golangci-lint it is the `narration.disable` setting.
+
+Each finding carries its check as its category (`narration:temporary`).
+Before v0.12.0 the `temporary` and `uncertain` findings did not exist and
+`for now` was under `narration:hedge`, so a baseline that held one needs
+rewriting with `gosloplint baseline`.
 
 ## How to fix
 
@@ -124,8 +154,8 @@ release: `Renamed from Dump in v0.14.0` is not reported.
 
 ### `warnsign`
 
-Keep the marker on the one comment a reader must not miss, and
-make the others plain sentences that say what goes wrong.
+Keep the marker on the one comment a reader must not miss, the
+strongest, and make the others plain sentences that say what goes wrong.
 
 ```go
 // Before
@@ -134,41 +164,73 @@ make the others plain sentences that say what goes wrong.
 // NOTE: Claude settings are installed by the agent at startup, not here.
 // ...
 // NOTE: Witness hooks are installed by witness/manager.go:Start().
+// IMPORTANT: the stale-hook check must run before the idempotency check.
 
 // After
 // No per-directory CLAUDE.md is created for any agent.
 // ...
 // Claude settings are installed by the agent at startup, not here.
 // ...
-// IMPORTANT: Witness hooks are installed by witness/manager.go:Start(); a
-// second install here would run each hook twice.
+// Witness hooks are installed by witness/manager.go:Start().
+// IMPORTANT: the stale-hook check must run before the idempotency check.
 ```
 
 ### `restate`
 
-Say what the name cannot (where, when, why, what it guards), or
-delete the comment from an unexported function.
+An exported name needs its doc, so say what the name cannot:
+what nil or the zero value does, the errors it returns, whether it is safe
+for concurrent use, its side effects. An unexported function may lose the
+comment instead.
 
 ```go
 // Before
-// SetRaw sets the relative key.
+// Keys returns the keys.
 
 // After
-// SetRaw stores key as given, without joining it to the prefix.
+// Keys returns the keys in insertion order; a nil map has none. It is
+// not safe for concurrent use with Set.
 ```
 
 ### `hedge`
 
-For `for now`, name what ends it, or delete it. For the others,
-write the code the comment promises, or say what it does and why it stops
-there.
+Write the code the comment promises, or say what it does and why it
+stops there.
 
 ```go
 // Before
-// Only "off" is supported for now.
+// This is a simplified version that may need refinement for some types.
+fmt.Printf("struct field %s\n", name)
 
 // After
-// Only "off" is supported until the server reports modes (#5520).
+// A struct field is printed, not set: the tool reads no nested values.
+fmt.Printf("struct field %s\n", name)
+```
+
+### `temporary`
+
+Link the issue that removes it, or write a `TODO(owner)` naming what ends
+it. If this is how the code is meant to work, say that plainly and drop the
+hedge.
+
+```go
+// Before
+// For now, server mode is required.
+
+// After
+// Server mode is required until embedded mode returns (#5520).
+```
+
+### `uncertain`
+
+Test the claim, then state it plainly; if it cannot be known, say what is
+unknown and why.
+
+```go
+// Before
+// Close should be fine to call twice.
+
+// After
+// Close is idempotent: a second call returns nil (TestCloseTwice).
 ```
 
 ## When an ignore is right

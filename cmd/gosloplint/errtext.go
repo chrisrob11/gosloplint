@@ -2,12 +2,15 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
+	"go/types"
 	"io"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/chrisrob11/gosloplint/errtext"
 	"github.com/chrisrob11/gosloplint/internal/baseline"
@@ -78,6 +81,76 @@ func runErrtext(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// relation is errtext.Related over pkgs: an error of a package meets a
+// sentinel when one of their packages imports the other, directly or not,
+// or a package that matches the sentinel with errors.Is imports the
+// error's package or is it.
+func relation(pkgs []*packages.Package) errtext.Related {
+	imports := map[string][]string{}
+	users := map[string][]string{}
+	matched := func(p *packages.Package, n ast.Node) {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			return
+		}
+		if fn, ok := typeutil.Callee(p.TypesInfo, call).(*types.Func); !ok || fn.Pkg() == nil || fn.Pkg().Path() != "errors" || fn.Name() != "Is" {
+			return
+		}
+		target := ast.Unparen(call.Args[1])
+		if sel, ok := target.(*ast.SelectorExpr); ok {
+			target = sel.Sel
+		}
+		if id, ok := target.(*ast.Ident); ok {
+			if v, ok := p.TypesInfo.Uses[id].(*types.Var); ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+				q := v.Pkg().Path() + "." + v.Name()
+				users[q] = append(users[q], p.PkgPath)
+			}
+		}
+	}
+	var walk func(*types.Package)
+	walk = func(t *types.Package) {
+		if _, seen := imports[t.Path()]; seen {
+			return
+		}
+		imports[t.Path()] = []string{}
+		for _, i := range t.Imports() {
+			imports[t.Path()] = append(imports[t.Path()], i.Path())
+			walk(i)
+		}
+	}
+	for _, p := range pkgs {
+		if p.Types == nil || p.TypesInfo == nil {
+			continue
+		}
+		walk(p.Types)
+		for _, f := range p.Syntax {
+			ast.Inspect(f, func(n ast.Node) bool {
+				matched(p, n)
+				return true
+			})
+		}
+	}
+	reaches := func(from, to string) bool {
+		seen := map[string]bool{}
+		var visit func(string) bool
+		visit = func(p string) bool {
+			if p == to {
+				return true
+			}
+			if seen[p] {
+				return false
+			}
+			seen[p] = true
+			return slices.ContainsFunc(imports[p], visit)
+		}
+		return visit(from)
+	}
+	return func(pkg string, o errtext.Declared) bool {
+		return reaches(pkg, o.Pkg) || reaches(o.Pkg, pkg) ||
+			slices.ContainsFunc(users[o.Qualified()], func(u string) bool { return reaches(u, pkg) })
+	}
+}
+
 // duplicateSentinels is the duplicate sentinels of pkgs, in package
 // order, each package read once though it loads again with its tests, but
 // those a //gosloplint:ignore errtext:dup (or errtext) directive
@@ -100,7 +173,7 @@ func duplicateSentinels(pkgs []*packages.Package) []errtext.Duplicate {
 		}
 	}
 	var out []errtext.Duplicate
-	for _, d := range errtext.Duplicates(all) {
+	for _, d := range errtext.Duplicates(all, relation(pkgs)) {
 		if !slices.ContainsFunc(dirs, func(dir *ignore.Directive) bool {
 			return dir.Analyzer == errtext.Analyzer.Name && dir.Covers(fset, errtext.Dup, d.Pos)
 		}) {

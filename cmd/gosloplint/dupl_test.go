@@ -64,7 +64,7 @@ func duplCmd(args ...string) (int, string, string) {
 func TestDuplReportsCopiesAcrossPackages(t *testing.T) {
 	module(t)
 	code, out, errOut := duplCmd("./...")
-	want := "b/b.go:8:2: lines 8-20 duplicate lines 8-20 of a/a.go (First): move the shared statements into one function both call\n"
+	want := "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function of a package both import (the earlier copy's, or a new internal package), and call it from both\n"
 	if code != 1 || out != want {
 		t.Fatalf("dupl ./... = %d, %q (stderr %q), want 1, %q", code, out, errOut, want)
 	}
@@ -83,7 +83,7 @@ func TestDuplIsCleanWithoutACopy(t *testing.T) {
 func TestDuplSettings(t *testing.T) {
 	module(t)
 	code, out, _ := duplCmd("-tests", "./a", "./c")
-	if code != 1 || !strings.HasPrefix(out, "c/c_test.go:8:2: lines 8-20 duplicate lines 8-20 of a/a.go (First)") {
+	if code != 1 || !strings.HasPrefix(out, "c/c_test.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First)") {
 		t.Errorf("-tests ./a ./c = %d, %q, want c_test.go's copy", code, out)
 	}
 	for _, args := range [][]string{{"-min-nodes", "1000"}, {"-min-statements", "10"}, {"-exempt", "example.com/m/b"}, {"-exempt", "b.go"}} {
@@ -126,7 +126,7 @@ func TestDuplBaselineHoldsEachKey(t *testing.T) {
 	const (
 		b      = "example.com/m/b"
 		within = "b/b3.go:4:2: lines 4-16 duplicate lines 8-20 of b/b.go (Second): move the shared statements into one function both call\n"
-		across = "b/b.go:8:2: lines 8-20 duplicate lines 8-20 of a/a.go (First): move the shared statements into one function both call\n"
+		across = "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function of a package both import (the earlier copy's, or a new internal package), and call it from both\n"
 	)
 	if code, out, _ := duplCmd("./..."); code != 1 || out != across+within {
 		t.Fatalf("no baseline = %d, %q, want 1 and b's two copies, each once: b.go against a.go, b3.go against b.go in its own package", code, out)

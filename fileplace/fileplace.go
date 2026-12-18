@@ -5,16 +5,21 @@
 // Rules:
 //
 //	receiver  a method in the file of another type with methods, when
-//	          neither its name nor its signature names that type; once
-//	          its own type's files pass LongLines, <type>_<concern>.go is
-//	          allowed too
+//	          its signature names no type of that file and its name no
+//	          word of the file's name; once its own type's files pass
+//	          LongLines, <type>_<concern>.go is allowed too
 //	testname  a _test.go file named for no source file of its directory
+//	          and nothing it or the package under test declares
 //	typefile  a type with methods declared in a file not named for it
 //	filename  a non-test file named for nothing it declares
 //	grabbag   a file named util, helpers, common, misc, types, base, impl,
-//	          manager and the like (it is then not also filename or testname)
+//	          manager and the like (it is then not also filename or
+//	          testname), but for a source file's test, a test-only
+//	          package's test and a <domain>_types.go file of types alone
 //	tiny      a non-test file under TinyLines that declares no type, but
-//	          for a file of blank imports and a command's own file
+//	          for a file of blank imports, a command's own file, a file
+//	          with its own test, one of a <prefix>_*.go family of one
+//	          declaration each, and a file of related constants
 //	long      a non-test file over LongLines
 //
 // A file is named for a declaration when its name, lower-cased with its

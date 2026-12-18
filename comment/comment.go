@@ -1,34 +1,32 @@
 // Package comment defines an Analyzer that reports comment blocks longer
-// than a per-kind line limit, and packages whose comment density runs past a
-// ceiling. Each finding says what to cut and what to keep, so a block is
-// shortened rather than deleted.
+// than a per-kind line limit, runs of comments narrating each step of a
+// function, and packages whose function bodies are comment-dense. Each
+// finding says what to cut and what to keep, so a block is shortened
+// rather than deleted.
 //
-// A doc comment is read once, by someone arriving; a comment inside a
-// function body competes with the code around it. One limit for both is the
-// wrong instrument, so each kind of block carries its own: package, file
-// (a top-level comment documenting nothing, such as a header above the
-// package clause), type, func, field, value and inline (one inside a
-// declaration documenting nothing). What a block documents comes from the
-// AST, so a comment separated from a declaration by a blank line is not its
-// doc comment. An inline block inside a function body is the body check:
-// a long explanation there asks for a named function, not a shorter comment.
+// Each kind of block carries its own limit: package, file (attached to no
+// declaration), type, func (an interface method's doc too), field, value
+// and inline (inside a declaration, documenting nothing). What a block
+// documents comes from the AST. The checks split by fix: length (a doc
+// comment, or one attached to nothing), field, inline (outside a function
+// body), body (a long block above code a function could take) and narrates.
 //
 // One block is exempted with a directive line inside it, and the reason is
 // required:
 //
 //	//gosloplint:comment-ok the grammar table below needs the room
 //
+// Files forking the Go standard library (under a go_templates directory, or
+// carrying the Go Authors' header) keep upstream's comments and are skipped.
+//
 // Go directive lines (//go:generate, //nolint:x, the escape itself) are not
 // prose and are not counted, nor is the blank // gofmt puts before a
 // directive it moves to the end of a doc comment.
 //
-// The density check is per package: comment lines over the non-blank lines
-// of the package's non-test, non-generated files. A line holding code and a
-// trailing comment is code; a license or copyright header is in no count. A
-// package smaller than DensityMinLines is not
-// held to it, and nothing exempts a package but disabling the check. It is
-// reported once, on the package clause of the file with the most comment
-// lines, preferring a file that declares something over a doc.go.
+// The density check is per package: comment lines inside function bodies
+// over those and the code lines of its non-test, non-generated files. Doc
+// comments are in no count. A package smaller than DensityMinLines is not
+// held to it. It is reported once, on the file with the most.
 //
 // Generated files are skipped.
 package comment
@@ -37,6 +35,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -66,7 +65,7 @@ func New(s Settings) *analysis.Analyzer {
 func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name: "comment",
-		Doc:  "comment: report comment blocks over a per-kind line limit and packages over a comment-density ceiling\n\nChecks: length (package 60, file 20, type 10, func 8, field 4, value 8, inline 3 lines by default), body (an inline block in a function body, over the inline limit) and density (20% of a package's non-blank lines). " + Escape + " <reason> exempts one block.",
+		Doc:  "comment: report comment blocks over a per-kind line limit, comments narrating each step, and packages whose function bodies are over a comment-density ceiling\n\nChecks: length (a doc comment: package 60, file 20, type 10, func 8, value 8 lines by default), field (4), inline (3, outside a function body), body (3, above code a function could take), narrates (3 step comments in a row) and density (20% of a package's lines, counting comments in function bodies). " + Escape + " <reason> exempts one block.",
 		URL:  "https://github.com/chrisrob11/gosloplint#comment",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {
@@ -97,8 +96,13 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 
 func run(pass *analysis.Pass, s Settings) {
 	for _, f := range pass.Files {
-		if !ast.IsGenerated(f) {
-			length(pass, f, s)
+		if ast.IsGenerated(f) || forked(pass.Fset, f) {
+			continue
+		}
+		lists := stmtLists(funcBodies(f))
+		length(pass, f, s, lists)
+		if s.enabled(Narrates) {
+			narrates(pass, f, lists)
 		}
 	}
 	if s.enabled(Density) {
@@ -106,11 +110,29 @@ func run(pass *analysis.Pass, s Settings) {
 	}
 }
 
-// length reports each block of f over its kind's limit, under the length
-// check or, for an inline block in a function body, the body check; and,
-// under length, each escape with no reason.
-func length(pass *analysis.Pass, f *ast.File, s Settings) {
-	kinds := classify(f)
+// forked reports whether f forks the Go standard library: it sits under a
+// go_templates directory, or carries the Go Authors' copyright header. It
+// keeps upstream's comments, which are not the author's to cut.
+func forked(fset *token.FileSet, f *ast.File) bool {
+	name := filepath.ToSlash(fset.Position(f.Package).Filename)
+	if slices.Contains(strings.Split(name, "/"), "go_templates") {
+		return true
+	}
+	for _, cg := range f.Comments {
+		if cg.Pos() >= f.Package {
+			break
+		}
+		if strings.Contains(cg.Text(), "The Go Authors") {
+			return true
+		}
+	}
+	return false
+}
+
+// length reports each block of f over its kind's limit, under the check
+// its fix belongs to; and, under length, each escape with no reason.
+func length(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
+	kinds, sections := classify(f)
 	bodies := funcBodies(f)
 	for _, cg := range f.Comments {
 		exempt := false
@@ -135,31 +157,55 @@ func length(pass *analysis.Pass, f *ast.File, s Settings) {
 			continue
 		}
 		inBody := kind == KindInline && slices.ContainsFunc(bodies, func(b *ast.BlockStmt) bool { return b.Lbrace < cg.Pos() && cg.End() <= b.Rbrace })
+		check, label := Length, string(kind)
 		switch {
-		case inBody && s.enabled(Body):
+		case inBody:
+			check = Body
+		case kind == KindField:
+			check = Field
+		case kind == KindInline:
+			check = Inline
+		case sections[cg]:
+			label = "section"
+		}
+		if !s.enabled(check) || check == Body && !extractable(pass.Fset, f.Comments, lists, cg) {
+			continue
+		}
+		if check == Body {
 			pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: Body, Message: fmt.Sprintf(
-				"%s: comment in a function body is %d lines, limit %d: a long explanation in a body says the code wants a name; "+
+				"%s: comment in a function body is %d lines, limit %d: a long explanation above several statements says the code wants a name; "+
 					"move the lines it explains into a function whose name and doc comment carry it, and cut what narrates the next lines, "+
 					"or exempt the block with %s <reason>", Body, n, limit, Escape)})
-		case !inBody && s.enabled(Length):
-			pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: Length, Message: fmt.Sprintf(
-				"%s: %s comment is %d lines, limit %d: %s, or exempt the block with %s <reason>",
-				Length, kind, n, limit, fixFor(kind), Escape)})
+			continue
 		}
+		pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: check, Message: fmt.Sprintf(
+			"%s: %s comment is %d lines, limit %d: %s, or exempt the block with %s <reason>",
+			check, label, n, limit, fixFor(kind, label), Escape)})
 	}
 }
 
-// fixFor says what to cut and what to keep in a block of kind k.
-func fixFor(k Kind) string {
-	switch k {
-	case KindFile:
-		return "it documents nothing; make what matters the doc comment of the declaration it explains, and cut the rest"
-	case KindInline:
-		return "cut what restates the lines beside it; keep only what the code cannot say"
+// fixFor says what to cut and what to keep in a block of kind k, labelled
+// label in the message.
+func fixFor(k Kind, label string) string {
+	switch {
+	case label == "section":
+		return "it is attached to no declaration; keep what the group's members share (a contract, an invariant) " +
+			"and move the rest to the type's doc or to the members it is about"
+	case k == KindFile:
+		return "it is attached to no declaration; make what matters the doc comment of the declaration it explains, or the package doc, " +
+			"and cut the rest"
+	case k == KindInline:
+		return "cut what restates the lines beside it and keep only what the code cannot say, " +
+			"or move the explanation to the doc comment of the declaration it sits in"
+	case k == KindField:
+		return "say what the field holds, its unit and what its zero value means; move user-facing configuration docs " +
+			"(syntax, examples, every accepted value) to the type's doc or a doc page and link it"
+	case k == KindPackage:
+		return "keep what the package is for and where to start; move reference detail to a doc page and link it"
 	}
-	return "keep the why and the contract (what a caller must know: units, defaults, nil, errors, concurrency) and cut " +
-		"what restates the name or signature, narrates the body step by step, recounts history or shows an obvious example; " +
-		"move reference detail to the package doc or a doc page and link it"
+	return "trim it to the contract: what it returns, its errors, what nil or the zero value does, whether it is safe " +
+		"for concurrent use; cut what restates the name or signature, narrates the body step by step or recounts history, " +
+		"and move reference detail to the package doc or a doc page"
 }
 
 // funcBodies are the bodies of f's functions and function literals.
@@ -198,9 +244,12 @@ func escapeReason(text string) (string, bool) {
 	return strings.TrimSpace(rest), true
 }
 
-// classify maps every comment group of f to the kind of node it documents.
-func classify(f *ast.File) map[*ast.CommentGroup]Kind {
+// classify maps every comment group of f to the kind of node it documents,
+// and returns the groups between the fields or methods of a type, which
+// are file comments: a section heading for the members below.
+func classify(f *ast.File) (map[*ast.CommentGroup]Kind, map[*ast.CommentGroup]bool) {
 	kinds := map[*ast.CommentGroup]Kind{}
+	var members []*ast.FieldList
 	assign := func(k Kind, groups ...*ast.CommentGroup) {
 		for _, cg := range groups {
 			if _, seen := kinds[cg]; cg != nil && !seen {
@@ -225,11 +274,21 @@ func classify(f *ast.File) map[*ast.CommentGroup]Kind {
 			assign(KindType, d.Doc, d.Comment)
 		case *ast.ValueSpec:
 			assign(KindValue, d.Doc, d.Comment)
+		case *ast.InterfaceType:
+			members = append(members, d.Methods)
+			for _, m := range d.Methods.List {
+				if len(m.Names) > 0 {
+					assign(KindFunc, m.Doc, m.Comment)
+				}
+			}
+		case *ast.StructType:
+			members = append(members, d.Fields)
 		case *ast.Field:
 			assign(KindField, d.Doc, d.Comment)
 		}
 		return true
 	})
+	sections := map[*ast.CommentGroup]bool{}
 	for _, cg := range f.Comments {
 		if _, seen := kinds[cg]; seen {
 			continue
@@ -241,8 +300,24 @@ func classify(f *ast.File) map[*ast.CommentGroup]Kind {
 				break
 			}
 		}
+		for _, m := range members {
+			if m.Opening < cg.Pos() && cg.End() <= m.Closing && !inMember(m, cg) {
+				kinds[cg], sections[cg] = KindFile, true
+			}
+		}
 	}
-	return kinds
+	return kinds, sections
+}
+
+// inMember reports whether cg lies inside one of the fields or methods of
+// m, as in a nested struct type, rather than between them.
+func inMember(m *ast.FieldList, cg *ast.CommentGroup) bool {
+	for _, fd := range m.List {
+		if fd.Pos() <= cg.Pos() && cg.End() <= fd.End() {
+			return true
+		}
+	}
+	return false
 }
 
 // countedLines is the block's length in lines, without its directive lines

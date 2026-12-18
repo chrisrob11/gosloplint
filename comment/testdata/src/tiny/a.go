@@ -3,4 +3,7 @@
 package tiny
 
 // F does nothing.
-func F() {}
+func F() {
+	// a comment in a body
+	_ = 1
+}

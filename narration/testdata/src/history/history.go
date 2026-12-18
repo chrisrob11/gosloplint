@@ -101,3 +101,12 @@ func Halve() {}
 //
 // Previously, it trimmed both ends. // want `"Previously,"`
 func Shrink() {}
+
+// Reseal asks again without the seals.
+func Reseal() {
+	// the conversation moved here from another account, whose seals this
+	// one cannot read: asked again without them.
+}
+
+// It moved here from the strings helper. // want `"moved here from"`
+func Strip() {}

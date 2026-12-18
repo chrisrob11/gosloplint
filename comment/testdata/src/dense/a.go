@@ -1,4 +1,4 @@
-package dense // want `density: package dense is .*% comment \(\d+ comment lines to \d+ of code\), ceiling 20%: start with a.go, which has the most \(\d+ lines\); cut comments that restate the code, narrate the next lines or recount history, and shorten doc comments on exported names rather than delete them`
+package dense // want `density: package dense is .*% comment in its function bodies \(\d+ comment lines in bodies to \d+ of code\), ceiling 20%: start with a.go, which has the most \(\d+ lines\); cut comments that narrate the next lines, restate the code or recount history, and keep the ones that say why`
 
 // A0 does a thing.
 func A0() {

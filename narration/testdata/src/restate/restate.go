@@ -4,7 +4,7 @@ package restate
 // Store holds bytes.
 type Store struct{}
 
-// SetRaw sets the relative key. // want `restate: the comment restates the name SetRaw`
+// SetRaw sets the relative key.
 func (Store) SetRaw() {}
 
 // ResetFailureCount sets the failure count back to zero.
@@ -44,3 +44,8 @@ func Remove() {}
 
 // Other describes something else.
 func Other() {}
+
+// clearRaw clears the relative key.
+func clearRaw() {}
+
+var _ = clearRaw

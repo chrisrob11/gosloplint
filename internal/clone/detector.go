@@ -141,6 +141,10 @@ func (d *Detector) earliest(before []Span, b Span) int {
 // calls as well as its shape: two flag blocks match only when they register
 // the same flags.
 func (d *Detector) windows(fd *ast.FuncDecl, decl string, list []ast.Stmt) {
+	minNodes, minStmts := d.cfg.minNodes(), d.cfg.minStatements()
+	if len(list) > 0 && list[0] == fd.Body.List[0] && delegation(list, minNodes) {
+		return
+	}
 	sums := make([]uint64, len(list))
 	sizes := make([]int, len(list))
 	// calls[k] counts the plain calls among the first k statements; spelled
@@ -155,7 +159,6 @@ func (d *Detector) windows(fd *ast.FuncDecl, decl string, list []ast.Stmt) {
 			spelled[k] = spelling(s)
 		}
 	}
-	minNodes, minStmts := d.cfg.minNodes(), d.cfg.minStatements()
 	for i := range list {
 		h, n := fnv.New64a(), 0
 		for j := i; j < len(list); j++ {
@@ -178,6 +181,104 @@ func (d *Detector) windows(fd *ast.FuncDecl, decl string, list []ast.Stmt) {
 			break
 		}
 	}
+}
+
+// delegation reports whether body, a function's, only hands its work to a
+// shared helper: one call passes function literals of two statements or
+// fewer, as a statement, the value assigned or the result returned; the
+// rest are calls for effect (a log line) and a return of plain values; and
+// it reaches minNodes only with the literals' bodies. Such functions are
+// thin typed wrappers of one generic helper: the copy is already shared. A
+// longer literal is a block of its own, and its copy is reported.
+func delegation(body []ast.Stmt, minNodes int) bool {
+	n, outside := 0, 0
+	for _, s := range body {
+		switch {
+		case delegates(s):
+			n++
+		case effectCall(s) || plainReturn(s):
+		default:
+			return false
+		}
+		ast.Inspect(s, func(x ast.Node) bool {
+			if x != nil {
+				outside++
+			}
+			_, lit := x.(*ast.FuncLit)
+			return !lit
+		})
+	}
+	return n == 1 && outside < minNodes
+}
+
+// delegates reports whether s is a call, the one value it assigns or the
+// one result it returns being one, whose function is a name or a field,
+// instantiated or not, and whose arguments are plain, a function literal
+// among them and none of more than two statements.
+func delegates(s ast.Stmt) bool {
+	var e ast.Expr
+	switch s := s.(type) {
+	case *ast.ExprStmt:
+		e = s.X
+	case *ast.AssignStmt:
+		if len(s.Rhs) == 1 {
+			e = s.Rhs[0]
+		}
+	case *ast.ReturnStmt:
+		if len(s.Results) == 1 {
+			e = s.Results[0]
+		}
+	}
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	fun := call.Fun
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		fun = f.X
+	case *ast.IndexListExpr:
+		fun = f.X
+	}
+	lits := 0
+	for _, a := range call.Args {
+		if !plainArg(a) {
+			return false
+		}
+		if lit, ok := a.(*ast.FuncLit); ok {
+			if len(lit.Body.List) > 2 {
+				return false
+			}
+			lits++
+		}
+	}
+	return callee(fun) && lits > 0
+}
+
+// effectCall reports whether s is a call made for its effect with no
+// function literal in it: a log line.
+func effectCall(s ast.Stmt) bool {
+	es, ok := s.(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	if _, ok := es.X.(*ast.CallExpr); !ok {
+		return false
+	}
+	lit := false
+	ast.Inspect(es, func(x ast.Node) bool {
+		_, isLit := x.(*ast.FuncLit)
+		lit = lit || isLit
+		return !lit
+	})
+	return !lit
+}
+
+// plainReturn reports whether s returns plain values: names, literals or
+// fields.
+func plainReturn(s ast.Stmt) bool {
+	r, ok := s.(*ast.ReturnStmt)
+	return ok && !slices.ContainsFunc(r.Results, func(e ast.Expr) bool { return !plainArg(e) })
 }
 
 // spelling hashes the literal values in s and the name of each function it

@@ -22,7 +22,19 @@ assert.Equal(t, "A", Upper("a"))
 Not reported: a table of two or more cases; a local that is appended to,
 passed on, or used again, since it may hold more than one case when it is
 ranged; an empty literal; a map or array literal; a loop in a helper that is
-not a `Test` function.
+not a `Test` function; a one-case table in one branch of an `if` on
+`runtime.GOOS` or `runtime.GOARCH` whose other branch ranges over a table
+of the same type with more cases. The two are one table split by
+platform, and the short one keeps its sibling's shape:
+
+```go
+// Not reported: unixData mirrors windowsData.
+if runtime.GOOS == "windows" {
+	for i, d := range windowsData { /* three cases */ }
+} else {
+	for i, d := range unixData { /* one case */ }
+}
+```
 
 Flags: none.
 

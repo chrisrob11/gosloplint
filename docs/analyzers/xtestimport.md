@@ -38,7 +38,13 @@ Not reported:
   package that does;
 - a directory with only external test files, or whose non-test files are all
   excluded by build constraints, where there is no package to import;
-- internal test files (`package foo` in `foo_test.go`).
+- internal test files (`package foo` in `foo_test.go`);
+- an external test package that imports a package which imports `foo`,
+  directly or not: an integration test that drives `foo` through the
+  package built on it (`langs_test` testing languages through `hugolib`,
+  which imports `langs`). Moved into package `foo`, its tests would import
+  a package that imports `foo`, an import cycle, so the external package is
+  where they belong.
 
 Flags: none.
 
@@ -47,7 +53,9 @@ Flags: none.
 Decide what the tests are for. Tests that check the package's own code
 belong in package `foo` (in `foo_test.go`, or `foo_internal_test.go`), or
 in the external package importing `foo`. Tests that check only other
-packages belong with those packages, or nowhere.
+packages belong with those packages, or nowhere. A test file reported here
+imports nothing that reaches `foo`, so moving it into package `foo` makes
+no import cycle.
 
 ```go
 // Before: rowcodec_test.go, beside rowcodec.go, no longer uses rowcodec.
