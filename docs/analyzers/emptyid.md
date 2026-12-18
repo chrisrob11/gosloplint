@@ -13,9 +13,9 @@ Reported:
   the core finding and has no category, so a baseline's `emptyid` count
   holds it.
 - `fail-open`: a guard that returns `true` from a permission check, a
-  function whose name starts with Allow, Can, May, Check, Authorize, Verify,
-  Valid, Validate or Permit, holds Allowed, Permitted, Authorized, Granted or
-  Ok, or whose bool result is named `ok` or `allowed`: an empty ID granted
+  function whose name starts with Allow, Authorize, Permit, Grant or Can, or
+  reads `IsXAllowed`, with one bool result that, if named, is named
+  `allowed`, `permitted`, `authorized` or `granted`: an empty ID granted
   access.
 - `no-op`: a bare `return` from a function with no results: the call does
   nothing and its caller never hears of it.
@@ -24,10 +24,19 @@ Every spelling of the test is read alike: `x == ""` in either order or
 against a named empty constant, `len(x) == 0` on a string or a `[]byte` (the
 builtin, not a local named `len`), a `case "":` clause, a test joined to
 others with `&&` or `||`, and a map entry `m["userID"]`, which is named by
-its key.
+its key. Only a test of a parameter (`id`, `req.UserID`, `m["key"]`) is
+read: that is the value a caller can drop.
 
 Not reported, because each is how Go says "nothing to do":
 
+- A test of a value the function computed or loaded itself: a config field,
+  a lookup result, an environment variable, the current focus. It is what
+  the function found, not what a caller dropped, and empty is often a
+  legitimate state of it ("not configured", "nothing focused").
+- `true` from a bool that is not a grant: a bool named `ok`, `skip` or
+  `found`, a filter predicate (`responsesEnumAllowed`), a conservative "may
+  be" test (`mayBeIn`), a function with two bool results. Returning false
+  there would drop data or break a fallback, not close a hole.
 - `continue`: filtering empty entries out of data is what a loop over input
   is for.
 - `return nil` for a pointer, map, slice or interface with no error result:
@@ -40,7 +49,15 @@ Not reported, because each is how Go says "nothing to do":
   Remove, Delete, Release, Revoke, Invalidate, Forget, Unbind, Reset, ...):
   removing what was never stored is rightly nothing to do, as `delete` on a
   missing map key is. One with an error result is still reported: it can
-  say the ID was empty at no cost.
+  say the ID was empty at no cost, unless its name says it removes on a
+  condition (`clearActiveIfMatches`, `deleteIfExists`): that is idempotent
+  by its name, as `os.RemoveAll` on a missing path is.
+- A function whose doc comment says an empty value is a no-op or ignored
+  ("Pass an empty session id to no-op"), and one whose name starts Try or
+  Maybe: both tell the caller that an empty input does nothing.
+- A guard joined by `||` to a map lookup keyed by the same ID
+  (`id == "" || seen[id]`): an idempotent "nothing left to do", where an
+  empty key would only pollute the map.
 - A bare `return` from a function with named results.
 - A body that reports before it leaves: a log or print call (`slog.Debug`,
   `log.Printf`, `fmt.Fprintf`, `s.logger.Info`), an error built or wrapped,
@@ -91,7 +108,11 @@ func (h *Handlers) enforceTabLease(tabID, owner string) error {
 
 ### `fail-open`
 
-Deny, or return an error beside the bool.
+Check the empty value like any other, or reject it where it is read so it
+never reaches the check. Do not flip the guard to `return false` without
+thinking: for a rate limiter keyed by client, that locks out every request
+whose key is empty. Give the empty key one shared bucket instead, so those
+requests are limited together.
 
 ```go
 // Before: a login with no key is never rate limited.
@@ -103,15 +124,21 @@ func (l *AttemptLimiter) Allow(key string) (bool, time.Duration) {
 	// ...
 }
 
-// After
+// After: requests with no key share one bucket, limited like any other.
+const anonymousKey = "\x00anonymous"
+
 func (l *AttemptLimiter) Allow(key string) (bool, time.Duration) {
 	key = strings.TrimSpace(key)
 	if key == "" {
-		return false, 0
+		key = anonymousKey
 	}
 	// ...
 }
 ```
+
+For an authorization check (`CanEdit(userID)`), reject the request with no
+user where it is read (the handler returns 401), so the check never sees an
+empty ID.
 
 ### `no-op`
 
@@ -150,7 +177,8 @@ expected value here. The few that hold:
 - An interface or callback signature you do not own fixes the result type,
   so there is no error to return and nowhere to log.
 - An empty ID is a valid key of its own in this domain (a root node, a
-  default namespace).
+  default namespace), or a spec gives it a meaning (an omitted name in a
+  grant covers every resource of its kind).
 
 Suppress with `//gosloplint:ignore emptyid <reason>`, or name one check:
 `//gosloplint:ignore emptyid:no-op <reason>`.

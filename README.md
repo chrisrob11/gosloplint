@@ -101,8 +101,8 @@ linters:
 | [selfassert](docs/analyzers/selfassert.md) | a test assertion that compares a value to itself, so it passes whatever the code does |
 | [singletable](docs/analyzers/singletable.md) | a test that loops over a table of one case |
 | [steer](docs/analyzers/steer.md) | results typed `any` or an interface that hide a better type, a typed nil returned as an interface, an interface with one implementation, recursion with no depth bound, a second name for one function |
-| [testhelper](docs/analyzers/testhelper.md) | a `must*` test helper that hides an error of the package under test, so no test can assert its error cases |
-| [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file outside synctest and deadline polls, pointing to `synctest`, a channel or `Eventually` |
+| [testhelper](docs/analyzers/testhelper.md) | a `must*` test helper over a function of the package under test whose error cases no test asserts |
+| [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file outside synctest and bounded polls: a retry loop with no deadline, a fixed wait for a goroutine, a fake's latency, pointing to a deadline, a channel or `synctest` |
 | [vocab](docs/analyzers/vocab.md) | identifiers, and with `scope` string literals and comments, that contain a banned word, or a retired word with its replacement |
 | [xtestimport](docs/analyzers/xtestimport.md) | an external test package (`package foo_test`) that does not import `foo`, the package under test |
 

@@ -10,7 +10,7 @@ import (
 )
 
 func TestAnalyzer(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), ctxthread.Analyzer, "a", "mainpkg")
+	analysistest.Run(t, analysistest.TestData(), ctxthread.Analyzer, "a", "mainpkg", "keys", "exportedkey")
 }
 
 // TestEveryCheckIsReportedUnderItsName checks that each check has a fixture

@@ -41,7 +41,8 @@ func literalFieldsIn(c *checker, list []ast.Stmt) {
 		if key, lit, ok := fieldAssert(c, s); ok {
 			if fact, ok := facts[key]; ok && fact.lit == lit {
 				c.report(s, LiteralField, fmt.Sprintf("%s.%s was set to %s on line %d and nothing since could change it, "+
-					"so this checks the assignment, not the code under test", key.root.Name(), key.field.Name(), lit, fact.line))
+					"so this checks the assignment, not the code under test: delete the check, or assert on a value the code under test produced",
+					key.root.Name(), key.field.Name(), lit, fact.line))
 			}
 			continue
 		}

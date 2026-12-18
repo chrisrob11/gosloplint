@@ -5,28 +5,28 @@
 // nothing to do", and "a caller dropped it". A guard that leaves quietly
 // turns the second into the first, so a mis-addressed operation reports
 // success and the empty value surfaces, if ever, far from where it was lost.
-// The fix is not to delete the guard but to make it loud: return an error,
-// deny, or log before leaving. Checks, each but the first the finding's
-// category:
+// The fix is to make the guard loud. Checks, each but the first the
+// finding's category:
 //
 //   - the core finding, with no category: in a function with an error
 //     result, the guard returns a nil error: an empty ID reported as success.
-//   - fail-open: in a permission check (Allow, CanEdit, IsActionAllowed,
-//     CheckAccess, a bool result named ok or allowed), the guard returns
-//     true: an empty ID granted access.
+//   - fail-open: in a permission check (a function named Allow, Authorize,
+//     Permit, Grant, Can... or IsXAllowed, with one bool result that means
+//     allowed), the guard returns true: an empty ID granted access.
 //   - no-op: in a function with no results, the guard returns: the call
 //     does nothing and its caller never hears of it.
 //
 // The guard is read for what it means: ==, len, a switch case, a map entry,
-// or one test of several joined by ||.
+// or one test of several joined by ||, on a parameter: a value the function
+// loaded itself is what it found, not what a caller dropped.
 //
-// Not reported, because it is how Go says "nothing to do": continue, which
-// filters an empty entry out of data; nil returned for a pointer, map, slice
-// or interface with no error beside it, meaning absent; len(x) == 0 on a
-// slice or map of IDs; a guard in a function literal, nearly always a
-// callback skipping one item; a bare return from a function whose name says
-// it removes (Clear, Release, Invalidate, ...), where removing what was never
-// stored is rightly nothing to do; and a body that reports before leaving.
+// Not reported, because it is how Go says "nothing to do": continue; nil
+// for a pointer, map, slice or interface with no error beside it; len(x) ==
+// 0 on a collection; a guard in a function literal; a bare return from a
+// function that removes (Clear, Release, ...), or a nil error from one that
+// removes on a condition (clearIfMatches); a function whose doc calls an
+// empty input a no-op, or named Try... or Maybe...; id == "" || seen[id];
+// and a body that reports before leaving.
 //
 // An identifier is a name whose last camelCase or snake_case word is in
 // -suffixes (default id,ids,key,keys,name), so "valid" and "grid" stay out.
@@ -149,8 +149,8 @@ func (c *checker) checkIf(st *ast.IfStmt, fn funcInfo) {
 	if st.Else != nil {
 		return
 	}
-	name, ok := c.emptyGuard(st.Cond)
-	if !ok {
+	name, ok := c.emptyGuard(st.Cond, fn)
+	if !ok || c.alreadyDone(st.Cond, name) {
 		return
 	}
 	if check, silent := c.silentExit(fn, st.Body.List); silent {
@@ -164,7 +164,7 @@ func (c *checker) checkSwitch(sw *ast.SwitchStmt, fn funcInfo) {
 	if sw.Tag == nil {
 		return
 	}
-	name, ok := c.subject(sw.Tag)
+	name, ok := c.subject(sw.Tag, fn)
 	if !ok {
 		return
 	}
@@ -189,8 +189,9 @@ func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
 		msg = fmt.Sprintf("guard on empty %s exits silently with a nil error, so a call that lost its ID reports success: "+
 			"return an error such as fmt.Errorf(%q), or have the caller validate the ID", name, fn.name+": empty "+name)
 	case FailOpen:
-		msg = fmt.Sprintf("guard on empty %s exits silently by granting permission, so %s fails open for a request "+
-			"with no %s: deny it (return false) or return an error", name, fn.name, name)
+		msg = fmt.Sprintf("guard on empty %s exits silently by granting permission, so %s lets every call with no %s "+
+			"through unchecked: check the empty %s like any other (a rate limiter gives it one shared bucket), "+
+			"or reject it where it is read so it never reaches %s", name, fn.name, name, name, fn.name)
 	default:
 		msg = fmt.Sprintf("guard on empty %s exits silently: %s returns early and tells no one, so a caller that lost "+
 			"the ID never learns the call did nothing: return an error, log it, or validate the ID at the caller and drop the guard", name, fn.name)
@@ -200,19 +201,19 @@ func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
 
 // emptyGuard reports whether cond tests an identifier for emptiness, either
 // alone or as one operand of && or ||, and returns the identifier's name.
-func (c *checker) emptyGuard(cond ast.Expr) (string, bool) {
+func (c *checker) emptyGuard(cond ast.Expr, fn funcInfo) (string, bool) {
 	switch e := cond.(type) {
 	case *ast.ParenExpr:
-		return c.emptyGuard(e.X)
+		return c.emptyGuard(e.X, fn)
 	case *ast.BinaryExpr:
 		switch e.Op {
 		case token.LAND, token.LOR:
-			if name, ok := c.emptyGuard(e.X); ok {
+			if name, ok := c.emptyGuard(e.X, fn); ok {
 				return name, true
 			}
-			return c.emptyGuard(e.Y)
+			return c.emptyGuard(e.Y, fn)
 		case token.EQL:
-			return c.equalityGuard(e)
+			return c.equalityGuard(e, fn)
 		default:
 			return "", false
 		}
@@ -224,18 +225,18 @@ func (c *checker) emptyGuard(cond ast.Expr) (string, bool) {
 // len test counts only on a string or a []byte, the spellings of one ID: an
 // empty slice or map of IDs is nothing to do, and returning early on it is
 // how Go says so.
-func (c *checker) equalityGuard(bin *ast.BinaryExpr) (string, bool) {
+func (c *checker) equalityGuard(bin *ast.BinaryExpr, fn funcInfo) (string, bool) {
 	pass := c.pass
 	for _, pair := range [2][2]ast.Expr{{bin.X, bin.Y}, {bin.Y, bin.X}} {
 		subj, other := pair[0], pair[1]
 		switch {
 		case isEmptyString(pass, other):
-			if name, ok := c.subject(subj); ok {
+			if name, ok := c.subject(subj, fn); ok {
 				return name, true
 			}
 		case isZero(pass, other):
 			if arg, ok := lenArg(pass, subj); ok && oneValue(pass.TypesInfo.TypeOf(arg)) {
-				if name, ok := c.subject(arg); ok {
+				if name, ok := c.subject(arg, fn); ok {
 					return name, true
 				}
 			}
@@ -244,13 +245,76 @@ func (c *checker) equalityGuard(bin *ast.BinaryExpr) (string, bool) {
 	return "", false
 }
 
-// subject names e and reports whether that name looks like an identifier.
-func (c *checker) subject(e ast.Expr) (string, bool) {
+// subject names e and reports whether that name looks like an identifier
+// read from one of fn's parameters.
+func (c *checker) subject(e ast.Expr, fn funcInfo) (string, bool) {
 	name, ok := exprName(e)
-	if !ok || !c.looksLikeIdentifier(name) {
+	if !ok || !c.looksLikeIdentifier(name) || !c.fromParam(e, fn) {
 		return "", false
 	}
 	return name, true
+}
+
+// fromParam reports whether e is read from one of fn's parameters, as id,
+// req.UserID, m["key"] or s.ID(). A value the function computed or loaded
+// (a config field, a lookup result, an environment variable) is what the
+// function found, and empty is often a legitimate state of it: no caller
+// dropped anything.
+func (c *checker) fromParam(e ast.Expr, fn funcInfo) bool {
+	id := rootIdent(e)
+	if id == nil || fn.sig == nil {
+		return false
+	}
+	obj := c.pass.TypesInfo.Uses[id]
+	params := fn.sig.Params()
+	for i := range params.Len() {
+		if params.At(i) == obj {
+			return true
+		}
+	}
+	return false
+}
+
+// rootIdent returns the name an expression is read from: x in x, x.y,
+// x.f(), x[i].
+func rootIdent(e ast.Expr) *ast.Ident {
+	switch v := e.(type) {
+	case *ast.Ident:
+		return v
+	case *ast.SelectorExpr:
+		return rootIdent(v.X)
+	case *ast.CallExpr:
+		return rootIdent(v.Fun)
+	case *ast.IndexExpr:
+		return rootIdent(v.X)
+	case *ast.ParenExpr:
+		return rootIdent(v.X)
+	}
+	return nil
+}
+
+// alreadyDone reports whether cond joins the empty test with || to a map
+// lookup keyed by the same ID (id == "" || seen[id]): the guard is an
+// idempotent "nothing left to do", and an empty key would only pollute the
+// map.
+func (c *checker) alreadyDone(cond ast.Expr, name string) bool {
+	bin, ok := ast.Unparen(cond).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.LOR {
+		return false
+	}
+	found := false
+	ast.Inspect(bin, func(n ast.Node) bool {
+		ix, ok := n.(*ast.IndexExpr)
+		if !ok || found {
+			return !found
+		}
+		if _, isMap := c.pass.TypesInfo.TypeOf(ix.X).Underlying().(*types.Map); isMap {
+			key, ok := exprName(ix.Index)
+			found = ok && key == name
+		}
+		return !found
+	})
+	return found
 }
 
 // lenArg returns x from a call to the builtin len(x).

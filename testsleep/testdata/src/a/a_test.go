@@ -3,6 +3,7 @@ package a
 import (
 	"context"
 	"net/http"
+	"os"
 	"testing"
 	tm "time"
 )
@@ -76,11 +77,38 @@ func TestPollsWithADeadline(t *testing.T) {
 	}
 }
 
-// Reported: a loop bounded by a count keeps no deadline, and a goroutine
-// started in a polling loop is not the loop.
-func TestRetriesWithoutADeadline(t *testing.T) {
+// Not reported: a bounded poll counts its tries and leaves when the
+// condition holds; that is already the fix.
+func TestBoundedPolls(t *testing.T) {
 	for i := 0; i < 50 && !ready(); i++ {
-		tm.Sleep(10 * tm.Millisecond) // want `time.Sleep waits a fixed time`
+		tm.Sleep(10 * tm.Millisecond)
+	}
+	for range 1000 {
+		if ready() {
+			return
+		}
+		tm.Sleep(10 * tm.Millisecond)
+	}
+	for i := 0; i < 100; i++ {
+		if ready() {
+			break
+		}
+		tm.Sleep(20 * tm.Millisecond)
+	}
+	t.Fatal("never ready")
+}
+
+// Reported as poll: a retry loop with neither a deadline nor a count hangs
+// until go test's timeout when the condition never holds.
+func TestRetriesWithoutADeadline(t *testing.T) {
+	for !ready() {
+		tm.Sleep(10 * tm.Millisecond) // want `poll: time.Sleep in a retry loop with no deadline: if the condition never holds, the test hangs until go test's timeout kills it, with no message saying what it waited for\. Bound the loop with a deadline .* or use require.Eventually`
+	}
+	for {
+		if ready() {
+			break
+		}
+		tm.Sleep(tm.Millisecond) // want `poll: time.Sleep in a retry loop with no deadline`
 	}
 	deadline := tm.Now().Add(tm.Second)
 	for tm.Now().Before(deadline) {
@@ -90,17 +118,99 @@ func TestRetriesWithoutADeadline(t *testing.T) {
 	}
 }
 
+// Reported: a counted loop that never leaves early, a loop draining its
+// own data and a worker that runs until a stop channel pace work rather
+// than poll, so they are the core case.
+func TestPacedRetries(t *testing.T) {
+	for i := 0; i < 3; i++ {
+		send()
+		tm.Sleep(tm.Millisecond) // want `time.Sleep waits a fixed time`
+	}
+	b := []byte("frames")
+	for len(b) > 0 {
+		b = b[1:]
+		tm.Sleep(tm.Millisecond) // want `time.Sleep waits a fixed time`
+	}
+	stop := make(chan struct{})
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		send()
+		tm.Sleep(tm.Millisecond) // want `time.Sleep waits a fixed time`
+	}
+}
+
+// Reported as wait: the sleep waits for a goroutine the test started.
+func TestWaitsForAGoroutine(t *testing.T) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		send()
+	}()
+	tm.Sleep(100 * tm.Millisecond) // want `wait: time.Sleep after starting a goroutine waits a fixed time for it, not for its result, so the test is slow when it passes and flaky on a loaded machine: have the goroutine close a channel or call wg.Done and wait on that, or run the test inside synctest.Test and call synctest.Wait`
+	<-done
+}
+
+// Reported as wait, not fake-latency: a method of a harness holding the
+// test drives the code under test; it is no fake.
+type rewindHarness struct {
+	t *testing.T
+}
+
+func (h *rewindHarness) giveUp() {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-ctx.Done() }()
+	tm.Sleep(100 * tm.Millisecond) // want `wait: time.Sleep after starting a goroutine`
+	cancel()
+}
+
+// Not reported: in a benchmark the sleep is the simulated work measured.
+func BenchmarkSlowRig(b *testing.B) {
+	run := func(work func()) { work() }
+	for range b.N {
+		run(func() { tm.Sleep(tm.Millisecond) })
+	}
+}
+
+// Not reported: a re-exec'd child process modelling a slow exit; no clock
+// in the test can fake another process.
+func runSlowExitServer() {
+	tm.Sleep(1200 * tm.Millisecond)
+	os.Exit(0)
+}
+
+// Not reported: the pace of a flushed stream is the rate under test.
+func TestStreamingSpeed(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fl := w.(http.Flusher)
+		tm.Sleep(20 * tm.Millisecond)
+		for range 4 {
+			_, _ = w.Write([]byte("data: word\n\n"))
+			fl.Flush()
+			tm.Sleep(20 * tm.Millisecond)
+		}
+	})
+	_ = h
+}
+
+func send() {}
+
+var _ = runSlowExitServer
+
 // Reported as fake-latency: a fake's method and HTTP handlers that simulate
 // latency.
 type slowStore struct{}
 
 func (slowStore) Get(ctx context.Context, key string) string {
-	tm.Sleep(50 * tm.Millisecond) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: block on a channel the test closes \(or ctx.Done\(\) when it is given a context\), so the fake is deterministic and costs no wall-clock time`
+	tm.Sleep(50 * tm.Millisecond) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: when the delay is the scenario, run the test inside synctest.Test, where the sleep is instant and exact, or make the delay a field only the tests that need it set; when the fake only has to hold, block on a channel the test closes \(or ctx.Done\(\) when it is given a context\)`
 	return key
 }
 
 func slowHandler(w http.ResponseWriter, r *http.Request) {
-	tm.Sleep(tm.Second) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: block on r.Context\(\).Done\(\) or a channel the test closes, so the fake`
+	tm.Sleep(tm.Second) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: .* block on r.Context\(\).Done\(\) or a channel the test closes`
 }
 
 func TestSlowUpstream(t *testing.T) {

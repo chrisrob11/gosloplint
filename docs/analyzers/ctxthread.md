@@ -28,7 +28,9 @@ Reported, each under the check (the finding's category, the word after
 - a struct field of type `context.Context`, named or embedded:
   `struct-field`;
 - `context.WithValue` and `ctx.Value` with a key of a built-in or unnamed
-  type: `basic-key`;
+  type: `basic-key`. A key declared as a package-level constant or variable
+  is reported once, at its declaration (or at its first use when another
+  package declares it), not at every use;
 - `ctx.Value` outside an accessor: `value-outside-accessor`;
 - `context.WithValue` outside a setter: `withvalue-outside-setter`;
 - in an accessor or a setter, a key of an exported type declared in the
@@ -53,7 +55,34 @@ library write:
 - a key typed `any` or another interface: it was forwarded from a caller,
   whose key decides;
 - `F` calling `FContext(context.Background(), ...)` when `F` is marked
-  `Deprecated:`: the doc already says why the second name stays.
+  `Deprecated:`: the doc already says why the second name stays;
+- `F` calling `FContext(context.Background(), ...)` when `F` is a method an
+  interface from an imported package requires (`driver.Conn`'s `Prepare`
+  beside `PrepareContext`): it cannot be deleted, and the interface leaves
+  no room for a context;
+- `context.Background()` inside a function literal handed to `t.Cleanup`:
+  `t.Context()` is cancelled before cleanups run, so a cleanup that must
+  still reach a server needs a context of its own;
+- `context.WithTimeout(context.Background(), d)` whose context is handed to
+  a `Stop`, `Shutdown` or `Close` in the same function: the bounded stop of
+  the `net/http` `Server.Shutdown` docs, which must run after the caller's
+  context is done;
+- a context made only to read its type (inside `reflect.TypeOf`), and a
+  package-level `context.Background()` only ever compared (`ctx == noCtx`):
+  no work runs under either;
+- `init` handing `context.Background()` to a function of its own package
+  whose other arguments are nil, constants or empty literals: installing a
+  default with nothing configured, which has nothing for a caller to
+  cancel;
+- a struct field whose context is the type's product (a method returns a
+  `context.Context`, as a lease's `Context()` is cancelled when the lease is
+  lost); a fluent builder (a method returns its receiver, as
+  `Txn(ctx).If(...).Then(...).Commit()` does) that captures the context
+  once, as `http.NewRequestWithContext` does; and a type implementing an
+  interface from an imported package whose methods cannot take a context,
+  when one of those methods reads the stored context, directly or through
+  another method (an `io.Writer` forwarding under the context it was built
+  with).
 
 `_test.go` files, package `main` and generated files are skipped: those are
 where a context legitimately starts. The context package is matched by its
@@ -164,7 +193,10 @@ RunE: func(cmd *cobra.Command, args []string) error {
 ### `background-test`
 
 `t.Context()` (Go 1.24) is cancelled when the test
-ends, so a hung migration or server stops with it.
+ends, so a hung migration or server stops with it. The message says "in a
+test" for a test or subtest body and "in a test helper" for a helper.
+Inside `t.Cleanup` keep `context.Background()`: the test's context is
+already cancelled there.
 
 ```go
 // Before
@@ -185,22 +217,45 @@ func NewIsolatedDB(t testing.TB) *DB {
 ### `background-init`
 
 `init` runs on import, with no caller to bound or
-cancel its work. Move the work to a function that takes a context, called
-from `main` or a constructor.
+cancel what it starts. Move the work to a function that takes a context,
+called from `main` or a constructor.
 
 ```go
 // Before
 func init() {
-	InitObserver(context.Background(), nil, nil, nil)
+	go warmCache(context.Background(), cacheURL)
 }
 
-// After: main calls observability.InitObserver(ctx, ...) after parsing its config.
+// After: main calls cache.Warm(ctx, cfg.CacheURL) after parsing its config.
 ```
+
+An `init` that makes a cancellable root for package state
+(`opCtx, opCancel = context.WithCancel(context.Background())`) gets the fix
+of `background-global` below: own the lifetime in a struct.
 
 ### `background-global`
 
 A context made at import outlives every caller.
 Delete the variable and take the context as a parameter where it is used.
+
+A package-level context with its cancel func is a process-lifetime root
+that any code can end and no caller owns. Own the lifetime in a server
+struct instead: keep the context and cancel func as its fields, set by
+`Start(ctx)` from the context `main` passes, and ended by `Stop`.
+
+```go
+// Before
+var backendCtx, endBackend = context.WithCancel(context.Background())
+
+// After
+type Backend struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (b *Backend) Start(ctx context.Context) { b.ctx, b.cancel = context.WithCancel(ctx) }
+func (b *Backend) Stop()                    { b.cancel() }
+```
 
 ### `struct-field`
 
@@ -226,7 +281,8 @@ func (e *Executor) Click(ctx context.Context, x, y float64) error { return e.b.C
 ### `basic-key`
 
 A key of a built-in type collides with any other package's
-key of the same type and value (staticcheck's SA1029). Declare an
+key of the same type and value (staticcheck's SA1029). The finding sits on
+the key's declaration, once, since that is where the fix goes. Declare an
 unexported key type.
 
 ```go
@@ -238,6 +294,21 @@ ctx = context.WithValue(ctx, tenantKey, id)
 type tenantKey struct{}
 ctx = context.WithValue(ctx, tenantKey{}, id)
 ```
+
+When the code already has a key type (`caddy.CtxKey`, a `ctxKey` in the
+package), give the key that type, and every use keeps working:
+
+```go
+// Before
+const MatcherNameCtxKey = "matcher_name"
+
+// After
+const MatcherNameCtxKey caddy.CtxKey = "matcher_name"
+```
+
+An exported key other packages set stays exported with a named type, or
+becomes unexported behind an exported setter (`WithScene(ctx, s)`), so
+embedders do not need the raw string.
 
 ### `value-outside-accessor` and `withvalue-outside-setter`
 

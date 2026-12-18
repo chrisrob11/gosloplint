@@ -122,8 +122,26 @@ func startDB(tb testing.TB) {
 	_ = query(context.Background(), "migrate") // want `background-test: context.Background in a test helper: use tb.Context\(\), which is cancelled when the test ends`
 }
 
+var warmQuery = "warm"
+
 func init() {
-	_ = query(context.Background(), "warm") // want `background-init: context.Background in init: init runs on import`
+	_ = query(context.Background(), warmQuery) // want `background-init: context.Background in init: init runs on import with no caller to cancel or bound what it starts`
+}
+
+// Not reported: init installing a default with nothing configured has no
+// work for a caller to cancel.
+func init() {
+	initObserver(context.Background(), nil, nil, []string{})
+}
+
+func initObserver(ctx context.Context, client, telemetry any, levels []string) { _ = ctx }
+
+var opCtx context.Context
+var opCancel context.CancelFunc
+
+// A cancellable root for package state: the fix is a struct that owns it.
+func init() {
+	opCtx, opCancel = context.WithCancel(context.Background()) // want `background-init: context.Background in init roots a package-level context and its cancel func: a process-lifetime context that any code can end and no caller owns\. Own the lifetime in a server struct`
 }
 
 var _, _, _, _ = root, sub, load, fresh
