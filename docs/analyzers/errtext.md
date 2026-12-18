@@ -194,7 +194,7 @@ func parseSort(v string) (sortKey, error) {
 	}
 ```
 
-### `fragile`
+### `fragile`: a match on a text no error carries
 
 Nothing carries the text. Name the condition once.
 

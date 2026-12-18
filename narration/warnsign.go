@@ -20,15 +20,28 @@ type unit struct {
 // contains reports whether cg lies inside u.
 func (u unit) contains(cg *ast.CommentGroup) bool { return u.start <= cg.Pos() && cg.End() <= u.end }
 
-// warnsign reports every warning marker of f after the first in its unit,
-// the innermost of: a top-level declaration with its doc; one spec of a
-// grouped declaration, or one struct field or interface method, with its
-// doc and line comment; one element of a composite literal (tableRows). A
-// block outside every declaration is its own unit. A block counts once
-// however many of its paragraphs open with a marker, as a long doc listing
-// cases may; a second marker in one paragraph counts again.
+// mark is one warning marker counted in a unit.
+type mark struct {
+	pos  token.Pos
+	text string
+}
+
+// strong reports whether m says a reader must not miss something, as a
+// note (NOTE:, NB:) does not.
+func (m mark) strong() bool {
+	return !strings.EqualFold(m.text, "NOTE:") && m.text != "NB:"
+}
+
+// warnsign reports, in each unit holding more than one warning marker,
+// every marker but its first strong one (else its first). A unit is the
+// innermost of: a top-level declaration with its doc; one spec of a
+// grouped declaration, one struct field or interface method, with its doc
+// and line comment; one element of a composite literal (tableRows); else
+// the block itself. A block counts once however many of its paragraphs
+// open with a marker; a second marker in one paragraph counts again.
 func warnsign(pass *analysis.Pass, f *ast.File) {
-	seen := map[unit]int{}
+	marks := map[unit][]mark{}
+	var units []unit
 	rows := tableRows(pass.Fset, f)
 	for _, cg := range f.Comments {
 		u := rowOf(pass.Fset, rows, cg, unitOf(f, cg))
@@ -46,13 +59,32 @@ func warnsign(pass *analysis.Pass, f *ast.File) {
 				continue
 			}
 			counted = true
-			seen[u]++
-			if n := seen[u]; n > 1 {
-				pass.Report(analysis.Diagnostic{Pos: l.pos, Category: Warnsign,
-					Message: fmt.Sprintf("%s: %q is warning marker %d in %s: a marker on every comment marks none; keep it on the one "+
-						"comment a reader must not miss, and make the others plain sentences that say what goes wrong",
-						Warnsign, m, n, u.name)})
+			if len(marks[u]) == 0 {
+				units = append(units, u)
 			}
+			marks[u] = append(marks[u], mark{l.pos, m})
+		}
+	}
+	for _, u := range units {
+		ms := marks[u]
+		if len(ms) < 2 {
+			continue
+		}
+		kept := ms[0]
+		for _, m := range ms {
+			if m.strong() {
+				kept = m
+				break
+			}
+		}
+		for _, m := range ms {
+			if m == kept {
+				continue
+			}
+			pass.Report(analysis.Diagnostic{Pos: m.pos, Category: Warnsign,
+				Message: fmt.Sprintf("%s: %q is one of %d warning markers in %s: a marker on every comment marks none; keep only %q "+
+					"at line %d, on the one comment a reader must not miss, and make this one a plain sentence that says what goes wrong",
+					Warnsign, m.text, len(ms), u.name, kept.text, pass.Fset.Position(kept.pos).Line)})
 		}
 	}
 }
@@ -176,7 +208,7 @@ func marker(text string) string {
 		return "⚠"
 	}
 	t := strings.TrimLeft(text, " \t*_")
-	for _, w := range []string{"WARNING", "IMPORTANT", "NOTE", "CAUTION", "NB", "Warning", "Important", "Note", "Caution"} {
+	for _, w := range []string{"WARNING", "IMPORTANT", "CRITICAL", "NOTE", "CAUTION", "NB", "Warning", "Important", "Critical", "Note", "Caution"} {
 		if rest, ok := strings.CutPrefix(t, w); ok && strings.HasPrefix(strings.TrimLeft(rest, "*_"), ":") {
 			return w + ":"
 		}

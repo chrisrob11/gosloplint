@@ -6,16 +6,19 @@ import (
 	"strings"
 )
 
-// The checks, by the name Settings.Disable and each message use.
+// The checks, by the name Settings.Disable and each message use; each is
+// also its findings' category.
 const (
-	History  = "history"
-	Warnsign = "warnsign"
-	Restate  = "restate"
-	Hedge    = "hedge"
+	History   = "history"
+	Warnsign  = "warnsign"
+	Restate   = "restate"
+	Hedge     = "hedge"
+	Temporary = "temporary"
+	Uncertain = "uncertain"
 )
 
 // Checks is every check.
-var Checks = []string{History, Warnsign, Restate, Hedge}
+var Checks = []string{History, Warnsign, Restate, Hedge, Temporary, Uncertain}
 
 // Settings configures an Analyzer built by New. The zero value runs every
 // check.

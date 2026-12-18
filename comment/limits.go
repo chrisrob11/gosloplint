@@ -9,14 +9,17 @@ type Kind string
 const (
 	// KindPackage is the package doc, on the package clause.
 	KindPackage Kind = "package"
-	// KindFile is a top-level comment that documents nothing: a header
-	// above the package clause, or a section comment between declarations.
+	// KindFile is a comment attached to no declaration: a header above the
+	// package clause, or a section comment between declarations or between
+	// the fields or methods of a type.
 	KindFile Kind = "file"
 	// KindType documents a type declaration.
 	KindType Kind = "type"
-	// KindFunc documents a func or method declaration.
+	// KindFunc documents a func or method declaration, or an interface
+	// method.
 	KindFunc Kind = "func"
-	// KindField documents a struct field or interface method.
+	// KindField documents a struct field, or an interface embedded in an
+	// interface.
 	KindField Kind = "field"
 	// KindValue documents a const or var declaration.
 	KindValue Kind = "value"

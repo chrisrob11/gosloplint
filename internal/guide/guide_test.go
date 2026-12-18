@@ -35,6 +35,51 @@ func TestEveryCheckHasItsOwnSection(t *testing.T) {
 	}
 }
 
+// TestEveryCheckHasItsOwnSummary: `explain <analyzer>:<check>` opens with a
+// line saying what that check reports, so no two checks of an analyzer may
+// share one, nor fall back to the analyzer's. exp documents some checks
+// only together.
+func TestEveryCheckHasItsOwnSummary(t *testing.T) {
+	ts, err := topics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, checks := range gosloplint.Checks() {
+		if name == "exp" || len(checks) < 2 {
+			continue
+		}
+		seen := map[string]string{}
+		for _, c := range checks {
+			s := ts[name].summary(c)
+			if s == ts[name].Summary {
+				t.Errorf("%s:%s has no summary of its own: add `- `%s`: what it reports.` to its doc's list of checks", name, c, c)
+				continue
+			}
+			if other, dup := seen[s]; dup {
+				t.Errorf("%s:%s and %s:%s share the summary %q", name, other, name, c, s)
+			}
+			seen[s] = c
+		}
+	}
+}
+
+// TestSummary reads a check's summary from its heading, else from the
+// doc's list or table of checks, the check opening a bullet, nested under
+// what is reported, or closing one.
+func TestSummary(t *testing.T) {
+	d := parse("x.md", "# T\n\n- `a-b`: a thing (with detail). More.\n- `c`, off by default: the c case;\n  continued\n"+
+		"- a call to F:\n  - `in-init` in `init`;\n- a value outside a setter: `outside`;\n\n| `row` | a row case | on |\n\n"+
+		"## How to fix\n\n### `h`: the h case\n\n```\n- `fenced`: no\n```\n")
+	for check, want := range map[string]string{
+		"a-b": "a thing", "c": "the c case", "in-init": "a call to F in init", "outside": "a value outside a setter",
+		"row": "a row case", "h": "the h case", "fenced": "", "none": "",
+	} {
+		if got := d.summary(check); got != want {
+			t.Errorf("summary(%s) = %q, want %q", check, got, want)
+		}
+	}
+}
+
 // TestEveryAnalyzerHasGuidance: each analyzer's doc says how to fix its
 // findings and when an ignore is right, the two sections explain prints.
 func TestEveryAnalyzerHasGuidance(t *testing.T) {
@@ -96,7 +141,7 @@ func TestExplainACheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	if !strings.HasPrefix(out, "ctxthread:struct-field: report a context") || !strings.Contains(out, "\n### `struct-field`\n") ||
+	if !strings.HasPrefix(out, "ctxthread:struct-field: report a struct field of type context.Context") || !strings.Contains(out, "\n### `struct-field`\n") ||
 		!strings.Contains(out, "\n## When an ignore is right\n") {
 		t.Errorf("explain ctxthread:struct-field lacks its section or the ignore section:\n%s", out)
 	}

@@ -145,7 +145,7 @@ func Explain(w io.Writer, target string) error {
 		return &UnknownError{Target: target, Nearest: nearest(ts, name, target)}
 	}
 	d, h := t.find(check)
-	summary := t.Summary
+	summary := t.summary(check)
 	if d != t.doc {
 		summary = d.title()
 	}
@@ -168,6 +168,22 @@ func Explain(w io.Writer, target string) error {
 	}
 	_, err = io.WriteString(w, b.String())
 	return err
+}
+
+// summary is the one-line summary of check, or of the topic for "" or a
+// check its doc gives none: "report " and the check's summary in its doc.
+func (t *Topic) summary(check string) string {
+	if check == "" {
+		return t.Summary
+	}
+	s := t.doc.summary(check)
+	switch {
+	case s == "":
+		return t.Summary
+	case strings.HasPrefix(s, "report "), s[0] < 'a' || s[0] > 'z':
+		return s
+	}
+	return "report " + s
 }
 
 // List writes every topic to w, with its summary and checks.

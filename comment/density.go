@@ -19,14 +19,17 @@ type fileLines struct {
 	comment, code int
 }
 
-// density reports the package when its non-test files are more than
-// ceiling percent comment, unless they hold fewer than minLines non-blank
-// lines. A file the pass cannot read is left out.
+// density reports the package when the comments inside the function bodies
+// of its non-test files are more than ceiling percent of those comments and
+// its code, unless the two hold fewer than minLines lines. Doc comments are
+// in no count: an API or schema package is rightly doc-heavy, and narration
+// lives in bodies. A file the pass cannot read, or that forks the standard
+// library, is left out.
 func density(pass *analysis.Pass, ceiling, minLines int) {
 	var files []fileLines
 	for _, f := range pass.Files {
 		name := pass.Fset.Position(f.Package).Filename
-		if ast.IsGenerated(f) || strings.HasSuffix(name, "_test.go") {
+		if ast.IsGenerated(f) || forked(pass.Fset, f) || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		src, err := pass.ReadFile(name)
@@ -41,14 +44,14 @@ func density(pass *analysis.Pass, ceiling, minLines int) {
 		code += fl.code
 	}
 	total := comment + code
-	if total == 0 || total < minLines || comment*100 <= ceiling*total {
+	if len(files) == 0 || total == 0 || total < minLines || comment*100 <= ceiling*total {
 		return
 	}
 	at := densest(files)
 	pass.Report(analysis.Diagnostic{Pos: at.f.Package, Category: Density, Message: fmt.Sprintf(
-		"%s: package %s is %s comment (%d comment lines to %d of code), ceiling %d%%: "+
-			"start with %s, which has the most (%d lines); cut comments that restate the code, narrate the next lines or recount history, "+
-			"and shorten doc comments on exported names rather than delete them",
+		"%s: package %s is %s comment in its function bodies (%d comment lines in bodies to %d of code), ceiling %d%%: "+
+			"start with %s, which has the most (%d lines); cut comments that narrate the next lines, restate the code or recount history, "+
+			"and keep the ones that say why",
 		Density, pass.Pkg.Name(), percent(comment, total), comment, code, ceiling,
 		filepath.Base(pass.Fset.Position(at.f.Package).Filename), at.comment)})
 }
@@ -76,12 +79,22 @@ func percent(part, whole int) string {
 	return out + "%"
 }
 
-// measure counts f's comment lines and code lines. A comment on its own line
-// is a comment line, and so is each further line of a /* */ block; a line
-// with code before its comment is code. Directive lines are neither, and
-// blank lines and the lines of a header (a license or copyright notice,
-// see header.Is) are in no count.
+// measure counts f's comment lines inside function bodies and its code
+// lines. A comment on its own line is a comment line, and so is each
+// further line of a /* */ block; a line with code before its comment is
+// code. Directive lines are neither, and blank lines, the lines of a header
+// (a license or copyright notice, see header.Is) and comments outside every
+// function body are in no count.
 func measure(fset *token.FileSet, f *ast.File, src []byte) fileLines {
+	bodies := funcBodies(f)
+	inBody := func(c *ast.Comment) bool {
+		for _, b := range bodies {
+			if b.Lbrace < c.Pos() && c.End() <= b.Rbrace {
+				return true
+			}
+		}
+		return false
+	}
 	lines := strings.Split(string(src), "\n")
 	text := func(n int) string {
 		if n < 1 || n > len(lines) {
@@ -89,11 +102,11 @@ func measure(fset *token.FileSet, f *ast.File, src []byte) fileLines {
 		}
 		return lines[n-1]
 	}
-	commentLine, directiveLine, headerLine := map[int]bool{}, map[int]bool{}, map[int]bool{}
+	commentLine, directiveLine, uncounted := map[int]bool{}, map[int]bool{}, map[int]bool{}
 	for _, cg := range f.Comments {
 		if header.Is(f, cg) {
 			for n := fset.Position(cg.Pos()).Line; n <= fset.Position(cg.End()).Line; n++ {
-				headerLine[n] = true
+				uncounted[n] = true
 			}
 			continue
 		}
@@ -102,14 +115,18 @@ func measure(fset *token.FileSet, f *ast.File, src []byte) fileLines {
 			end := fset.Position(c.End()).Line
 			own := start.Column >= 1 && start.Column-1 <= len(text(start.Line)) &&
 				strings.TrimSpace(text(start.Line)[:start.Column-1]) == ""
+			counted := commentLine
+			if !inBody(c) {
+				counted = uncounted
+			}
 			switch {
 			case own && directive(c.Text):
 				directiveLine[start.Line] = true
 			case own:
-				commentLine[start.Line] = true
+				counted[start.Line] = true
 			}
 			for n := start.Line + 1; n <= end; n++ {
-				commentLine[n] = true
+				counted[n] = true
 			}
 		}
 	}
@@ -118,7 +135,7 @@ func measure(fset *token.FileSet, f *ast.File, src []byte) fileLines {
 		switch {
 		case commentLine[n]:
 			out.comment++
-		case directiveLine[n], headerLine[n], strings.TrimSpace(text(n)) == "":
+		case directiveLine[n], uncounted[n], strings.TrimSpace(text(n)) == "":
 		default:
 			out.code++
 		}

@@ -15,3 +15,17 @@ func TestB(t *testing.T) {
 		t.Fatal("A")
 	}
 }
+
+// BenchmarkClean compares compiling each pattern per line with compiling
+// it once: "the old approach" names the baseline it measures against.
+func BenchmarkClean(b *testing.B) {
+	for b.Loop() {
+		// Old approach: compile for each line
+		_ = A()
+		// New approach: compile once
+		_ = A()
+	}
+}
+
+// TestC keeps the old implementation around. // want `history: "old implementation"`
+func TestC(t *testing.T) {}

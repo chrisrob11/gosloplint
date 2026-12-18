@@ -1,4 +1,4 @@
-// line 1 // want `length: file comment is 21 lines, limit 20: it documents nothing; make what matters the doc comment of the declaration it explains, and cut the rest, or exempt the block with //gosloplint:comment-ok <reason>`
+// line 1 // want `length: file comment is 21 lines, limit 20: it is attached to no declaration; make what matters the doc comment of the declaration it explains, or the package doc, and cut the rest, or exempt the block with //gosloplint:comment-ok <reason>`
 // line 2
 // line 3
 // line 4
@@ -83,7 +83,7 @@
 // line 61
 package kinds
 
-// line 1 // want `length: type comment is 11 lines, limit 10: keep the why and the contract \(what a caller must know: units, defaults, nil, errors, concurrency\) and cut what restates the name or signature, narrates the body step by step, recounts history or shows an obvious example; move reference detail to the package doc or a doc page and link it, or exempt`
+// line 1 // want `length: type comment is 11 lines, limit 10: trim it to the contract: what it returns, its errors, what nil or the zero value does, whether it is safe for concurrent use; cut what restates the name or signature, narrates the body step by step or recounts history, and move reference detail to the package doc or a doc page, or exempt`
 // line 2
 // line 3
 // line 4
@@ -95,7 +95,7 @@ package kinds
 // line 10
 // line 11
 type T struct {
-	// line 1 // want `length: field comment is 5 lines, limit 4`
+	// line 1 // want `field: field comment is 5 lines, limit 4: say what the field holds, its unit and what its zero value means; move user-facing configuration docs \(syntax, examples, every accepted value\) to the type's doc or a doc page and link it, or exempt`
 	// line 2
 	// line 3
 	// line 4
@@ -118,11 +118,12 @@ type T struct {
 // line 8
 // line 9
 func F() {
-	// line 1 // want `body: comment in a function body is 4 lines, limit 3: a long explanation in a body says the code wants a name; move the lines it explains into a function whose name and doc comment carry it, and cut what narrates the next lines, or exempt the block with //gosloplint:comment-ok <reason>`
+	// line 1 // want `body: comment in a function body is 4 lines, limit 3: a long explanation above several statements says the code wants a name; move the lines it explains into a function whose name and doc comment carry it, and cut what narrates the next lines, or exempt the block with //gosloplint:comment-ok <reason>`
 	// line 2
 	// line 3
 	// line 4
 	_ = 1
+	_ = 3
 	// line 1
 	// line 2
 	// line 3
@@ -141,9 +142,9 @@ func F() {
 const C = 1
 
 // Rows is a table whose rows are not a function body, so a long comment
-// between them is inline, under length.
+// between them is inline.
 var Rows = []int{
-	// line 1 // want `length: inline comment is 4 lines, limit 3: cut what restates the lines beside it; keep only what the code cannot say, or exempt`
+	// line 1 // want `inline: inline comment is 4 lines, limit 3: cut what restates the lines beside it and keep only what the code cannot say, or move the explanation to the doc comment of the declaration it sits in, or exempt`
 	// line 2
 	// line 3
 	// line 4
@@ -157,6 +158,7 @@ var Hook = func() {
 	// line 3
 	// line 4
 	_ = 1
+	_ = 2
 }
 
 var (
@@ -204,13 +206,62 @@ func G() {}
 // line 8
 var W = 1
 
+// I holds method docs, which are held to the func limit, not the field
+// limit: a method's doc is its contract.
 type I interface {
-	// line 1 // want `length: field comment is 5 lines, limit 4`
+	// line 1
 	// line 2
 	// line 3
 	// line 4
 	// line 5
 	M()
+	// line 1 // want `length: func comment is 9 lines, limit 8`
+	// line 2
+	// line 3
+	// line 4
+	// line 5
+	// line 6
+	// line 7
+	// line 8
+	// line 9
+	N()
+
+	// A section comment for the methods below is attached to no
+	// declaration: it is held to the file limit, not the inline one, and
+	// it restates nothing beside it.
+	// line 4
+	// line 5
+	// line 6
+	// line 7
+	// line 8
+
+	// O is the first of its group.
+	O()
+
+	// line 1 // want `length: section comment is 21 lines, limit 20: it is attached to no declaration; keep what the group's members share \(a contract, an invariant\) and move the rest to the type's doc or to the members it is about, or exempt`
+	// line 2
+	// line 3
+	// line 4
+	// line 5
+	// line 6
+	// line 7
+	// line 8
+	// line 9
+	// line 10
+	// line 11
+	// line 12
+	// line 13
+	// line 14
+	// line 15
+	// line 16
+	// line 17
+	// line 18
+	// line 19
+	// line 20
+	// line 21
+
+	// P is the second group.
+	P()
 }
 
 // A comment separated from a declaration by a blank line documents // want `length: file comment is 22 lines, limit 20`

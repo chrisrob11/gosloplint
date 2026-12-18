@@ -83,7 +83,7 @@ linters:
 | analyzer | reports |
 |---|---|
 | [cannotfail](docs/analyzers/cannotfail.md) | tests that cannot fail: assertions their literals make pass, tests and subtests with no way to fail, error values never read |
-| [comment](docs/analyzers/comment.md) | comment blocks over a per-kind line limit, a long explanation inside a function body that wants extracting, and packages past a comment-density ceiling; each finding says what to cut and what to keep |
+| [comment](docs/analyzers/comment.md) | doc, field and inline comment blocks over a per-kind line limit, a long explanation in a function body above code that wants extracting, runs of comments narrating each step, and packages whose function bodies are past a comment-density ceiling; each finding says what to cut and what to keep |
 | [ctxthread](docs/analyzers/ctxthread.md) | a `context.Context` made from nothing (naming the ctx, `cmd.Context()` or `t.Context()` to use), stored in a struct, or read and set outside a small accessor or with a basic-typed key; or, configured, another capability (a transaction) opened again where one was received |
 | [decodeindex](docs/analyzers/decodeindex.md) | `tup[i]` on a decoded value whose guard exits silently, so a layout change skips every value |
 | [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside, but not the lists of one function or thin wrappers of one shared helper; a copy between test files (`test`) is fixed by a table-driven test |
@@ -95,7 +95,7 @@ linters:
 | [fileplace](docs/analyzers/fileplace.md) | code in the wrong file (a method nothing ties to the file it sits in), and file names and sizes that say nothing about what a file holds |
 | [layout](docs/layout-command.md) | a command, `gosloplint layout`, not an analyzer: a package only one package of another module imports, a module of one package or a few lines versioned apart, a `go.mod` replace the go command ignores |
 | [loopwait](docs/analyzers/loopwait.md) | a future created and waited on in the same loop iteration (N+1), directly or through a helper |
-| [narration](docs/analyzers/narration.md) | comments that narrate how the code came to be, a second warning marker in one declaration, a doc that restates its function's name, and hedges ("for now", "for simplicity") |
+| [narration](docs/analyzers/narration.md) | comments that narrate how the code came to be, a second warning marker in one declaration, a doc that restates its function's name, stand-ins ("for simplicity"), temporary code nothing tracks ("for now") and guesses ("should work") |
 | [oneowner](docs/analyzers/oneowner.md) | opt-in: a decision (a switch or `==` on a type's constants, or on raw codes) made outside the package that owns it |
 | [only](docs/analyzers/only.md) | a reference to a symbol from outside the directories its `//gosloplint:only` directive allows, and a `//gosloplint:confine` type in a signature outside its directories |
 | [selfassert](docs/analyzers/selfassert.md) | a test assertion that compares a value to itself, so it passes whatever the code does |

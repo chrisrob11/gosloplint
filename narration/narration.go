@@ -11,22 +11,28 @@
 //     "is no longer held" or "the column was rewritten" is not one. A
 //     Deprecated: paragraph is not read, nor a sentence naming a release
 //     ("Renamed from Pad in v0.14.0"). One finding per comment block.
-//   - warnsign: a second warning marker (⚠, WARNING:, IMPORTANT:, NOTE:,
-//     CAUTION:, NB:) in one unit: a declaration with its doc and body, or
-//     one spec of a grouped declaration, one struct field or interface
-//     method, or one row of a composite literal. One marker can say "a
-//     reader must not miss this"; a marker on every comment says nothing,
-//     so every marker after a unit's first is reported. A block counts
-//     once, however many of its paragraphs open with a marker.
+//   - warnsign: a second warning marker (⚠, WARNING:, IMPORTANT:,
+//     CRITICAL:, CAUTION:, NOTE:, NB:) in one unit: a declaration with its
+//     doc and body, or one spec of a grouped declaration, one struct field
+//     or interface method, or one row of a composite literal. One marker
+//     can say "a reader must not miss this"; a marker on every comment says
+//     nothing, so a unit keeps one, its first strong marker (any but NOTE:
+//     and NB:) or else its first, and every other is reported. A block
+//     counts once, however many of its paragraphs open with a marker.
 //   - restate: a one-line doc comment "// Name verbs ..." whose verb is the
 //     name's leading word (SetRaw sets, ResetFailureCount sets) and whose
 //     other words are the name's own, or filler such as "the", "relative
 //     key", "back to zero": "// SetRaw sets the relative key."
-//   - hedge: a comment that admits the code is not the real thing: "for
-//     now", "for simplicity", "simplified version", "in a real
-//     implementation", "in production you would", "placeholder
-//     implementation", "not yet implemented". A bare "placeholder" is not
-//     one, nor a "for now" whose sentence gives its reason or its end.
+//   - hedge: a comment that admits the code is a stand-in: "for
+//     simplicity", "simplified version", "in a real implementation", "in
+//     production you would", "placeholder implementation", "not yet
+//     implemented". A bare "placeholder" is not one.
+//   - temporary: a comment that says the code will change with nothing
+//     tracking it: "for now" opening a clause or beside we, just, only,
+//     simplified, no-op or TODO; "temporary workaround"; "until we
+//     migrate". An issue, a link or a TODO(owner) tracks it.
+//   - uncertain: a comment that guesses: "should work", "probably fine",
+//     "I think", "hopefully".
 //
 // Only comments are read, never string literals. Go directive lines
 // (//go:build, //nolint:x, //gosloplint:ignore) are not prose, and a
@@ -49,8 +55,9 @@ import (
 	"github.com/chrisrob11/gosloplint/internal/listflag"
 )
 
-// Analyzer reports comments that narrate history. Its settings come from
-// the -disable flag; New builds one with explicit settings.
+// Analyzer reports comments that narrate history, overuse warning markers,
+// restate a name, or hedge. Its settings come from the -disable flag; New
+// builds one with explicit settings.
 var Analyzer = newAnalyzer(&Settings{}, true)
 
 // New returns a narration Analyzer configured by s rather than by flags. It
@@ -66,7 +73,7 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	phrases := historyPhrases()
 	a := &analysis.Analyzer{
 		Name: "narration",
-		Doc:  "narration: report comments that narrate a change's history instead of describing the code\n\nChecks: history (\"now uses\", \"was changed to\", \"per review\", ...) warnsign (a second ⚠, WARNING:, NOTE: ... marker in one declaration), restate (a one-line doc that repeats the name) and hedge (\"for now\", \"for simplicity\", ...). -disable turns checks off.",
+		Doc:  "narration: report comments that narrate how the code came to be, or hedge, instead of saying what it is\n\nChecks: history (\"now uses\", \"was changed to\", \"per review\", ...), warnsign (a second ⚠, WARNING:, NOTE: ... marker in one declaration), restate (a one-line doc that repeats the name), hedge (\"for simplicity\", \"in a real implementation\", ...), temporary (\"for now\", \"temporary workaround\", ...) and uncertain (\"should work\", \"I think\", ...). -disable turns checks off.",
 		URL:  "https://github.com/chrisrob11/gosloplint#narration",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {
@@ -86,14 +93,12 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 			if s.enabled(Restate) {
 				restate(pass, f)
 			}
-			if s.enabled(Hedge) {
-				hedge(pass, f)
-			}
+			hedge(pass, f, *s)
 		}
 		return nil, nil
 	}
 	if withFlags {
-		a.Flags.Var(listflag.List{Items: &s.Disable}, "disable", "comma-separated checks not to run: history, warnsign, restate, hedge")
+		a.Flags.Var(listflag.List{Items: &s.Disable}, "disable", "comma-separated checks not to run: "+strings.Join(Checks, ", "))
 	}
 	return a
 }
@@ -171,11 +176,11 @@ func historyPhrases() []*regexp.Regexp {
 		`\b(?:fix|fixes|fixed) (?:the|a) (?:bug|issue|regression) (?:where|in which|that|when|with)\b`,
 		`(?:^|[.!?;:(] ?)(renamed from)\b`,
 		`\b(?-i:[A-Z]\w*) (?:was|has been) (renamed from)\b`,
-		`\bmoved here from\b`,
+		`(?:^|[.!?;:(] ?|\b(?:this|it|these|they|was|were|been|` + noun + `s?) )(moved here from)\b`,
 		`\bformerly (?:called|named|known as)\b`,
 		`\b` + edit + ` (?:in|by|for|since|after|with) ` + ref + `\b`,
 		ref + `\)?:? ` + edit + `\b`,
-		`\b(?:old|previous|earlier|original) (?:implementation|approach|code path|version of this)\b`,
+		oldCode[len(`(?i)`):],
 		`\b(?:added|introduced) to (?:fix|address|work around|resolve)\b`,
 	}
 	out := make([]*regexp.Regexp, len(patterns))
@@ -184,3 +189,7 @@ func historyPhrases() []*regexp.Regexp {
 	}
 	return out
 }
+
+// oldCode is the phrase naming a former version of the code, which a
+// benchmark uses for the baseline it compares against.
+const oldCode = `(?i)\b(?:old|previous|earlier|original) (?:implementation|approach|code path|version of this)\b`

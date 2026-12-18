@@ -43,6 +43,10 @@ Analyzer in its own top-level package named for it (`emptyskip/`, `vocab/`, ...)
    listing the few legitimate reasons ("false positive" alone is not one). `gosloplint explain`
    prints these sections and each finding's URL points into them; `internal/guide`'s
    `TestEveryAnalyzerHasGuidance` and `TestEveryCheckHasItsOwnSection` fail without them.
+   Each check also needs a one-line summary of what it reports, which `explain <name>:<check>`
+   prints first: a bullet `` - `<check>`: what it reports. `` in the page's list of checks (or a
+   table row, or a colon after the check's heading). `TestEveryCheckHasItsOwnSummary` fails when
+   a check has none, or shares one with another check of its analyzer.
 
 The analyzers are guardrails that agents and people hit and fix. A finding is right when there is
 a good reason to tell the author "this is not a great idea", even if the code works, and its

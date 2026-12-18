@@ -12,4 +12,5 @@ func F() {
 		narration 7
 		// want `body: comment in a function body is 10 lines, limit 3` */
 	_ = 1
+	_ = 2
 }

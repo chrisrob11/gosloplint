@@ -19,6 +19,35 @@ func TestLengthByKind(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), lengthOnly, "kinds", "escape", "blockcomment")
 }
 
+// TestBodyNeedsCodeToExtract: a long comment in a body is reported above
+// code a function could take, not on a case clause or above one statement.
+func TestBodyNeedsCodeToExtract(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), lengthOnly, "bodies")
+}
+
+func TestNarrates(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), lengthOnly, "steps")
+}
+
+// TestStandardLibraryForksAreSkipped: a file carrying the Go Authors'
+// header, or under a go_templates directory, keeps upstream's comments.
+func TestStandardLibraryForksAreSkipped(t *testing.T) {
+	a := comment.New(comment.Settings{Density: 1, DensityMinLines: 1})
+	for _, pkg := range []string{"forked", "go_templates/parse"} {
+		if got := diagnostics(t, a, pkg); len(got) != 0 {
+			t.Errorf("%s: %q, want none", pkg, got)
+		}
+	}
+}
+
+// TestDensityCountsCommentsInBodiesOnly: an API package whose docs are its
+// product is not dense; its bodies hold few comments.
+func TestDensityCountsCommentsInBodiesOnly(t *testing.T) {
+	if got := diagnostics(t, comment.Analyzer, "apidocs"); len(got) != 0 {
+		t.Errorf("apidocs: %q, want none", got)
+	}
+}
+
 func TestBlocksWithinTheirLimitsAndGeneratedFilesAreClean(t *testing.T) {
 	for _, pkg := range []string{"fits", "gen"} {
 		if got := diagnostics(t, lengthOnly, pkg); len(got) != 0 {
@@ -34,14 +63,13 @@ func TestBlocksWithinTheirLimitsAndGeneratedFilesAreClean(t *testing.T) {
 
 func TestAnEscapeWithoutAReasonIsReportedAndExemptsNothing(t *testing.T) {
 	got := diagnostics(t, lengthOnly, "noreason")
+	const long = "length: func comment is 9 lines, limit 8: trim it to the contract: what it returns, its errors, what nil or the zero value does, " +
+		"whether it is safe for concurrent use; cut what restates the name or signature, narrates the body step by step or recounts history, " +
+		"and move reference detail to the package doc or a doc page, or exempt the block with //gosloplint:comment-ok <reason>"
 	want := []string{
-		"length: func comment is 9 lines, limit 8: keep the why and the contract (what a caller must know: units, defaults, nil, errors, concurrency) " +
-			"and cut what restates the name or signature, narrates the body step by step, recounts history or shows an obvious example; " +
-			"move reference detail to the package doc or a doc page and link it, or exempt the block with //gosloplint:comment-ok <reason>",
+		long,
 		"length: //gosloplint:comment-ok needs a reason after it, saying why this block needs the room",
-		"length: func comment is 9 lines, limit 8: keep the why and the contract (what a caller must know: units, defaults, nil, errors, concurrency) " +
-			"and cut what restates the name or signature, narrates the body step by step, recounts history or shows an obvious example; " +
-			"move reference detail to the package doc or a doc page and link it, or exempt the block with //gosloplint:comment-ok <reason>",
+		long,
 		`length: //gosloplint:comment-ok "intentional" is no reason, it would fit any comment: say why this block needs the room, or cut it; until then it exempts nothing`,
 	}
 	slices.Sort(got)
@@ -107,7 +135,7 @@ func TestBodyIsItsOwnCheck(t *testing.T) {
 // key and an ignore directive (comment:length) name.
 func TestEveryFindingHasItsCheckAsCategory(t *testing.T) {
 	var rec recorder
-	for _, r := range analysistest.Run(&rec, analysistest.TestData(), comment.Analyzer, "kinds", "dense") {
+	for _, r := range analysistest.Run(&rec, analysistest.TestData(), comment.Analyzer, "kinds", "dense", "bodies", "steps") {
 		for _, d := range r.Diagnostics {
 			want, _, _ := strings.Cut(d.Message, ": ")
 			if d.Category != want {
@@ -118,10 +146,10 @@ func TestEveryFindingHasItsCheckAsCategory(t *testing.T) {
 }
 
 func TestDisable(t *testing.T) {
-	a := comment.New(comment.Settings{Disable: []string{comment.Length, comment.Body, comment.Density}})
-	for _, pkg := range []string{"kinds", "dense", "noreason"} {
+	a := comment.New(comment.Settings{Disable: comment.Checks})
+	for _, pkg := range []string{"kinds", "dense", "noreason", "bodies", "steps"} {
 		if got := diagnostics(t, a, pkg); len(got) != 0 {
-			t.Errorf("both disabled, %s: %q", pkg, got)
+			t.Errorf("all disabled, %s: %q", pkg, got)
 		}
 	}
 	a = comment.New(comment.Settings{Disable: []string{comment.Density}})
@@ -148,7 +176,7 @@ func TestBadSettings(t *testing.T) {
 		s    comment.Settings
 		want string
 	}{
-		{comment.Settings{Disable: []string{"lengths"}}, `disable[0]: unknown check "lengths" (known: length, body, density)`},
+		{comment.Settings{Disable: []string{"lengths"}}, `disable[0]: unknown check "lengths" (known: length, field, inline, body, narrates, density)`},
 		{comment.Settings{Limits: comment.Limits{Inline: -1}}, "limits.inline: -1 is negative"},
 		{comment.Settings{Density: 101}, "density: 101 is not a percentage from 1 to 100"},
 		{comment.Settings{Density: -1}, "density: -1 is not a percentage"},
