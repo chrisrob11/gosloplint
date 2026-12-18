@@ -8,23 +8,28 @@ Rules:
 
 | rule | reports | default |
 |---|---|---|
-| `receiver` | a method in another type's file: a file named for a type it declares, not the method's receiver; and a test file adding a method to a non-test type | on |
+| `receiver` | a method in another type's file: a file named for a type it declares that has methods of its own, when neither the method's name nor its signature names that type; and a test file adding a method to a non-test type | on |
 | `testname` | a `_test.go` file named for no source file of its directory and no declaration of the package it tests | on |
 | `grabbag` | a file named `util`, `utils`, `helper(s)`, `common`, `misc`, `types`, `base`, `impl`, `manager`, `testutil(s)` or `testhelper(s)`, alone or as an underscore-separated part | on |
-| `tiny` | a non-test file under 40 lines that declares no type | on |
+| `tiny` | a non-test file under 40 lines that declares no type, other than a file of blank imports or a command's own file | on |
 | `long` | a non-test file over 1500 lines | on |
 | `typefile` | a type with methods declared in a file not named for it | off |
 | `filename` | a non-test file named for nothing it declares | off |
 
 ```go
-// Bad: shape.edge sits in perimeter.go, the file of type perimeter.
+// Bad: shape.edge sits in perimeter.go, the file of type perimeter, and
+// nothing in it says perimeter.
 // perimeter.go
 type perimeter int
 
-func (s *shape) edge() perimeter { /* ... */ }
+func (p perimeter) double() perimeter { /* ... */ }
+
+func (s *shape) edge() int { /* ... */ }
 
 // Good: the method lives with its type, in shape.go, or in a file named
 // for its concern (shape_edges.go, or edges.go holding no type of its own).
+// Also good: a method that names the file's type, as DB.ListTasks and
+// DB.InsertTask do in tasks.go beside the row type Task.
 ```
 
 ```text
@@ -42,7 +47,14 @@ it holds, and so is `errors.go` holding errors.
 Not reported: generated files and `doc.go`, under every rule. `receiver`:
 a method in a file named for a concern rather than a type, a method of a
 type whose files pass `long-lines` in `<type>_<concern>.go`, and methods
-`export_test.go` adds, which is what it is for. `testname`: `foo_test.go`
+`export_test.go` adds, which is what it is for. Nor is a method whose
+place a reader can deduce from the file, the way the standard library
+splits a large type across files: one whose name names the file's type
+(`DB.ListTasks` in `tasks.go` beside `Task`), whose parameters or results
+do (`DB.Save(t *Task)`), or that the file is named for
+(`Store.BatchCloser` in `hook_batch_closer.go`); nor a method beside a type
+with no methods of its own, a row or a config struct, which is data a
+type's methods may sit next to. `testname`: `foo_test.go`
 and `foo_<suffix>_test.go` for a source `foo.go`, with the suffixes
 `internal`, `integration`, `external`, `bench`, `fuzz` and `example`;
 `foo_<aspect>_test.go` for a source `foo.go` other than the one named for
@@ -55,7 +67,10 @@ package, and in package `main` also a subcommand: a string `case` of a
 switch on an argument (`os.Args[1]`, `args[0]`, `fs.Arg(0)`), or the first
 word of the `Name` or `Use` of a composite literal of a type named
 `Command` (urfave/cli, cobra); `example_test.go`, `example_*_test.go`,
-`export_test.go` and `main_test.go`; and every test file of a directory
+`export_test.go`, `main_test.go` and `testmain_test.go`; a test named for
+a kind of test that spans the package's files, `bench_test.go`,
+`benchmark_test.go`, `fuzz_test.go`, `integration_test.go`, `e2e_test.go`
+and `suite_test.go`; and every test file of a directory
 with no non-test `.go` file, an integration suite named for what it
 exercises. So `main_ask_test.go` passes in a
 command with an `ask` subcommand or an `askCmd` function, and
@@ -65,8 +80,12 @@ package's own name (`helpers.go` in package `helpers`), and a stem of two or
 more parts that spells a declaration of the package under test, the word
 then being a domain term (`helper_config.go` and `helper_config_test.go`
 for `HelperConfig`, `base_repo.go` for `BaseRepoFunc`). `tiny`: a package's
-only file, and a file built for some platforms only: one with a
-`//go:build` line or a GOOS/GOARCH, `_unix` or `_other` name suffix.
+only file; a file built for some platforms only: one with a
+`//go:build` line or a GOOS/GOARCH, `_unix` or `_other` name suffix; a
+file of nothing but blank imports (`import _ "image/png"`), which exists to
+register what it imports; and a file declaring a command, a package-level
+var or a function whose one result is of a type named `Command` (cobra,
+urfave/cli, ffcli), which is a subcommand's own file as cobra lays them out.
 
 Scope: each rule reads one package pass. `testname` reads the names of the
 non-test `.go` files in the package's directory from the directory itself,
@@ -96,3 +115,56 @@ Flags:
 In golangci-lint they are `fileplace.disable`, `fileplace.enable`,
 `fileplace.tiny-lines`, `fileplace.long-lines`, `fileplace.grab-bag` and
 `fileplace.exempt`, a map from rule to a list of patterns.
+
+## How to fix
+
+`receiver`: move the method into its type's file, or, once the type's
+files pass `long-lines`, into a `<type>_<concern>.go` file. The message
+names the file whose type the method sits beside, and says that nothing in
+the method names it.
+
+```go
+// Before: socks5.go, the file of socks5Server.
+type socks5Server struct{ /* ... */ }
+
+func (s *socks5Server) serve() { /* ... */ }
+
+func (t *Traffic) StartSOCKS5(addr string) error { /* ... */ }
+
+// After: socks5.go holds socks5Server and its methods; StartSOCKS5 moves
+// to traffic.go, beside Traffic.
+```
+
+A test file adding a method to a package type: make it a function in the
+test, `func remember(l *jepaLink, ...)`, or put it in `export_test.go`.
+
+`testname`: name the file for the source file whose code it tests,
+`foo_test.go` or `foo_internal_test.go`, or fold its tests into that file's
+test.
+
+```text
+Before: extra_coverage_test.go, holding tests of parse.go
+After:  parse_test.go (or parse_internal_test.go)
+```
+
+`tiny`: fold the file into the file of the type its code serves, or into
+its only caller's file; a file holding only the package doc becomes
+`doc.go`.
+
+```text
+Before: twice.go, 12 lines, one helper used by render.go
+After:  the helper at the end of render.go
+```
+
+## When an ignore is right
+
+"False positive" alone is not a reason: each rule names a layout a reader
+has to search. An ignore is right when:
+
+- a tool or framework fixes the file's name or its content, such as a
+  generator's input or a file a build tag pairs with another;
+- a project convention names test files by aspect across many packages
+  (`spec_test.go` for a package's spec tests): exempt the pattern once with
+  `-fileplace.exempt testname=spec_test.go` rather than file by file;
+- a method must sit beside another type because a build constraint or an
+  embedding requires it there (say which).

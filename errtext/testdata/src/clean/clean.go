@@ -1,6 +1,7 @@
-package clean
+package clean // want package:`sentinels \[ErrGone\] built \[\]`
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -88,7 +89,82 @@ func notAMatch(err error) []string {
 	return strings.Split(err.Error(), ":")
 }
 
-func ignored(err error) bool {
-	//gosloplint:ignore errtext the vendor API returns only this text
-	return strings.HasSuffix(err.Error(), "gone")
+func ignored(err error) int {
+	//gosloplint:ignore errtext:fragile the vendor API returns only this text
+	return strings.Index(err.Error(), "gone")
+}
+
+// A match ORed with errors.Is on the same error is a fallback for a
+// producer that does not wrap.
+func canceled(err error) bool {
+	return errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "operation was canceled")
+}
+
+// So is one ANDed with its negation.
+func ignorable(err error) error {
+	if err != nil && !errors.Is(err, fs.ErrExist) && !strings.Contains(err.Error(), "remote already exists") {
+		return err
+	}
+	return nil
+}
+
+// And so is the statement after an if on it that returns, when it gives
+// the same answer.
+func classify(err error) string {
+	if errors.Is(err, fs.ErrNotExist) {
+		return "missing"
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "binary not found") {
+		return "missing"
+	}
+	return "unknown"
+}
+
+func retryStartup(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "deadline exceeded")
+}
+
+type apiError struct{ code string }
+
+func (e apiError) Error() string { return e.code }
+
+func tooLong(err error) bool {
+	var ae apiError
+	if errors.As(err, &ae) {
+		return ae.code == "msg_blocks_too_long"
+	}
+	return err != nil && err.Error() == "msg_blocks_too_long"
+}
+
+// A small named predicate on an error is the fix for a text no sentinel
+// carries: the match inside it is not reported.
+func isNoGroup(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "NOGROUP")
+}
+
+func isIgnorableLaunchError(err error) bool {
+	if err == nil {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "exit status 5") ||
+		strings.Contains(msg, "No such process") ||
+		strings.Contains(msg, "Could not find service")
+}
+
+var pushRace = regexp.MustCompile(`(?i)rejected.*fetch first`)
+
+func isPushRace(err error) bool {
+	if err == nil {
+		return false
+	}
+	return pushRace.MatchString(err.Error())
 }

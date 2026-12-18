@@ -49,7 +49,7 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                # Functions that fail a test without being passed one.
                assert-funcs: [example.com/app/testkit.Expect]
              comment:
-               # Checks to turn off: length, density.
+               # Checks to turn off: length, body, density.
                disable: [density]
                # Per-kind block limits, in lines; an unset kind keeps its
                # default (package 60, file 20, type 10, func 8, field 4,
@@ -121,8 +121,9 @@ compiled in, and `.golangci.yml` enables it like any other linter.
                    subject: code
                    owners: [internal/store/...]
              steer:
-               # Checks to turn off: returns-any, returns-interface,
-               # returns-one-concrete, sole-implementation,
+               # Checks to turn off: returns-any (with returns-any-shape
+               # and returns-any-pairs), returns-interface,
+               # returns-one-concrete, sole-implementation, typed-nil,
                # unguarded-recursion, twin-wrapper, alias.
                disable: [returns-interface]
                # Packages unguarded-recursion reads; default none.

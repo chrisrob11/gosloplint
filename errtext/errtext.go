@@ -3,20 +3,33 @@
 // strings.Contains, HasPrefix, HasSuffix, EqualFold, Index, LastIndex or
 // Compare against a known text, compared with == or != to one, switched on,
 // or matched by a regexp whose pattern is fixed. The text breaks the day
-// the producer rewords it, and it cannot see through wrapping. The fix is
-// at the boundary: the package that owns the producer translates its error
-// once into a sentinel or a typed error, and every consumer matches it with
-// errors.Is or errors.As.
+// the producer rewords it, and it cannot see through wrapping.
 //
-// A known text is a non-empty string constant or another error's text. When
-// it is a sentinel's text (err.Error() == ErrGone.Error()), or a sentinel of
-// the package carries it as its message, the finding names that sentinel.
+// A known text is a non-empty string constant or another error's text. The
+// finding names the fix that fits it:
+//
+//   - an error carries the text: a sentinel's text (err.Error() ==
+//     ErrGone.Error()), the message of a sentinel of the package or of a
+//     package it imports (read from the fact errtext exports for each
+//     package), or a standard library text with no errors.New behind it
+//     ("connection refused" is syscall.ECONNREFUSED). The finding names
+//     the errors.Is or errors.As call to write;
+//   - this module builds the text, by errors.New, fmt.Errorf or an Error
+//     method, here or in a package of the module: the fix is at the
+//     producer, a sentinel or error type matched with errors.Is or
+//     errors.As;
+//   - nothing does (another program's wording, or a package's that has no
+//     sentinel): the check fragile, whose fix is one named helper,
+//     func isConnRefused(err error) bool, called everywhere.
 //
 // Not reported: a match against a variable (a file name or a user's search
 // is looked for in a message, which says nothing of which error it is), a
 // comparison with "", which asks whether there is text, a match inside an
-// Error or String method, which builds a value's text, test files and
-// generated files.
+// Error or String method, which builds a value's text, a match that is a
+// fallback to errors.Is or errors.As on the same error (in one || chain
+// with it, or right after an if on it that returns), a fragile match
+// inside such a helper (a func with an error parameter and a bool result,
+// of four statements at most), test files and generated files.
 //
 // Its second check, dup, is a message declared as a package-level sentinel
 // (errors.New or fmt.Errorf of a constant) in two packages: errors.Is
@@ -31,7 +44,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -46,9 +58,14 @@ import (
 // its baseline key is errtext:dup.
 const Dup = "dup"
 
+// Fragile is the check of a text that no sentinel or error type carries
+// and this module does not build: the match belongs in one named helper.
+const Fragile = "fragile"
+
 // Checks are the checks a //gosloplint:ignore errtext directive may name.
-// A text match has no check name of its own: it is plain errtext.
-var Checks = []string{Dup}
+// A text that an error carries, or that this module builds, has no check
+// name of its own: it is plain errtext.
+var Checks = []string{Dup, Fragile}
 
 // Analyzer reports decisions taken on an error's text.
 var Analyzer = &analysis.Analyzer{
@@ -56,10 +73,12 @@ var Analyzer = &analysis.Analyzer{
 	Doc: "errtext: report deciding on an error by its message text\n\n" +
 		"Reports err.Error() matched by strings.Contains, HasPrefix, HasSuffix, EqualFold, Index, LastIndex or Compare against a constant or another error's text, " +
 		"compared with == or != to one, switched on, or matched by a fixed regexp, in non-test code. " +
-		"Translate the producer's error once into a sentinel or typed error and match it with errors.Is or errors.As. " +
+		"It names the sentinel or error to match with errors.Is or errors.As when one carries the text, or the producer in this module that should declare one; " +
+		"a text nothing carries is the check fragile, whose fix is one named helper. " +
 		"`gosloplint errtext` reports a sentinel message declared in two packages.",
-	URL: "https://github.com/chrisrob11/gosloplint#errtext",
-	Run: run,
+	URL:       "https://github.com/chrisrob11/gosloplint#errtext",
+	Run:       run,
+	FactTypes: []analysis.Fact{new(Messages)},
 }
 
 // stringFuncs are the funcs of package strings that match an error's text,
@@ -71,15 +90,13 @@ var stringFuncs = map[string]bool{
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	own := map[string][]string{}
-	for _, s := range Sentinels(pass.Fset, pass.Files, pass.TypesInfo) {
-		own[Normalize(s.Message)] = append(own[Normalize(s.Message)], s.Name)
-	}
+	e := newEnv(pass)
 	for _, f := range pass.Files {
 		if ast.IsGenerated(f) || testapi.IsTestFile(pass.Fset, f) {
 			continue
 		}
-		c := checker{pass: pass, own: own, texts: textVars(pass.TypesInfo, f)}
+		c := checker{env: e, pass: pass, qual: qualifier(f), texts: textVars(pass.TypesInfo, f)}
+		c.fallback = c.fallbacks(f)
 		ast.Inspect(f, c.visit)
 	}
 	return nil, nil
@@ -87,17 +104,26 @@ func run(pass *analysis.Pass) (any, error) {
 
 // checker reports the text matches of one file.
 type checker struct {
+	*env
 	pass *analysis.Pass
-	// own maps each normalized message of the package's sentinels to their
-	// names.
-	own map[string][]string
+	// qual names a package as the file does.
+	qual func(*types.Package) string
 	// texts are the local variables holding an error's text.
 	texts map[*types.Var]*ast.CallExpr
+	// fallback are the texts matched as a fallback to errors.Is or
+	// errors.As.
+	fallback map[ast.Expr]bool
+	// helper is the classifier the node visited sits in, if any.
+	helper *ast.FuncDecl
 }
 
-func (c checker) visit(n ast.Node) bool {
+func (c *checker) visit(n ast.Node) bool {
 	switch n := n.(type) {
 	case *ast.FuncDecl:
+		c.helper = nil
+		if classifier(c.pass.TypesInfo, n) {
+			c.helper = n
+		}
 		return !formatter(n)
 	case *ast.CallExpr:
 		c.call(n)
@@ -107,13 +133,17 @@ func (c checker) visit(n ast.Node) bool {
 		}
 		for _, pair := range [][2]ast.Expr{{n.X, n.Y}, {n.Y, n.X}} {
 			if c.text(pair[0]) != nil && c.known(pair[1]) {
-				c.report(n.OpPos, pair[0], pair[1], "compared with "+n.Op.String())
+				c.report(n.OpPos, pair[0], []ast.Expr{pair[1]}, "compared with "+n.Op.String())
 				break
 			}
 		}
 	case *ast.SwitchStmt:
 		if n.Tag != nil && c.text(n.Tag) != nil {
-			c.report(n.Switch, n.Tag, nil, "switched on")
+			var cases []ast.Expr
+			for _, cl := range n.Body.List {
+				cases = append(cases, cl.(*ast.CaseClause).List...)
+			}
+			c.report(n.Switch, n.Tag, cases, "switched on")
 		}
 	}
 	return true
@@ -121,7 +151,7 @@ func (c checker) visit(n ast.Node) bool {
 
 // call reports a call of a strings func or a regexp match given an
 // error's text.
-func (c checker) call(call *ast.CallExpr) {
+func (c *checker) call(call *ast.CallExpr) {
 	fn, ok := typeutil.Callee(c.pass.TypesInfo, call).(*types.Func)
 	if !ok || fn.Pkg() == nil || len(call.Args) < 2 && fn.Signature().Recv() == nil {
 		return
@@ -134,9 +164,9 @@ func (c checker) call(call *ast.CallExpr) {
 		}
 		how := "matched by strings." + fn.Name()
 		if c.text(call.Args[0]) != nil && c.known(call.Args[1]) {
-			c.report(call.Pos(), call.Args[0], call.Args[1], how)
+			c.report(call.Pos(), call.Args[0], call.Args[1:2], how)
 		} else if either && c.text(call.Args[1]) != nil && c.known(call.Args[0]) {
-			c.report(call.Pos(), call.Args[1], call.Args[0], how)
+			c.report(call.Pos(), call.Args[1], call.Args[0:1], how)
 		}
 	case "regexp":
 		if !strings.HasPrefix(fn.Name(), "Match") && !strings.HasPrefix(fn.Name(), "Find") {
@@ -172,68 +202,69 @@ func (c checker) fixedRegexp(fun ast.Expr) bool {
 	return v != nil && v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
 }
 
-// report reports the text of e, an error's, matched against other (nil
-// when there is none to name), as how says.
-func (c checker) report(pos token.Pos, e, other ast.Expr, how string) {
-	src := types.ExprString(c.text(e).Fun.(*ast.SelectorExpr).X)
-	msg := fmt.Sprintf("the text of %s %s: ", src, how)
-	switch name, text := c.sentinelText(other); {
-	case name != "":
-		msg += fmt.Sprintf("that is the text of %s; match it with errors.Is(%s, %s)", name, src, name)
-	case c.carrier(text) != "":
-		name := c.carrier(text)
-		msg += fmt.Sprintf("%s carries this message; match it with errors.Is(%s, %s)", name, src, name)
-	default:
-		msg += "translate the producer's error once into a sentinel or typed error, and match it with errors.Is or errors.As"
+// The fixes a finding names when no error carries its text.
+const (
+	translate = "translate the producer's error once into a sentinel or typed error, and match it with errors.Is or errors.As"
+	atBuilder = " builds this text: declare a sentinel or error type there, return it (wrapped with %w), and match it with errors.Is or errors.As"
+	toHelper  = "no sentinel or error type carries this text, so each match is a guess at wording that may change: " +
+		"put the match in one named helper, such as func isConnRefused(err error) bool, and call that everywhere " +
+		"(if this module builds the error, declare a sentinel where it does instead)"
+)
+
+// report reports the text of e, an error's, matched against others (the
+// case values of a switch; none for a regexp), as how says, with the fix
+// that fits: the error that carries the text, the producer in this module,
+// or, as the check fragile, a named helper. A fallback to errors.Is or
+// errors.As is not reported, nor a fragile match inside a helper.
+func (c *checker) report(pos token.Pos, e ast.Expr, others []ast.Expr, how string) {
+	if c.fallback[e] {
+		return
 	}
-	c.pass.Report(analysis.Diagnostic{Pos: pos, Message: msg})
+	src := source(c.text(e))
+	fix, fragile := c.fix(src, others)
+	if fragile && c.helper != nil && c.helper.Pos() <= pos && pos < c.helper.End() {
+		return
+	}
+	d := analysis.Diagnostic{Pos: pos, Message: fmt.Sprintf("the text of %s %s: %s", src, how, fix)}
+	if fragile {
+		d.Category = Fragile
+	}
+	c.pass.Report(d)
 }
 
-// sentinelText is, for other, the name of the package-level error
-// variable whose text it is (ErrGone.Error()), else "" and the constant
-// text it holds, if any.
-func (c checker) sentinelText(other ast.Expr) (string, string) {
-	if other == nil {
-		return "", ""
-	}
-	if call := c.text(other); call != nil {
-		x := call.Fun.(*ast.SelectorExpr).X
-		if v := varOf(c.pass.TypesInfo, x); v != nil && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
-			return types.ExprString(x), ""
-		}
-		return "", ""
-	}
-	if !c.constant(other) {
-		return "", ""
-	}
-	return "", constant.StringVal(c.pass.TypesInfo.Types[other].Value)
-}
-
-// carrier names the sentinels of the package whose message is text, or
-// holds it when it is long enough to say something and three sentinels at
-// most hold it; "" when there are none.
-func (c checker) carrier(text string) string {
-	text = Normalize(text)
-	if text == "" {
-		return ""
-	}
-	if names := c.own[text]; len(names) > 0 {
-		return strings.Join(names, ", ")
-	}
-	if len(text) < 6 {
-		return ""
-	}
-	var names []string
-	for msg, ns := range c.own {
-		if strings.Contains(msg, text) {
-			names = append(names, ns...)
+// fix is the fix for src's text matched against others, and whether it is
+// fragile.
+func (c *checker) fix(src string, others []ast.Expr) (string, bool) {
+	var texts []string
+	for _, o := range others {
+		if call := c.text(o); call != nil {
+			x := call.Fun.(*ast.SelectorExpr).X
+			if v := varOf(c.pass.TypesInfo, x); v != nil && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+				name := types.ExprString(x)
+				return fmt.Sprintf("that is the text of %s; match it with errors.Is(%s, %s)", name, src, name), false
+			}
+		} else if c.constant(o) {
+			texts = append(texts, constant.StringVal(c.pass.TypesInfo.Types[o].Value))
 		}
 	}
-	if len(names) == 0 || len(names) > 3 {
-		return ""
+	if len(others) > 0 && len(texts) == 0 {
+		return translate, false
 	}
-	sort.Strings(names)
-	return strings.Join(names, ", ")
+	for _, t := range texts {
+		if name, match := c.alternative(t, c.qual); name != "" {
+			verb := "carries"
+			if strings.Contains(name, " or ") {
+				verb = "carry"
+			}
+			return fmt.Sprintf("%s %s this message; match it with %s", name, verb, fmt.Sprintf(match, src)), false
+		}
+	}
+	for _, t := range texts {
+		if where := c.builder(t); where != "" {
+			return where + atBuilder, false
+		}
+	}
+	return toHelper, true
 }
 
 // known reports whether e is a text that names an error: a non-empty

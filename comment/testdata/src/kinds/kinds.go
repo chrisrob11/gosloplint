@@ -1,4 +1,4 @@
-// line 1 // want `length: file comment is 21 lines, limit 20: shorten it, or exempt the block with //gosloplint:comment-ok <reason>`
+// line 1 // want `length: file comment is 21 lines, limit 20: it documents nothing; make what matters the doc comment of the declaration it explains, and cut the rest, or exempt the block with //gosloplint:comment-ok <reason>`
 // line 2
 // line 3
 // line 4
@@ -83,7 +83,7 @@
 // line 61
 package kinds
 
-// line 1 // want `length: type comment is 11 lines, limit 10`
+// line 1 // want `length: type comment is 11 lines, limit 10: keep the why and the contract \(what a caller must know: units, defaults, nil, errors, concurrency\) and cut what restates the name or signature, narrates the body step by step, recounts history or shows an obvious example; move reference detail to the package doc or a doc page and link it, or exempt`
 // line 2
 // line 3
 // line 4
@@ -118,7 +118,7 @@ type T struct {
 // line 8
 // line 9
 func F() {
-	// line 1 // want `length: inline comment is 4 lines, limit 3`
+	// line 1 // want `body: comment in a function body is 4 lines, limit 3: a long explanation in a body says the code wants a name; move the lines it explains into a function whose name and doc comment carry it, and cut what narrates the next lines, or exempt the block with //gosloplint:comment-ok <reason>`
 	// line 2
 	// line 3
 	// line 4
@@ -139,6 +139,25 @@ func F() {
 // line 8
 // line 9
 const C = 1
+
+// Rows is a table whose rows are not a function body, so a long comment
+// between them is inline, under length.
+var Rows = []int{
+	// line 1 // want `length: inline comment is 4 lines, limit 3: cut what restates the lines beside it; keep only what the code cannot say, or exempt`
+	// line 2
+	// line 3
+	// line 4
+	1,
+}
+
+// Hook is a function literal: its body is a body, wherever it sits.
+var Hook = func() {
+	// line 1 // want `body: comment in a function body is 4 lines`
+	// line 2
+	// line 3
+	// line 4
+	_ = 1
+}
 
 var (
 	// line 1 // want `length: value comment is 9 lines, limit 8`

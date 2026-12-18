@@ -2,4 +2,4 @@
 
 package gen
 
-func G() any { return nil }
+func G() any { return 1 }

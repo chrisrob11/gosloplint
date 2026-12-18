@@ -54,10 +54,7 @@ func variants(stem string) []string {
 // one or two letters past the first may be skipped: conflictrange.go holds
 // ConflictOnRange, and role.go RoleID.
 func covers(s, name string, all bool) bool {
-	words := camel.Words(name)
-	for i, w := range words {
-		words[i] = strings.ToLower(w)
-	}
+	words := lowerWords(name)
 	starts := len(words)
 	if all {
 		starts = min(1, len(words))
@@ -87,6 +84,32 @@ func covers(s, name string, all bool) bool {
 		}
 	}
 	return false
+}
+
+// namesWords reports whether name holds typ's camelCase words as a run, the
+// last maybe plural: ListTasks and InsertTask name Task.
+func namesWords(name, typ string) bool {
+	nw, tw := lowerWords(name), lowerWords(typ)
+	for i := 0; i+len(tw) <= len(nw); i++ {
+		run := true
+		for j, w := range tw {
+			x := nw[i+j]
+			run = run && (x == w || j == len(tw)-1 && plural(x, w))
+		}
+		if run {
+			return true
+		}
+	}
+	return false
+}
+
+// lowerWords are s's camelCase words, lower-cased.
+func lowerWords(s string) []string {
+	words := camel.Words(s)
+	for i, w := range words {
+		words[i] = strings.ToLower(w)
+	}
+	return words
 }
 
 // abbreviations are short forms that share no letters in order with the

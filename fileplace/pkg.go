@@ -19,8 +19,9 @@ var testSuffixes = []string{"_internal", "_integration", "_external", "_bench", 
 
 // testStems are the test file stems Go names by convention rather than for
 // a source file: examples (also example_*_test.go), exports for an external
-// test, and TestMain.
-var testStems = []string{"example", "export", "main"}
+// test, TestMain, and a kind of test that spans the package's files:
+// benchmarks, fuzz targets, integration and end-to-end tests, a test suite.
+var testStems = []string{"example", "export", "main", "testmain", "bench", "benchmark", "fuzz", "integration", "e2e", "suite"}
 
 // method is one method declaration and the file it is in.
 type method struct {
@@ -183,11 +184,15 @@ func (p *pkg) receiver() {
 				continue
 			}
 			testAdds := m.f.test && !decls[0].test && m.f.stem != "export"
-			if !testAdds && !p.anotherTypesFile(m.f, typ) {
+			owner := p.anotherTypesFile(m.f, typ, m.decl)
+			if !testAdds && owner == "" {
 				continue
 			}
 			name := typ + "." + m.decl.Name.Name
 			msg := "method " + name + " is outside " + home + ", the file that declares " + typ
+			if owner != "" {
+				msg += ", in " + m.f.name + " beside " + owner + ", which neither its name nor its signature names"
+			}
 			fix := "move it into " + home
 			switch {
 			case testAdds:
@@ -206,16 +211,39 @@ func (p *pkg) receiver() {
 	}
 }
 
-// anotherTypesFile reports whether f is named for a type it declares other
-// than typ, and not for typ: a method of typ there sits in another type's
-// file. A file of methods named for a concern is typ's own.
-func (p *pkg) anotherTypesFile(f *file, typ string) bool {
-	if f.namedForType(typ, p.name) {
-		return false
+// anotherTypesFile returns the type whose file f is, when that is not typ
+// and method m of typ does not belong beside it; "" otherwise. f is U's
+// when it declares U, is named for U and not for typ, and U has methods: a
+// file of methods named for a concern is typ's own, and a type with no
+// methods (a row, a config) is data that typ's methods may sit beside. m
+// belongs beside U when its name or signature names U, as DB.ListTasks
+// does in tasks.go beside Task, or when f is named for m itself
+// (Store.BatchCloser in batch_closer.go): a reader finds it from either.
+func (p *pkg) anotherTypesFile(f *file, typ string, m *ast.FuncDecl) string {
+	if f.namedForType(typ, p.name) || f.namedForType(m.Name.Name, p.name) {
+		return ""
 	}
-	return slices.ContainsFunc(p.types, func(u string) bool {
-		return u != typ && slices.Contains(p.decl[u], f) && f.namedForType(u, p.name)
+	for _, u := range p.types {
+		if u != typ && len(p.methods[u]) > 0 && slices.Contains(p.decl[u], f) && f.namedForType(u, p.name) &&
+			!namesWords(m.Name.Name, u) && !p.signatureNames(m, u) {
+			return u
+		}
+	}
+	return ""
+}
+
+// signatureNames reports whether a parameter or result type of m refers
+// to the package's type u.
+func (p *pkg) signatureNames(m *ast.FuncDecl, u string) bool {
+	obj := p.pass.Pkg.Scope().Lookup(u)
+	found := false
+	ast.Inspect(m.Type, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && obj != nil && p.pass.TypesInfo.Uses[id] == obj {
+			found = true
+		}
+		return !found
 	})
+	return found
 }
 
 // namesASource reports whether a test stem names a source file of the
@@ -360,12 +388,45 @@ func isArg(e ast.Expr) bool {
 // isCommand reports whether lit is of a struct type named Command, or a
 // pointer to one.
 func (p *pkg) isCommand(lit *ast.CompositeLit) bool {
-	t := p.pass.TypesInfo.TypeOf(lit)
+	return isCommandType(p.pass.TypesInfo.TypeOf(lit))
+}
+
+// isCommandType reports whether t is a type named Command, or a pointer to
+// one: cobra's, urfave/cli's and ffcli's command types.
+func isCommandType(t types.Type) bool {
 	if ptr, ok := t.(*types.Pointer); ok {
 		t = ptr.Elem()
 	}
 	named, ok := types.Unalias(t).(*types.Named)
 	return ok && named.Obj().Name() == "Command"
+}
+
+// declaresCommand reports whether f declares a package-level var of a
+// command type, or a function whose one result is one.
+func (p *pkg) declaresCommand(f *file) bool {
+	for _, d := range f.ast.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			fn, ok := p.pass.TypesInfo.Defs[d.Name].(*types.Func)
+			if !ok || d.Recv != nil {
+				continue
+			}
+			if res := fn.Signature().Results(); res.Len() == 1 && isCommandType(res.At(0).Type()) {
+				return true
+			}
+		case *ast.GenDecl:
+			for _, s := range d.Specs {
+				vs, ok := s.(*ast.ValueSpec)
+				if ok && slices.ContainsFunc(vs.Names, func(n *ast.Ident) bool {
+					obj := p.pass.TypesInfo.Defs[n]
+					return obj != nil && isCommandType(obj.Type())
+				}) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // tested is testedNames, computed once.
@@ -496,7 +557,10 @@ func (p *pkg) grabBag() {
 
 // tiny reports each non-test file under TinyLines that declares no type. A
 // package's only file has nowhere to fold into, and a file built for some
-// platforms only cannot fold into a file the others build.
+// platforms only cannot fold into a file the others build. A file of blank
+// imports registers plugins or drivers, and a file declaring a command (a
+// var or constructor of a type named Command) is a subcommand's own file,
+// as cobra lays them out: neither is reported.
 func (p *pkg) tiny() {
 	code := 0
 	for _, f := range p.files {
@@ -505,7 +569,8 @@ func (p *pkg) tiny() {
 		}
 	}
 	for _, f := range p.files {
-		if code <= 1 || f.test || f.exempt() || f.lines >= p.s.tinyLines() || f.declaresType() || p.concern(f) || f.platform() {
+		if code <= 1 || f.test || f.exempt() || f.lines >= p.s.tinyLines() || f.declaresType() || p.concern(f) || f.platform() ||
+			f.onlyBlankImports() || p.declaresCommand(f) {
 			continue
 		}
 		fix := "fold it into the file of the type its code serves, or its only caller's file"

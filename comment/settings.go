@@ -7,14 +7,17 @@ import (
 	"strings"
 )
 
-// The checks, by the name Settings.Disable and each message use.
+// The checks, by the name Settings.Disable and each message use. Body is
+// also its findings' category; length and density findings have none, so
+// baselines written before body keep their key.
 const (
 	Length  = "length"
+	Body    = "body"
 	Density = "density"
 )
 
 // Checks is every check.
-var Checks = []string{Length, Density}
+var Checks = []string{Length, Body, Density}
 
 // The defaults a zero Settings field takes.
 const (

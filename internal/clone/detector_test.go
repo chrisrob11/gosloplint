@@ -110,6 +110,10 @@ func TestRunsOfPlainCallsAreData(t *testing.T) {
 	}{
 		{`fs.Var(&o.name, "name", nil, []string{"x"}, func() {})`, false},
 		{`fs.Sub().Var(o.a.b, 1)`, false},
+		{`fs.Var(&o.a, "help; "+o.help)`, false},
+		{`fs.Var(o.a + o.b)`, true},
+		{`fs.Var(&o.a, o.b+"x"+o.c)`, false},
+		{`fs.Var(o.a * "x")`, true},
 		{`if err := s.step(o.a); err != nil { return err }`, false},
 		{`if err := s.step(); err != nil { return fmt.Errorf("step: %w", err) }`, false},
 		{`fs.Var(o.a + 1)`, true},

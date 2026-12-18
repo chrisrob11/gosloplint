@@ -13,11 +13,11 @@ import (
 )
 
 func TestCopiesAreReportedAtTheLaterOccurrence(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), dupl.Analyzer, "copied", "renamed", "bare", "clauses", "calls")
+	analysistest.Run(t, analysistest.TestData(), dupl.Analyzer, "copied", "renamed", "bare", "clauses", "calls", "blocks")
 }
 
 func TestSimilarButDifferentCodeIsClean(t *testing.T) {
-	for _, pkg := range []string{"differ", "kinds", "overlap", "switch", "table", "exempt", "generated"} {
+	for _, pkg := range []string{"differ", "kinds", "overlap", "switch", "table", "exempt", "generated", "autogen", "list"} {
 		if got := diagnostics(t, dupl.Analyzer, pkg); len(got) != 0 {
 			t.Errorf("%s: %q, want none", pkg, got)
 		}

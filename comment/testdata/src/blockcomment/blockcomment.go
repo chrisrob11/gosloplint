@@ -10,6 +10,6 @@ func F() {
 		narration 5
 		narration 6
 		narration 7
-		// want `length: inline comment is 10 lines, limit 3` */
+		// want `body: comment in a function body is 10 lines, limit 3` */
 	_ = 1
 }

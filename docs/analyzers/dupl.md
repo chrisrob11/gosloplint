@@ -50,13 +50,47 @@ since two tables of one shape are data, not a decision made twice; a
 switch's or select's list of clauses, a dispatch table (each clause body is
 still compared on its own); a run of flag registrations, routes or setters
 that only shares its shape: a run whose every statement is a bare call, its
-arguments each a name, a literal, a field or its address, or a composite or
-function literal, or such a call guarded by `if err := f(x); err != nil {
-return err }`, is a copy only when it is also spelled alike, the same
-literal values and called names (and, with no literal in a statement, the
-same names), since any two such runs of one length match on node kinds; a
-statement repeated in place, two overlapping runs of one block; generated files; `_test.go` files unless `tests` is set,
-since test tables and setup repeat by design. A finding is suppressed with
+arguments each a name, a literal, a field or its address, a composite or
+function literal, or a string joined from those and a string literal (help
+text ending in a shared constant), or such a call guarded by `if err :=
+f(x); err != nil { return err }`, is a copy only when it is also spelled
+alike, the same literal values and called names (and, with no literal in a
+statement, the same names), since any two such runs of one length match on
+node kinds; two lists of one function: runs of three or more statements
+all of one shape, such as the two halves of one list of counters added
+(`d.Hits += o.Hits`, ...), of fields decoded one `if` at a time, or the
+field lists of two `case` bodies, are entries of data, not a copy (a list
+in one function is still compared with a list in another); a statement
+repeated in place, two overlapping runs of one block; generated files, by
+their `// Code generated ... DO NOT EDIT.` header or a name ending in
+`.autogen.go`; `_test.go` files unless `tests` is set, since test tables
+and setup repeat by design.
+
+Why three: a run is the shortest that reaches the minimum size, so three
+or more statements of one shape are each under half of it, one or a few
+lines each, the entries of a list. One or two statements of one shape that
+reach it are blocks of eight lines or more, and two such blocks side by
+side are a copy a helper should take:
+
+```go
+// Reported: each block parses one index; a parseIndex helper is the fix.
+if start != "" {
+	startIndex, err = strconv.Atoi(start)
+	if err != nil {
+		log.Warn("variadic placeholder " + tok.Text + " has an invalid start index", ...)
+		return false, 0, 0
+	}
+}
+if end != "" {
+	endIndex, err = strconv.Atoi(end)
+	if err != nil {
+		log.Warn("variadic placeholder " + tok.Text + " has an invalid end index", ...)
+		return false, 0, 0
+	}
+}
+```
+
+A finding is suppressed with
 [`//gosloplint:ignore dupl <reason>`](../ignore.md)
 at the later copy. The alias `dupl-ok` leaves a function out of the comparison
 entirely, from a line in its doc comment, and the reason is required:
@@ -65,6 +99,42 @@ entirely, from a line in its doc comment, and the reason is required:
 //gosloplint:dupl-ok the two drivers must stay independent for the benchmark
 func (d *Driver) replay() { /* ... */ }
 ```
+
+## How to fix
+
+Move the shared statements into one function and call it from both
+places, passing what differs as parameters. Two copies that differ only
+in a value become one function of that value; two that differ in a step
+take the step as a func parameter, or stay apart if that reads worse.
+
+```go
+// Before: the second block is the first with "start" renamed "end".
+if start != "" { /* parse, log, return */ }
+if end != "" { /* parse, log, return */ }
+
+// After
+startIndex, ok := parseIndex(tok, start, "start", 0)
+if !ok {
+	return false, 0, 0
+}
+endIndex, ok := parseIndex(tok, end, "end", argCount)
+if !ok {
+	return false, 0, 0
+}
+```
+
+## When an ignore is right
+
+"False positive" alone is not a reason: two copies drift apart the first
+time one is fixed and the other is not. An ignore (or `dupl-ok` on the
+function) is right when:
+
+- the copies must stay independent, such as two drivers kept apart for a
+  benchmark, or a frozen copy of an old version kept to test migration
+  from it;
+- the code is generated but carries no generated header and its name
+  cannot be changed (better: add the `// Code generated ... DO NOT EDIT.`
+  line the Go tools look for).
 
 Scope: one package pass, so a copy between two packages is not seen; run
 [`gosloplint dupl`](../dupl-command.md) for those,

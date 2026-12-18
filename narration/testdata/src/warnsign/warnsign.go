@@ -28,8 +28,8 @@ type T struct {
 	mu int
 	// NOTE: zero is off.
 	//
-	// NOTE: one is on. // want `"NOTE:" is warning marker 2 in T.Mode`
-	Mode  int // ⚠ never two. // want `"⚠" is warning marker 3 in T.Mode`
+	// NOTE: one is on, in a paragraph of its own, so the block counts once.
+	Mode  int // ⚠ never two. // want `"⚠" is warning marker 2 in T.Mode: a marker on every comment marks none; keep it on the one comment a reader must not miss, and make the others plain sentences that say what goes wrong`
 	Inner struct {
 		// NOTE: the inner field is its own unit.
 		Deep int
@@ -96,6 +96,37 @@ type (
 
 // ⚠ a section comment between declarations.
 // ⚠ and its second line. // want `"⚠" is warning marker 2 in this comment block`
+
+// Policy lists its values, a paragraph each, and a note where one needs it:
+// a long doc whose paragraphs each carry a marker is one block, counted once.
+//
+// NOTE: the generated docs describe this field wrongly.
+//
+//   - REJECT: refuse a connection that sends a header.
+//     Note: a later read does not fail again.
+//
+//   - REQUIRE: refuse a connection that sends none.
+//     Note: a later read does not fail again.
+type Policy int
+
+// cases is a test table: each row is its own unit, so a note on each row is
+// one per row, not one per comment of the table.
+var cases = []struct{ in, want string }{
+	{"V{6}", "-{6}-"}, // NOTE: -<6>- in text/template
+	{"W{8}", "-{8}-"}, // NOTE: -[8] in text/template
+	// NOTE: a comment above a row belongs to that row.
+	{"X{9}", "-{9}-"},
+	// NOTE: a row may hold one note.
+	// NOTE: a second in the same paragraph counts. // want `"NOTE:" is warning marker 2 in a row at line \d+`
+	{"Y{1}", "-{1}-"},
+}
+
+// Notes has two notes in one paragraph: the second is reported.
+func Notes() {
+	// Note: id-token is left out; it has no read level.
+	// Note: projects is left out; it is an App-only scope. // want `"Note:" is warning marker 2 in Notes`
+	_ = cases
+}
 
 // None mentions a note, notes: and a warning without a marker, and the
 // word NOTE in the middle of a line: NOTE: is not at its start.

@@ -7,15 +7,17 @@
 //     uses", "was changed to", "we replaced", "previously, it", "after the
 //     refactor", "per review", "fixes the bug where", "renamed from",
 //     "added in #123". The phrases are anchored as narration, a subject
-//     the code is or a change verb, so "the previously stored value" or
-//     "is no longer held" is not one. A Deprecated: paragraph is not read.
-//     One finding per comment block.
+//     the code is or a change verb, so "the previously stored value",
+//     "is no longer held" or "the column was rewritten" is not one. A
+//     Deprecated: paragraph is not read, nor a sentence naming a release
+//     ("Renamed from Pad in v0.14.0"). One finding per comment block.
 //   - warnsign: a second warning marker (⚠, WARNING:, IMPORTANT:, NOTE:,
 //     CAUTION:, NB:) in one unit: a declaration with its doc and body, or
-//     one spec of a grouped declaration, or one struct field or interface
-//     method. One marker can say "a reader must not miss this"; a marker
-//     on every comment says nothing, so every marker after a unit's first
-//     is reported.
+//     one spec of a grouped declaration, one struct field or interface
+//     method, or one row of a composite literal. One marker can say "a
+//     reader must not miss this"; a marker on every comment says nothing,
+//     so every marker after a unit's first is reported. A block counts
+//     once, however many of its paragraphs open with a marker.
 //   - restate: a one-line doc comment "// Name verbs ..." whose verb is the
 //     name's leading word (SetRaw sets, ResetFailureCount sets) and whose
 //     other words are the name's own, or filler such as "the", "relative
@@ -24,7 +26,7 @@
 //     now", "for simplicity", "simplified version", "in a real
 //     implementation", "in production you would", "placeholder
 //     implementation", "not yet implemented". A bare "placeholder" is not
-//     one.
+//     one, nor a "for now" whose sentence gives its reason or its end.
 //
 // Only comments are read, never string literals. Go directive lines
 // (//go:build, //nolint:x, //gosloplint:ignore) are not prose, and a
@@ -147,15 +149,16 @@ func historyPhrases() []*regexp.Regexp {
 	const (
 		noun    = `(?:function|func|method|type|struct|package|code|test|helper|check|logic|implementation|analyzer|handler|wrapper)`
 		subject = `(?:this|this ` + noun + `|the ` + noun + `)`
+		plural  = `(?:this|these|this ` + noun + `|these ` + noun + `s|the ` + noun + `s?|` + noun + `s? (?:below|above))`
 		change  = `(?:changed|switched|updated|converted|renamed|moved|replaced|migrated)`
 		edit    = `(?:added|changed|removed|fixed|introduced|moved|renamed|replaced|reverted|updated)`
 		ref     = `(?:#|\bpr ?#?|\bissue ?#?|\bpull request ?#?)\d+`
-		rework  = `(?:refactor|refactoring|rewrite|rework|cleanup|clean-up)`
+		rework  = `(?:refactor|refactoring|rewrite|rework)`
 		after   = `(?:$|[.,;:)!]| (?:this|it|we|the|that|there|nothing|every|all|each|only|no)\b)`
 	)
 	patterns := []string{
 		`\b` + subject + ` (?:was|were|has been|have been|got) ` + change + ` (?:to|from|into|with|by|here)\b`,
-		`\b(?:was|were|has been|have been|got) (?:refactored|rewritten|reworked)\b`,
+		`\b` + plural + ` (?:was|were|has been|have been|got) (?:refactored|rewritten|reworked)\b`,
 		`\b(?:this|this ` + noun + `) (?:now|no longer|used to)\b`,
 		`\b(?:we|it) used to (?:be|have|return|call|take|use|live|do|work|panic|read|write|store|keep|log|run|check|need)\b`,
 		`\bnow (?:uses|delegates|lives|relies on|goes through)\b`,
@@ -166,7 +169,8 @@ func historyPhrases() []*regexp.Regexp {
 		`\b(?:requested|suggested|asked for) (?:in|during|by) (?:the |a )?(?:code |pr )?review\b`,
 		`\breview feedback\b`,
 		`\b(?:fix|fixes|fixed) (?:the|a) (?:bug|issue|regression) (?:where|in which|that|when|with)\b`,
-		`\brenamed from\b`,
+		`(?:^|[.!?;:(] ?)(renamed from)\b`,
+		`\b(?-i:[A-Z]\w*) (?:was|has been) (renamed from)\b`,
 		`\bmoved here from\b`,
 		`\bformerly (?:called|named|known as)\b`,
 		`\b` + edit + ` (?:in|by|for|since|after|with) ` + ref + `\b`,

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
-	"go/parser"
-	"go/token"
 	"go/types"
 	"strings"
 	"unicode"
@@ -35,9 +33,6 @@ type forwarder struct {
 	// linknamed are the names a //go:linkname directive of the package
 	// names locally.
 	linknamed map[string]bool
-	// ignored are the functions, F or T.M, declared in the files the build
-	// constraints leave out.
-	ignored map[string]bool
 }
 
 // forwarding is one forwarder found: fn, declared by decl, calls callee.
@@ -48,7 +43,7 @@ type forwarding struct {
 
 func newForwarder(c *checker) *forwarder {
 	fw := &forwarder{c: c, asValue: usedAsValue(c.pass, false), decls: map[*types.Func]*ast.FuncDecl{}, fileOf: map[*ast.FuncDecl]*ast.File{},
-		linknamed: map[string]bool{}, ignored: map[string]bool{}}
+		linknamed: map[string]bool{}}
 	for _, f := range c.pass.Files {
 		for _, d := range f.Decls {
 			if fd, ok := d.(*ast.FuncDecl); ok {
@@ -63,23 +58,6 @@ func newForwarder(c *checker) *forwarder {
 				if fields := strings.Fields(cm.Text); len(fields) > 1 && fields[0] == "//go:linkname" {
 					fw.linknamed[fields[1]] = true
 				}
-			}
-		}
-	}
-	fset := token.NewFileSet()
-	for _, name := range c.pass.IgnoredFiles {
-		src, err := c.pass.ReadFile(name)
-		if err != nil {
-			continue
-		}
-		// An ignored file may not parse for this build; what parses counts.
-		f, _ := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
-		if f == nil {
-			continue
-		}
-		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok {
-				fw.ignored[funcName(fd)] = true
 			}
 		}
 	}
@@ -140,7 +118,7 @@ func (fw *forwarder) kept(g forwarding) bool {
 		cd.Body == nil,
 		fw.recursive(callee, cd),
 		constrained(fw.fileOf[cd]),
-		fw.ignored[funcName(cd)]:
+		fw.c.otherFiles().funcs[funcName(cd)]:
 		return true
 	}
 	return false

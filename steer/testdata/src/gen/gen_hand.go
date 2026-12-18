@@ -1,3 +1,3 @@
 package gen
 
-func H() any { return nil } // want `returns-any: H`
+func H() any { return 1 } // want `returns-any: H`
