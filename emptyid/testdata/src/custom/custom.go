@@ -2,14 +2,14 @@
 package custom
 
 func ref(tableRef string) error {
-	if tableRef == "" { // want `guard on empty tableRef exits silently`
+	if tableRef == "" { // want `guard on empty tableRef`
 		return nil
 	}
 	return nil
 }
 
 func prefix(pathPrefix string) error {
-	if pathPrefix == "" { // want `guard on empty pathPrefix exits silently`
+	if pathPrefix == "" { // want `guard on empty pathPrefix`
 		return nil
 	}
 	return nil

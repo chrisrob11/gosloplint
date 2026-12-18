@@ -3,15 +3,19 @@
 //
 // Checks, all in _test.go files:
 //
-//   - const-assert: a testify assertion on literals only (assert.True(t,
-//     true), assert.NoError(t, nil)), or an if whose condition is literals
-//     only and whose body fails the test.
+//   - const-assert: a testify assertion its literals make pass
+//     (assert.True(t, true), assert.NoError(t, nil)), or an if whose
+//     condition is literals only and always false, so the failing body
+//     never runs. A literal check that always fails is a "never get here",
+//     and an always-true condition runs its body every time, so neither is
+//     reported.
 //   - empty-loop: in a Test function, a range whose body asserts, over a
 //     collection nothing else in the test reads, when no assertion runs
 //     outside the loop: an empty collection passes having checked nothing.
 //     Off unless Settings.Enable names it.
 //   - no-assert: a Test function that can neither fail nor skip, directly or
-//     through a helper of its package.
+//     through a helper of its package. One holding only compile-time
+//     interface checks (var _ I = T{}) is told to move them beside the type.
 //   - empty-subtest: a t.Run literal that can neither fail nor skip.
 //   - dead-err: an error variable assigned and never read before it is
 //     overwritten or the function ends, or one never assigned and asserted
@@ -25,8 +29,10 @@
 // other call handed a testing value. A testing value stored anywhere also
 // counts, so a fake holding t is never mistaken for silence. Benchmarks,
 // examples and fuzz targets are not read by no-assert, and a test whose
-// parameter is _ declares itself a smoke test. A self-comparison (x == x)
-// is selfassert's, not this analyzer's. Generated files are skipped.
+// parameter is _ declares itself a smoke test, as does one whose name or
+// comment says panic, race, stress, soak or smoke, whose name says nil, or
+// that calls a method on a nil pointer. A self-comparison (x == x) is
+// selfassert's, not this analyzer's. Generated files are skipped.
 package cannotfail
 
 import (

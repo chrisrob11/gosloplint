@@ -1,6 +1,7 @@
 package emptyid_test
 
 import (
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -31,6 +32,23 @@ func setFlag(t *testing.T, v string) {
 
 func TestNewWithoutSuffixesUsesTheDefault(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), emptyid.New(emptyid.Settings{}), "a")
+}
+
+func TestEveryCheckIsReportedUnderItsCategory(t *testing.T) {
+	seen := map[string]bool{}
+	for _, r := range analysistest.Run(t, analysistest.TestData(), emptyid.Analyzer, "a") {
+		for _, d := range r.Diagnostics {
+			if !strings.HasPrefix(d.Message, "guard on empty ") || !strings.Contains(d.Message, " exits silently") {
+				t.Errorf("message %q does not start \"guard on empty <name> exits silently\"", d.Message)
+			}
+			seen[d.Category] = true
+		}
+	}
+	for _, c := range append([]string{""}, emptyid.Checks...) {
+		if !seen[c] {
+			t.Errorf("no fixture finding of check %q", c)
+		}
+	}
 }
 
 func TestNewSuffixes(t *testing.T) {
