@@ -8,10 +8,10 @@ Rules:
 
 | rule | reports | default |
 |---|---|---|
-| `receiver` | a method in another type's file: a file named for a type it declares that has methods of its own, when neither the method's name nor its signature names that type; and a test file adding a method to a non-test type | on |
-| `testname` | a `_test.go` file named for no source file of its directory and no declaration of the package it tests | on |
+| `receiver` | a method in another type's file: a file named for a type it declares that has methods of its own, when the method's signature names no type of that file and its name no word of the file's name; and a test file adding a method to a non-test type | on |
+| `testname` | a `_test.go` file named for no source file of its directory, no declaration of the package it tests and nothing it declares itself | on |
 | `grabbag` | a file named `util`, `utils`, `helper(s)`, `common`, `misc`, `types`, `base`, `impl`, `manager`, `testutil(s)` or `testhelper(s)`, alone or as an underscore-separated part | on |
-| `tiny` | a non-test file under 40 lines that declares no type, other than a file of blank imports or a command's own file | on |
+| `tiny` | a non-test file under 40 lines that declares no type, other than a file of blank imports, a command's own file, a file with its own test file, a member of a same-prefix family of files, or a file of related constants | on |
 | `long` | a non-test file over 1500 lines | on |
 | `typefile` | a type with methods declared in a file not named for it | off |
 | `filename` | a non-test file named for nothing it declares | off |
@@ -28,8 +28,10 @@ func (s *shape) edge() int { /* ... */ }
 
 // Good: the method lives with its type, in shape.go, or in a file named
 // for its concern (shape_edges.go, or edges.go holding no type of its own).
-// Also good: a method that names the file's type, as DB.ListTasks and
-// DB.InsertTask do in tasks.go beside the row type Task.
+// Also good: a method whose signature names a type of the file, as
+// Registry.Fate returning KeyFate does in keybind_report.go, or whose name
+// holds a word of the file's name, as Daemon.verbTMLPatch does in
+// tml_surface.go.
 ```
 
 ```text
@@ -50,8 +52,12 @@ type whose files pass `long-lines` in `<type>_<concern>.go`, and methods
 `export_test.go` adds, which is what it is for. Nor is a method whose
 place a reader can deduce from the file, the way the standard library
 splits a large type across files: one whose name names the file's type
-(`DB.ListTasks` in `tasks.go` beside `Task`), whose parameters or results
-do (`DB.Save(t *Task)`), or that the file is named for
+(`DB.ListTasks` in `tasks.go` beside `Task`) or holds a word of three or
+more letters of the file's name (`Daemon.verbTMLPatch` in
+`tml_surface.go`, `OS.agentMailCopy` in `agent_mail_view.go`); one whose
+parameters or results name any type the file declares (`DB.Save(t *Task)`,
+`Registry.Fate(...) KeyFate` in `keybind_report.go` beside `KeyFate`); or
+one that the file is named for
 (`Store.BatchCloser` in `hook_batch_closer.go`); nor a method beside a type
 with no methods of its own, a row or a config struct, which is data a
 type's methods may sit next to. `testname`: `foo_test.go`
@@ -60,6 +66,11 @@ and `foo_<suffix>_test.go` for a source `foo.go`, with the suffixes
 `foo_<aspect>_test.go` for a source `foo.go` other than the one named for
 the package (`root_special_unix_test.go` beside `root.go`); a
 stem naming a declaration of the package (`newer_test.go` testing `Newer`);
+a stem spelling a run of the words of a name the test file itself
+declares, a test file named for the behaviour its tests exercise as
+`net/http`'s are (`retries_test.go` holding `TestResponseRetryHeader`,
+`acceptance_test.go` holding `TestAcceptanceReply`,
+`slot_commit_boundary_test.go` holding `slotCommitBoundaryConn`);
 the package's general test file, `<pkg>_test.go`, or one named for the
 directory, alone or with one of those suffixes; `<pkg>_<x>_test.go` only
 when `<x>` names a source file of the directory or a declaration of the
@@ -79,13 +90,26 @@ part that names a type of the package (`types.go` holding `Types`), the
 package's own name (`helpers.go` in package `helpers`), and a stem of two or
 more parts that spells a declaration of the package under test, the word
 then being a domain term (`helper_config.go` and `helper_config_test.go`
-for `HelperConfig`, `base_repo.go` for `BaseRepoFunc`). `tiny`: a package's
+for `HelperConfig`, `base_repo.go` for `BaseRepoFunc`); a test file named
+for a source file of its directory (`helper_test.go` beside `helper.go`,
+`drive_import_common_test.go` beside `drive_import_common.go`), which is
+that file's test; a test file of a directory with no non-test `.go` file,
+whose helpers have no type to serve; and a `<domain>_types.go` file
+declaring types and their methods alone (`runtime_types.go` holding a
+package's response structs). `tiny`: a package's
 only file; a file built for some platforms only: one with a
 `//go:build` line or a GOOS/GOARCH, `_unix` or `_other` name suffix; a
 file of nothing but blank imports (`import _ "image/png"`), which exists to
 register what it imports; and a file declaring a command, a package-level
 var or a function whose one result is of a type named `Command` (cobra,
-urfave/cli, ffcli), which is a subcommand's own file as cobra lays them out.
+urfave/cli, ffcli), which is a subcommand's own file as cobra lays them out;
+a file with a test file of its own (`db_name.go` beside `db_name_test.go`),
+which folding would orphan; a file of one declaration whose name's first
+part two or more other source files share (`codemod_rename.go` among
+`codemod_*.go`, `view_get.go` among `view_*.go`), one registration per
+file; and a file of two or more constants and nothing else that share a
+type or a first word (`action_paths.go` holding the paths a setup step
+uses).
 
 Scope: each rule reads one package pass. `testname` reads the names of the
 non-test `.go` files in the package's directory from the directory itself,
@@ -122,8 +146,8 @@ In golangci-lint they are `fileplace.disable`, `fileplace.enable`,
 
 Move the method into its type's file, or, once the type's
 files pass `long-lines`, into a `<type>_<concern>.go` file. The message
-names the file whose type the method sits beside, and says that nothing in
-the method names it.
+names the file whose type the method sits beside, and says that neither
+the method's signature nor its name names anything of that file.
 
 ```go
 // Before: socks5.go, the file of socks5Server.
@@ -161,6 +185,11 @@ its only caller's file; a file holding only the package doc becomes
 Before: twice.go, 12 lines, one helper used by render.go
 After:  the helper at the end of render.go
 ```
+
+A tiny file that belongs where it is says so through its neighbours: a
+test file of its own, a family of `<prefix>_*.go` files of one
+registration each, or constants of one concern. Give it one of those
+rather than an ignore when it is the layout you mean.
 
 ### `grabbag`
 
