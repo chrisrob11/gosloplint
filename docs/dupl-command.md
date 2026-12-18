@@ -17,7 +17,10 @@ It prints each finding as `file:line:col: message`, with paths relative to
 the working directory, and exits 1 on findings, 0 when clean and 2 on an
 error. It takes the dupl flags, unprefixed: `-min-nodes`, `-min-statements`,
 `-tests` and `-exempt`. A copy within one package is reported both here and
-by the dupl analyzer. The package patterns default to `./...`.
+by the dupl analyzer. The package patterns default to `./...`. It compares
+code as the analyzer does, so what the analyzer leaves out (lists of one
+function, runs of bare calls spelled differently, generated files and
+`.autogen.go` files) it leaves out too.
 
 Each copy is reported once, against the earliest copy before it in its own
 package, else the earliest copy anywhere, so a copy within a package is

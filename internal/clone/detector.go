@@ -12,7 +12,8 @@
 // minimum node and statement counts (a run of bare calls is compared by
 // its literal values and called names too); a pair of such runs is
 // reported once per pair of enclosing declarations, each side widened to
-// cover every run the pair shares without the two sides overlapping.
+// cover every run the pair shares without the two sides overlapping. Two
+// lists of one function, small statements of one shape, are not paired.
 package clone
 
 import (
@@ -29,6 +30,14 @@ import (
 // Directive is the line that, followed by a reason, in a function's doc
 // comment leaves the function out. Without a reason it does nothing.
 const Directive = "//gosloplint:dupl-ok"
+
+// minUniform is the fewest statements of one shape that make a run a list:
+// each is under half the minimum size, an entry, where one or two that
+// reach it are blocks a helper should take.
+const minUniform = 3
+
+// autogen names generated files that carry no "Code generated" header.
+const autogen = ".autogen.go"
 
 // Detector collects the statement runs of the files added to it.
 type Detector struct {
@@ -54,7 +63,7 @@ func NewDetector(fset *token.FileSet, cfg Config) *Detector {
 // Add reads the function bodies of f. A generated file is skipped; which
 // files to add is otherwise the caller's choice (Config.Includes).
 func (d *Detector) Add(f *ast.File) {
-	if ast.IsGenerated(f) {
+	if ast.IsGenerated(f) || strings.HasSuffix(d.fset.Position(f.Package).Filename, autogen) {
 		return
 	}
 	for _, decl := range f.Decls {
@@ -63,7 +72,7 @@ func (d *Detector) Add(f *ast.File) {
 			continue
 		}
 		name := declName(fd)
-		eachStmtList(fd.Body, func(list []ast.Stmt) { d.windows(name, list) })
+		eachStmtList(fd.Body, func(list []ast.Stmt) { d.windows(fd, name, list) })
 	}
 }
 
@@ -106,12 +115,12 @@ func (d *Detector) Clones() []Clone {
 }
 
 // earliest is the index in before, sorted by position, of the copy b is
-// reported against: the first that b does not overlap, of b's group when
-// one is; -1 when b overlaps them all.
+// reported against: the first that b neither overlaps nor shares a
+// function's lists with, of b's group when one is; -1 when there is none.
 func (d *Detector) earliest(before []Span, b Span) int {
 	first := -1
 	for x, a := range before {
-		if a.overlaps(b) {
+		if a.overlaps(b) || a.lists(b) {
 			continue
 		}
 		if d.group == nil || d.group(a.File) == d.group(b.File) {
@@ -129,7 +138,7 @@ func (d *Detector) earliest(before []Span, b Span) int {
 // call or a guarded one is recorded by its literal values and the names it
 // calls as well as its shape: two flag blocks match only when they register
 // the same flags.
-func (d *Detector) windows(decl string, list []ast.Stmt) {
+func (d *Detector) windows(fd *ast.FuncDecl, decl string, list []ast.Stmt) {
 	sums := make([]uint64, len(list))
 	sizes := make([]int, len(list))
 	// calls[k] counts the plain calls among the first k statements; spelled
@@ -158,7 +167,10 @@ func (d *Detector) windows(decl string, list []ast.Stmt) {
 				}
 			}
 			start := d.fset.Position(list[i].Pos())
-			span := Span{File: start.Filename, Decl: decl, Pos: list[i].Pos(), Start: start.Line, End: d.fset.Position(list[j].End()).Line}
+			span := Span{
+				File: start.Filename, Decl: decl, Pos: list[i].Pos(), Start: start.Line, End: d.fset.Position(list[j].End()).Line,
+				fn: fd.Pos(), list: j-i+1 >= minUniform && !slices.ContainsFunc(sums[i:j+1], func(s uint64) bool { return s != sums[i] }),
+			}
 			k := h.Sum64()
 			d.byHash[k] = append(d.byHash[k], span)
 			break
@@ -263,6 +275,8 @@ func callee(e ast.Expr) bool {
 	return false
 }
 
+// plainArg reports whether e is a name, a literal, a field or its address,
+// or a string joined from those and a string literal (a flag's help text).
 func plainArg(e ast.Expr) bool {
 	switch e := e.(type) {
 	case *ast.BasicLit, *ast.Ident, *ast.CompositeLit, *ast.FuncLit:
@@ -271,8 +285,26 @@ func plainArg(e ast.Expr) bool {
 		return plainArg(e.X)
 	case *ast.UnaryExpr:
 		return e.Op == token.AND && plainArg(e.X)
+	case *ast.BinaryExpr:
+		plain, text := joined(e)
+		return plain && text
 	}
 	return false
+}
+
+// joined reports whether e is plain arguments joined by +, and holds text.
+func joined(e ast.Expr) (plain, text bool) {
+	b, ok := e.(*ast.BinaryExpr)
+	if !ok {
+		lit, isLit := e.(*ast.BasicLit)
+		return plainArg(e), isLit && lit.Kind == token.STRING
+	}
+	if b.Op != token.ADD {
+		return false, false
+	}
+	xPlain, xText := joined(b.X)
+	yPlain, yText := joined(b.Y)
+	return xPlain && yPlain, xText || yText
 }
 
 // shape hashes a statement's node kinds, operators and literal kinds, and

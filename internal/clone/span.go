@@ -11,6 +11,16 @@ type Span struct {
 	File, Decl string
 	Pos        token.Pos
 	Start, End int
+	// fn is the run's function; list is set for minUniform statements or
+	// more of one shape.
+	fn   token.Pos
+	list bool
+}
+
+// lists reports whether s and t are lists of one function, such as the
+// two halves of one list of counters added: data, not copies.
+func (s Span) lists(t Span) bool {
+	return s.list && t.list && s.fn == t.fn
 }
 
 // compare orders spans by file, then line.

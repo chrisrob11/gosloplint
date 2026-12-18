@@ -6,9 +6,12 @@
 // A statement's shape keeps its node kinds, operators and literal kinds, so
 // a copy with renamed variables and changed constants still matches, while
 // one operator changed does not. Composite literals and a switch's clauses
-// are data, not runs. Each clone is reported once per pair of declarations,
-// at the later occurrence, naming the lines of the earlier one. Generated
-// files are skipped, and so are _test.go files unless Tests is set.
+// are data, not runs, and so are two lists of one function (runs of three
+// or more statements of one shape, such as counters added one per line).
+// Each clone is reported once per pair of declarations, at the later
+// occurrence, naming the lines of the earlier one. Generated files (by
+// header, or named *.autogen.go) are skipped, and so are _test.go files
+// unless Tests is set.
 //
 // Copies across packages are invisible to an analysis pass, which sees one
 // package; `gosloplint dupl ./...` reports those with the same detector.
