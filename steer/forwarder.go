@@ -10,12 +10,16 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/chrisrob11/gosloplint/internal/camel"
 )
 
 const (
 	msgTwin  = "%s only calls %s with its own parameters: export the one function instead of keeping two names for it"
 	msgAlias = "%s only calls %s, of the same signature, with its own parameters: call the original; " +
 		"a second name for one function is two things to keep in step"
+	msgAliasExport = "%s only calls the unexported %s, of the same signature, with its own parameters: " +
+		"rename %s to %s and delete the wrapper; a second name for one function is two things to keep in step"
 )
 
 // forwarder finds the package's forwarding functions: each a function or
@@ -83,9 +87,13 @@ func (fw *forwarder) run() {
 			}
 			wrapper := funcName(fd)
 			callee := strings.TrimSuffix(wrapper, fd.Name.Name) + g.callee.Name()
-			if g.twin() {
+			switch {
+			case g.twin():
 				c.report(fd.Name, TwinWrapper, fmt.Sprintf(msgTwin, wrapper, callee))
-			} else {
+			case fw.family(fd):
+			case g.fn.Exported() && !g.callee.Exported():
+				c.report(fd.Name, Alias, fmt.Sprintf(msgAliasExport, wrapper, callee, g.callee.Name(), g.fn.Name()))
+			default:
 				c.report(fd.Name, Alias, fmt.Sprintf(msgAlias, wrapper, callee))
 			}
 		}
@@ -100,8 +108,9 @@ func (g forwarding) twin() bool {
 	return g.callee.Name() == string(unicode.ToLower(r))+name[size:]
 }
 
-// kept reports whether the second name has a job its source shows: either
-// function is used as a value outside test files or named by //go:linkname; either says
+// kept reports whether the second name has a job its source shows: the
+// wrapper is a func init, which runs itself; either function is used as a
+// value outside test files or named by //go:linkname; either says
 // //go:noinline; the wrapper's doc has a Deprecated: paragraph or it is a
 // method an interface names; the callee has no body (assembly), is
 // recursive, sits in a file with a //go:build line, or is declared again in
@@ -110,11 +119,12 @@ func (fw *forwarder) kept(g forwarding) bool {
 	callee := g.callee.Origin()
 	cd := fw.decls[callee]
 	switch {
-	case fw.asValue[g.fn], fw.asValue[callee],
+	case g.decl.Recv == nil && g.decl.Name.Name == "init",
+		fw.asValue[g.fn], fw.asValue[callee],
 		fw.linknamed[g.fn.Name()], fw.linknamed[callee.Name()],
 		noinline(g.decl), noinline(cd),
 		deprecated(g.decl),
-		g.decl.Recv != nil && fw.interfaceMethod(g.fn),
+		g.decl.Recv != nil && fw.c.namesMethod(g.fn),
 		cd.Body == nil,
 		fw.recursive(callee, cd),
 		constrained(fw.fileOf[cd]),
@@ -122,6 +132,46 @@ func (fw *forwarder) kept(g forwarding) bool {
 		return true
 	}
 	return false
+}
+
+// family reports whether fd is one of a family of constructors or
+// helpers named in parallel, of three words or more, whose sibling (its
+// name with one word
+// swapped: NewRedisWebhookIPRateLimiter for NewMemoryWebhookIPRateLimiter)
+// is one call that adapts its arguments rather than forwards them. The
+// wrapper keeps the family's call sites symmetric.
+func (fw *forwarder) family(fd *ast.FuncDecl) bool {
+	words := camel.Words(fd.Name.Name)
+	if len(words) < 3 {
+		return false
+	}
+	for _, sd := range fw.decls {
+		if sd == fd || (sd.Recv == nil) != (fd.Recv == nil) || funcName(sd) == funcName(fd) ||
+			strings.TrimSuffix(funcName(sd), sd.Name.Name) != strings.TrimSuffix(funcName(fd), fd.Name.Name) {
+			continue
+		}
+		if !oneWordApart(words, camel.Words(sd.Name.Name)) || sd.Body == nil || len(sd.Body.List) != 1 || soleCall(sd.Body.List[0]) == nil {
+			continue
+		}
+		if _, forwards := fw.forwarding(sd); !forwards {
+			return true
+		}
+	}
+	return false
+}
+
+// oneWordApart reports whether a and b differ in exactly one word.
+func oneWordApart(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	diff := 0
+	for i := range a {
+		if a[i] != b[i] {
+			diff++
+		}
+	}
+	return diff == 1
 }
 
 // forwarding is fd as a forwarding function, if it is one.
@@ -202,29 +252,6 @@ func (fw *forwarder) passesParams(sig *types.Signature, call *ast.CallExpr) bool
 		}
 	}
 	return true
-}
-
-// interfaceMethod reports whether a named interface the package can see
-// has a method of fn's name and signature, so fn may exist to implement
-// it. A generic interface's method matches on name and arity alone.
-func (fw *forwarder) interfaceMethod(fn *types.Func) bool {
-	sig := fn.Signature()
-	for _, named := range fw.c.interfaces() {
-		for m := range named.Underlying().(*types.Interface).Methods() {
-			if m.Name() == fn.Name() && types.Identical(m.Signature(), sig) {
-				return true
-			}
-		}
-	}
-	for _, named := range fw.c.generic {
-		for m := range named.Underlying().(*types.Interface).Methods() {
-			ms := m.Signature()
-			if m.Name() == fn.Name() && ms.Params().Len() == sig.Params().Len() && ms.Results().Len() == sig.Results().Len() {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // recursive reports whether fn's body d calls fn.

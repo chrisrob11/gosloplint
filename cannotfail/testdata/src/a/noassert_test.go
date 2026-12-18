@@ -298,6 +298,33 @@ func TestOsFSImplementsStringer(t *testing.T) { // want `no-assert: TestOsFSImpl
 	var _ stringer = (*osFS)(nil)
 }
 
+// Not reported: a test made only of compile-time signature assertions is a
+// named record that an API keeps its shape; it fails the build when the
+// shape changes, which is its point.
+func TestFacadeSignaturesRemainAvailable(t *testing.T) {
+	var _ func() []string = query
+	var _ osFS = osFS{}
+	var _ stringer = osFS{}
+}
+
+// Still reported: subtests that compute a result and drop it, or say in a
+// comment that they assert nothing.
+func TestSetManyRegressions(t *testing.T) {
+	t.Run("invalid status rejected upfront", func(t *testing.T) { // want `empty-subtest: subtest "invalid status rejected upfront" calls no`
+		var rejected bool
+		for _, s := range query() {
+			if s == "" {
+				rejected = true
+				break
+			}
+		}
+		_ = rejected
+	})
+	t.Run("non-default backend skips inference", func(t *testing.T) { // want `empty-subtest: subtest "non-default backend skips inference" calls no`
+		_ = query() // No assertion: documenting the gate.
+	})
+}
+
 func TestInterfaceCheckAndMore(t *testing.T) { // want `no-assert: TestInterfaceCheckAndMore calls no`
 	var _ stringer = osFS{}
 	_ = query()

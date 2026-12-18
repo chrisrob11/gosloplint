@@ -2,6 +2,7 @@ package steer_test
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,6 +18,12 @@ func TestForwarders(t *testing.T) {
 
 func TestReturnChecks(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "fixture", "dictated", "gen", "api", "example.com/hooks")
+}
+
+// TestImplementationsAcrossTheModule reads a module whose interfaces are
+// implemented, embedded or returned as by other packages of it.
+func TestImplementationsAcrossTheModule(t *testing.T) {
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "mod"), steer.Analyzer, "./...")
 }
 
 func TestCleanPackagesReportNothing(t *testing.T) {
@@ -61,7 +68,7 @@ func TestRecursionPackagesFlag(t *testing.T) {
 // with it.
 func TestDisableDropsOnlyThatCheck(t *testing.T) {
 	all := diagnostics(t, steer.Analyzer, "fixture")
-	for _, check := range []string{steer.ReturnsAny, steer.ReturnsInterface, steer.OneConcrete, steer.SoleImplementation, steer.AnyShape, steer.AnyPairs, steer.TypedNil} {
+	for _, check := range []string{steer.ReturnsAny, steer.ReturnsInterface, steer.OneConcrete, steer.SoleImplementation, steer.AnyShape, steer.AnyPairs, steer.AnyNil, steer.TypedNil} {
 		got := diagnostics(t, steer.New(steer.Settings{Disable: []string{check}}), "fixture")
 		n := 0
 		for _, d := range all {

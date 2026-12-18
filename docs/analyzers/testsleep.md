@@ -5,16 +5,27 @@ wait for something is a flaky test: the sleep is too short on a loaded
 machine and too long everywhere else, and an agent writing a test reaches for
 it first.
 
-Reported:
+Reported, each under the check whose fix fits it:
 
-- a sleep in a test or test helper (the core case, with no category): wait
-  for the condition, not for a fixed time;
+- `poll`: a sleep in a retry loop with neither a deadline nor a count that
+  waits for a condition (`for !ready() { ... }`,
+  `for { if ready() { break } ... }`). When the condition never holds, the
+  test hangs until `go test`'s timeout kills it, with no message saying
+  what it waited for. A loop draining its own data (`for len(b) > 0`) or
+  running until a stop channel paces work instead, and is the core case;
+- `wait`: a sleep after the function started a goroutine, waiting a fixed
+  time for that goroutine's result;
 - `fake-latency`: a sleep inside a fake, that is a method, or an HTTP handler
   or round tripper (a func taking an `*http.Request` or
   `http.ResponseWriter`). Every test that uses the fake waits in real time,
-  and the code under test races the fake's clock.
+  and the code under test races the fake's clock. A method of a test
+  harness (a type holding a `*testing.T`) drives the code under test rather
+  than standing in for a dependency, so it is not a fake;
+- any other sleep in a test or test helper (the core case, with no
+  category): wait for the condition, not for a fixed time.
 
-Not reported, because both are already the idiomatic form:
+Not reported, because each is already the idiomatic form, or the sleep is
+the behaviour under test:
 
 - a sleep in a `testing/synctest` bubble: in a function that uses synctest
   (`synctest.Test`, `synctest.Wait`), including the table funcs such a test
@@ -25,8 +36,17 @@ Not reported, because both are already the idiomatic form:
   post statement or body calls `time.Now`, `time.Since` or `time.Until`,
   receives from a `chan time.Time` (a timer, a ticker, `time.After`), or
   calls a context's `Done` or `Err`. That is a hand-written
-  `require.Eventually`. A loop bounded only by a count is still reported:
-  its timeout is the count times the sleep, which nobody reads off the code.
+  `require.Eventually`;
+- a sleep in a bounded poll: a counted loop (`for i := 0; i < 100; i++`,
+  `for range 1000`) that checks a condition and leaves (a `break`, a
+  `return`, or a call in its condition, `i < 50 && !ready()`). The count is
+  the deadline. A counted loop that never leaves early paces an action, and
+  is still the core case;
+- a sleep in a `Benchmark` function: the simulated work being measured;
+- a sleep in a function that calls `os.Exit`: a re-exec'd child process
+  modelling a slow program, which no clock in the test can fake;
+- a sleep in a function that flushes (an `http.Flusher`'s `Flush`): pacing
+  a stream, where the pace is the rate under test.
 
 The call is resolved through the type checker, so an aliased or dot-imported
 `time` is found and a method or local function named `Sleep` is not. Calls in
@@ -70,9 +90,62 @@ synctest.Test(t, func(t *testing.T) {
 })
 ```
 
+### `poll`
+
+Give the loop a deadline and a failure that says what it waited for, or
+use `require.Eventually`:
+
+```go
+// Before: hangs for ten minutes if the row never appears.
+for !store.Has("issue-1") {
+	time.Sleep(10 * time.Millisecond)
+}
+
+// After
+deadline := time.Now().Add(5 * time.Second)
+for !store.Has("issue-1") {
+	if time.Now().After(deadline) {
+		t.Fatal("issue-1 never stored")
+	}
+	time.Sleep(10 * time.Millisecond)
+}
+
+// After: or
+require.Eventually(t, func() bool { return store.Has("issue-1") }, 5*time.Second, 10*time.Millisecond)
+```
+
+### `wait`
+
+Wait for the goroutine itself, not for a guess at how long it takes:
+
+```go
+// Before: hopes the request is under way after 100ms.
+go func() { h.serve(req) }()
+time.Sleep(100 * time.Millisecond)
+cancel()
+
+// After: the goroutine says when it got there.
+started := make(chan struct{})
+done := make(chan struct{})
+go func() { defer close(done); h.serve(req, started) }()
+<-started
+cancel()
+<-done
+```
+
+When the code under test gives no signal, run the test inside
+`synctest.Test` and call `synctest.Wait()`, which returns once every
+goroutine in the bubble is blocked.
+
 ### `fake-latency`
 
-Make the fake block until the test or the caller lets it go:
+When the delay is the scenario (a handler that must fail after a slow
+start, an answer that comes within a grace period), run the test inside
+`synctest.Test`, where the sleep is instant and exact, or make the delay a
+field of the fake that only the tests needing it set. Blocking on the
+request's context would hang such a test, since nothing cancels it. When
+the fake only has to hold until the caller gives up or the test lets it go,
+block instead:
 
 ```go
 // Before: every request to the fake costs a second of wall-clock time.
@@ -116,8 +189,8 @@ positive" alone is not a reason. The legitimate ones:
 - the delay is under test and synctest cannot run it: real network I/O, a
   subprocess, or a server outside the bubble (a slow write that must still
   succeed against a real socket timeout);
-- the test measures wall-clock behaviour on purpose, such as a benchmark of
-  a rate limiter.
+- the test measures wall-clock behaviour on purpose, such as a test of a
+  rate limiter outside a benchmark.
 
 ```go
 //gosloplint:ignore testsleep the retry backoff against a real server is what this test measures; synctest cannot run it

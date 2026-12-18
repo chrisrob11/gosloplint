@@ -2,6 +2,7 @@ package a
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"testing"
@@ -14,7 +15,7 @@ import (
 // Reported: each wraps code of this module and fails the test on its error,
 // so no test that uses the helper can assert that error.
 
-func mustParse(t *testing.T, s string) *Doc { // want `mustParse fails the test on the error of Parse, so no test can assert Parse's error cases: return \(T, error\) and check it in the test, or call Parse directly with require.NoError`
+func mustParse(t *testing.T, s string) *Doc { // want `mustParse fails the test on the error of Parse, and no test in this package asserts Parse's error cases: add a test of Parse's error cases \(call it with bad input and check the error with require.Error or errors.Is\); the helper can stay for setup`
 	t.Helper()
 	d, err := Parse(s)
 	if err != nil {
@@ -266,6 +267,58 @@ func mustLogged(t *testing.T, s fataler) *Doc {
 	return d
 }
 
+// Not reported: a setup helper over a function whose error cases a test
+// asserts directly is the idiomatic way to keep the other tests short.
+func mustSpec(t *testing.T) *Doc {
+	t.Helper()
+	d, err := Spec("two gpus")
+	if err != nil {
+		t.Fatalf("Spec() failed: %v", err)
+	}
+	return d
+}
+
+func TestSpecRejectsBadJSON(t *testing.T) {
+	if _, err := Spec("not json"); err == nil {
+		t.Fatal("Spec() = nil error, want one")
+	}
+}
+
+func mustDecode(t *testing.T) *Doc {
+	d, err := Decode("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestDecode(t *testing.T) {
+	for _, tc := range []struct {
+		in      string
+		wantErr bool
+	}{{"", true}, {"x", false}} {
+		_, err := Decode(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("Decode(%q) = %v", tc.in, err)
+		}
+	}
+}
+
+func mustLoad(t *testing.T) *Doc {
+	d, err := Load("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestLoadEmpty(t *testing.T) {
+	_, err := Load("")
+	if !errors.Is(err, ErrEmpty) {
+		t.Fatalf("Load(\"\") = %v, want ErrEmpty", err)
+	}
+}
+
 // Not reported: entry points never start with must.
 func TestA(t *testing.T) {
 	if _, err := Parse("x"); err != nil {
@@ -275,4 +328,5 @@ func TestA(t *testing.T) {
 
 var _ = []any{mustParse, mustKey, MustVal, mustMk, h.mustY, mustRng, mustMixed, mustAlias,
 	mustJSON, mustParseURL, mustRead, mustConf, mustCount, mustFind, mustGolden, mustCall,
-	mustAssert, mustBuild, openDB, commust, mustGet, mustGetFrom, mustOther, mustLogged, mustShared, mustSub}
+	mustAssert, mustBuild, openDB, commust, mustGet, mustGetFrom, mustOther, mustLogged, mustShared, mustSub,
+	mustSpec, mustDecode, mustLoad}

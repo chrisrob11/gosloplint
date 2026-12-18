@@ -34,7 +34,8 @@ func deadErrs(c *checker, fd *ast.FuncDecl) {
 		case r.zero && len(r.writes) == 0:
 			for _, id := range r.reads {
 				if what := nilCheck(c, id); what != "" {
-					c.report(id, DeadErr, fmt.Sprintf("%s is declared and never assigned, so it is always nil: %s cannot fail", v.Name(), what))
+					c.report(id, DeadErr, fmt.Sprintf("%s is declared and never assigned, so it is always nil: %s cannot fail. "+
+						"Assign it the error of the call it is meant to check, or delete the check", v.Name(), what))
 				}
 			}
 		default:
@@ -119,8 +120,8 @@ func deadWrite(c *checker, v *types.Var, w *ast.Ident, r *errRefs) string {
 		if readIn(r, stmt.End(), next.End()) {
 			return ""
 		}
-		return fmt.Sprintf("the error assigned to %s here is overwritten on line %d before anything checks it",
-			v.Name(), c.pass.Fset.Position(next.Pos()).Line)
+		return fmt.Sprintf("the error assigned to %s here is overwritten on line %d before anything checks it: %s",
+			v.Name(), c.pass.Fset.Position(next.Pos()).Line, checkIt(v.Name()))
 	}
 	if readIn(r, stmt.End(), enclosingFunc(c, stmt).End()) {
 		return ""
@@ -134,7 +135,12 @@ func deadWrite(c *checker, v *types.Var, w *ast.Ident, r *errRefs) string {
 			}
 		}
 	}
-	return fmt.Sprintf("the error assigned to %s here is never checked: nothing reads %s after it", v.Name(), v.Name())
+	return fmt.Sprintf("the error assigned to %s here is never checked: nothing reads %s after it: %s", v.Name(), v.Name(), checkIt(v.Name()))
+}
+
+// checkIt is the fix for an error nothing reads.
+func checkIt(name string) string {
+	return "check it (if " + name + " != nil { t.Fatal(" + name + ") }), or assign it to _ if the test does not care whether the call fails"
 }
 
 // nextWrite returns the first statement of list that assigns v, stopping at

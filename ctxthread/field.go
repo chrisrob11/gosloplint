@@ -3,6 +3,7 @@ package ctxthread
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -12,8 +13,14 @@ import (
 // name is name (nil for an unnamed struct), unless st holds a cancel func
 // too, so it owns the context's lifetime, or is in sent, the types sent on
 // a channel: a work item carries its context with it, as http.Request does.
-func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, sent map[*types.TypeName]bool) {
+// A named struct whose context is its product, a fluent builder, or one
+// implementing an interface with no room for a context is not reported
+// either (see storesByDesign).
+func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, sent map[*types.TypeName]bool, methods map[*types.TypeName][]*ast.FuncDecl) {
 	if (name != nil && sent[name]) || holdsCancel(pass, st) {
+		return
+	}
+	if name != nil && storesByDesign(pass, st, name, methods[name]) {
 		return
 	}
 	const msg = "context.Context stored in a struct: pass ctx as the first parameter of each method that needs it instead, as the context package asks"
@@ -28,6 +35,66 @@ func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, 
 			report(pass, id, StructField, msg)
 		}
 	}
+}
+
+// storesByDesign reports whether the type named name must hold its
+// context: a method returns a context.Context (a lease or session whose
+// context is what it gives, cancelled when it is lost); a method returns
+// its own receiver (a fluent builder, Txn(ctx).If().Then().Commit(), which
+// captures the context once as http.NewRequestWithContext does); or the
+// type implements an imported interface none of whose methods can take a
+// context (an io.Writer), and one of them reads the stored context.
+func storesByDesign(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, decls []*ast.FuncDecl) bool {
+	named, ok := name.Type().(*types.Named)
+	if !ok {
+		return false
+	}
+	fields := map[types.Object]bool{}
+	var ctxType types.Type
+	for _, f := range st.Fields.List {
+		if t := pass.TypesInfo.TypeOf(f.Type); isContextType(t) {
+			ctxType = t
+			for _, id := range f.Names {
+				fields[pass.TypesInfo.Defs[id]] = true
+			}
+		}
+	}
+	if ctxType == nil {
+		return false
+	}
+	for m := range named.Methods() {
+		res := m.Signature().Results()
+		if res.Len() == 1 && isContextType(res.At(0).Type()) {
+			return true
+		}
+	}
+	if slices.ContainsFunc(decls, returnsReceiver) {
+		return true
+	}
+	return implementsForeign(pass, named, noRoomForContext(ctxType, readersOf(pass, decls, fields)))
+}
+
+// returnsReceiver reports whether a method returns its own receiver.
+func returnsReceiver(fd *ast.FuncDecl) bool {
+	if fd.Body == nil || len(fd.Recv.List) == 0 || len(fd.Recv.List[0].Names) == 0 {
+		return false
+	}
+	recv := fd.Recv.List[0].Names[0].Name
+	found := false
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(x.Results) == 1 {
+				if id, ok := x.Results[0].(*ast.Ident); ok && id.Name == recv {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // holdsCancel reports whether st has a field of type context.CancelFunc or

@@ -3,7 +3,8 @@ package forward
 import _ "unsafe"
 
 // Generic callee, inferred: reported, its instantiation is the signature.
-func IsReservedID(id ID) bool { return isReserved(id) } // want `alias: IsReservedID only calls isReserved`
+// It is exported and the callee is not: the fix is a rename.
+func IsReservedID(id ID) bool { return isReserved(id) } // want `alias: IsReservedID only calls the unexported isReserved, of the same signature, with its own parameters: rename isReserved to IsReservedID and delete the wrapper`
 
 type ID int64
 

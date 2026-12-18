@@ -10,11 +10,20 @@ Reported: a function in a `_test.go` file whose name starts with `must` or
 `Must`, that takes a `*testing.T`, `*testing.B` or `testing.TB`, returns at
 least one result and no `error`, calls `Fatal`, `Fatalf` or `FailNow` on a
 `testing` value, even inside a closure, and calls a function or method of the
-package under test, declared outside the test files, that returns an `error`.
-The package under test is the test's own package, or for an external
-`pkg_test` package, `pkg`.
+package under test, declared outside the test files, that returns an `error`,
+when no test of the package asserts that function's error cases. The
+package under test is the test's own package, or for an external `pkg_test`
+package, `pkg`.
 
 Not reported:
+
+- a setup helper over a function whose error cases a test asserts directly:
+  a test function (not a `must` helper) calls it and checks that it fails,
+  with `err == nil`, `(err != nil) != tc.wantErr`, an assertion named for
+  errors (`require.Error`, `assert.ErrorIs`, `assert.EqualError`), or
+  `errors.Is`/`errors.As`. Then the helper hides nothing, and is the
+  idiomatic way to keep the other tests short (`t.Helper()` and
+  `t.Fatalf` on the setup call);
 
 - a fixture builder whose errors all come from outside the package under
   test: `mustJSON` over `json.Marshal`, `mustParseURL` over `url.Parse`,
@@ -30,11 +39,11 @@ Not reported:
 
 ## How to fix
 
-Let the error reach the test, so its failure cases stay testable:
+Add a test of the wrapped function's error cases. The helper can stay for
+setup: once a test asserts the errors directly, the finding goes away.
 
 ```go
-// Before: the error from Prepare is checked inside the helper, so no test
-// built on it can say what Prepare does with a bad request.
+// The helper stays: it keeps the tests that need a plan short.
 func mustPrepare(t *testing.T, req Request) Plan {
 	t.Helper()
 	plan, err := Prepare(req)
@@ -44,17 +53,17 @@ func mustPrepare(t *testing.T, req Request) Plan {
 	return plan
 }
 
-// After: the test calls the code under test and checks its error where it
-// calls it.
-plan, err := Prepare(req)
-require.NoError(t, err)
-
-// After: or the helper returns the error, for the test to check.
-func prepare(t *testing.T, req Request) (Plan, error) {
-	t.Helper()
-	return Prepare(withDefaults(req))
+// Added: what Prepare does with a bad request.
+func TestPrepareRejectsAnEmptyRequest(t *testing.T) {
+	if _, err := Prepare(Request{}); err == nil {
+		t.Fatal("Prepare(Request{}) = nil error, want one")
+	}
 }
 ```
+
+If the error cases cannot be reached from a test (the function cannot fail
+on any input a test can build), return `(T, error)` from the helper instead,
+so the one caller that can see a failure checks it.
 
 The rule keys on the `must` prefix, so renaming a helper to dodge it
 (`mustGit` to `git`) silences the finding and keeps the defect. Fix the
@@ -67,13 +76,15 @@ that reads git's output and checks its error where it reads.
 
 ## When an ignore is right
 
-"False positive" alone is not a reason. The legitimate one: the wrapped
-function's error cases are already asserted by a test that calls it
-directly, and the helper only builds inputs for other tests. Name that test
-in the reason, so a reader can check it.
+"False positive" alone is not a reason. A test in the same package that
+asserts the errors already clears the finding. The legitimate one left: the
+error cases are asserted where this analyzer cannot see them, in the other
+test package of the same directory (`pkg` beside `pkg_test`) or in a
+table the assertion reaches only through a helper. Name that test in the
+reason, so a reader can check it.
 
 ```go
-//gosloplint:ignore testhelper TestParseErrors asserts Parse's error cases; this only builds inputs
+//gosloplint:ignore testhelper TestParseErrors in parse_external_test.go asserts Parse's error cases; this only builds inputs
 func mustParse(t *testing.T, s string) *Doc {
 ```
 

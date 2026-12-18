@@ -33,7 +33,10 @@
 //     is the shape the context package documents.
 //
 // Package main and tests are where a context legitimately starts, so they
-// are skipped.
+// are skipped, and so are shapes where the Go is already right (Background
+// in t.Cleanup or a bounded Shutdown, a wrapper an imported interface
+// requires, a context its type gives out): docs/analyzers/ctxthread.md
+// lists them.
 //
 // # Another capability
 //
@@ -199,7 +202,12 @@ func run(pass *analysis.Pass, s *Settings) {
 		}
 		return
 	}
-	standins := standinVars(pass, files)
+	st := &state{
+		standins: standinVars(pass, files),
+		methods:  methodDecls(pass, files),
+		keys:     map[types.Object]bool{},
+	}
+	st.sentinels = sentinels(pass, files, st.standins)
 	names := structNames(pass, files)
 	sent := sentOnChannels(pass)
 	kinds := []ast.Node{(*ast.StructType)(nil), (*ast.CallExpr)(nil), (*ast.Ident)(nil)}
@@ -209,16 +217,97 @@ func run(pass *analysis.Pass, s *Settings) {
 		}
 		switch x := n.(type) {
 		case *ast.StructType:
-			checkStruct(pass, x, names[x], sent)
+			checkStruct(pass, x, names[x], sent, st.methods)
 		case *ast.CallExpr:
-			checkCall(pass, x, stack)
+			checkCall(pass, x, stack, st)
 		case *ast.Ident:
-			if v, ok := pass.TypesInfo.Uses[x].(*types.Var); ok && standins[v] {
+			if v, ok := pass.TypesInfo.Uses[x].(*types.Var); ok && st.standins[v] && !st.sentinels[v] {
 				report(pass, x, BackgroundGlobal, x.Name+" holds a context made at import, which no caller can cancel: delete it and take ctx as the first parameter from the caller")
 			}
 		}
 		return true
 	})
+}
+
+// state is what one pass learns about the package before it reports.
+type state struct {
+	// standins are the package-level variables initialised by
+	// context.Background or context.TODO; sentinels are those of them only
+	// ever compared, never used as a context.
+	standins, sentinels map[*types.Var]bool
+	// methods are the method declarations of each named type.
+	methods map[*types.TypeName][]*ast.FuncDecl
+	// keys are the key declarations already reported as basic-key.
+	keys map[types.Object]bool
+}
+
+// sentinels returns the standins whose every use is an operand of == or
+// !=: a marker value compared against, never a context work runs under.
+func sentinels(pass *analysis.Pass, files []*ast.File, standins map[*types.Var]bool) map[*types.Var]bool {
+	compared := map[*types.Var]int{}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if bin, ok := n.(*ast.BinaryExpr); ok && (bin.Op == token.EQL || bin.Op == token.NEQ) {
+				for _, e := range []ast.Expr{bin.X, bin.Y} {
+					if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+						if v, ok := pass.TypesInfo.Uses[id].(*types.Var); ok && standins[v] {
+							compared[v]++
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	uses := map[*types.Var]int{}
+	for _, obj := range pass.TypesInfo.Uses {
+		if v, ok := obj.(*types.Var); ok && standins[v] {
+			uses[v]++
+		}
+	}
+	out := map[*types.Var]bool{}
+	for v, n := range compared {
+		if n == uses[v] {
+			out[v] = true
+		}
+	}
+	return out
+}
+
+// methodDecls maps each named type declared in files to its method
+// declarations.
+func methodDecls(pass *analysis.Pass, files []*ast.File) map[*types.TypeName][]*ast.FuncDecl {
+	out := map[*types.TypeName][]*ast.FuncDecl{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Recv == nil {
+				continue
+			}
+			if n := receiverNamed(pass, fd); n != nil {
+				out[n.Obj()] = append(out[n.Obj()], fd)
+			}
+		}
+	}
+	return out
+}
+
+// receiverNamed returns the named type a method declaration is declared on,
+// or nil.
+func receiverNamed(pass *analysis.Pass, fd *ast.FuncDecl) *types.Named {
+	fn, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
+	if !ok || fn.Signature().Recv() == nil {
+		return nil
+	}
+	t := types.Unalias(fn.Signature().Recv().Type())
+	if p, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(p.Elem())
+	}
+	n, _ := t.(*types.Named)
+	if n != nil {
+		n = n.Origin()
+	}
+	return n
 }
 
 // report reports n under check, the message led by the check's name.
@@ -254,16 +343,16 @@ func standinVars(pass *analysis.Pass, files []*ast.File) map[*types.Var]bool {
 }
 
 // checkCall checks call, whose enclosing nodes are stack, outermost first.
-func checkCall(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node) {
+func checkCall(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, st *state) {
 	switch {
 	case isContextFunc(pass, call, "Background", "TODO"):
-		if check, msg := backgroundCase(pass, call, stack); check != "" {
+		if check, msg := backgroundCase(pass, call, stack, st); check != "" {
 			report(pass, call, check, msg)
 		}
 	case isContextFunc(pass, call, "WithValue") && len(call.Args) == 3:
-		checkWithValue(pass, call, stack)
+		checkWithValue(pass, call, stack, st.keys)
 	case isContextValue(pass, call) && len(call.Args) == 1:
-		checkValue(pass, call, stack)
+		checkValue(pass, call, stack, st.keys)
 	}
 }
 

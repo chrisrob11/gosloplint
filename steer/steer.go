@@ -3,17 +3,21 @@
 //
 //   - returns-any: a result of type any or interface{}, or a container of
 //     it, when what the function returns shows a better type: one concrete
-//     type (a pointer to it when nil is returned too), or its own any
-//     parameter unchanged (a type parameter). An interface method returning
-//     any is reported by its type alone.
+//     type, or its own any parameter unchanged (a type parameter). An
+//     interface method returning any is reported by its type alone, with a
+//     type parameter on the interface as the fix when two or more of the
+//     package's types implement it.
+//   - returns-any-nil: such a result that is nil or one concrete type: *T,
+//     nil for none. Not when every call's result lands in an any (a
+//     parameter, field or variable), where a nil *T would not be nil.
 //   - returns-any-shape: such a result built as a map under constant keys,
-//     or a slice of such maps: a struct with json tags.
+//     or a slice of such maps, outside test files: a struct with json tags.
 //   - returns-any-pairs: a []any of constant string keys and values, slog's
 //     arguments: []slog.Attr.
 //   - returns-interface: an unexported interface with one implementation,
-//     none in its test files, whose methods return another interface.
+//     whose methods return another interface, and which no code asserts to.
 //   - returns-one-concrete: an interface result where every return statement
-//     returns the same concrete type, so the interface hides nothing.
+//     returns the same concrete type, and none returns nil for none.
 //   - sole-implementation: a New* function returning an interface its own
 //     package declares and only one of its package-level types implements.
 //   - typed-nil: a local variable declared with no value (var e *MyErr)
@@ -28,31 +32,25 @@
 //   - alias: any other such forwarder: a function calling another of the
 //     package's functions, or a method another method of its receiver, of
 //     an identical signature, with its parameters unchanged and in order.
+//     An exported one calling an unexported one is fixed by a rename.
 //
-// The forwarder checks skip test files, a function or callee used as a
-// value outside test files, a method of the name and signature of a method
-// of a named interface the package can see (only the name and arity, for a
-// generic interface's), linkname, noinline and Deprecated: functions, and a
-// callee that is recursive, bodiless, or built per platform.
+// The forwarder checks skip test files, func init, functions used as
+// values, interface methods, linkname, noinline and Deprecated:
+// functions, callees that are recursive, bodiless or built per platform,
+// and a member of a family named in parallel whose sibling adapts its
+// arguments.
 //
 // The return checks leave alone what is idiomatic Go: values the function
-// did not build (a parameter, a field, a call's result, decoded JSON), a
-// factory of two or more concrete types, a slice or map of an interface
-// (a []*T does not convert to the []I a caller needs), error and the
-// interfaces that embed it, the standard library's interfaces unless one
-// type hides behind them, an exported function hiding an unexported type
-// behind an interface with other implementations, a func type adapting a
-// func to an interface (http.HandlerFunc), a function declared again for
-// another platform, and a signature something else fixes: a method an
-// interface names (this package's or one it can see, or MarshalYAML), a
-// function or literal used as a value, a func-typed field, parameter or
-// type.
+// did not build, a factory of two or more concrete types, a slice or map
+// of an interface, error, the standard library's interfaces unless one
+// type hides behind them, a nil for none, and a signature something else
+// fixes (an interface's method, a callback, a func-typed field).
 //
-// Every check reads one package, through its type information. An
-// implementation of an interface declared in another package, or in a
-// package importing this one, is not seen; sole-implementation counts the
-// package's own non-test types, and those the build constraints leave out
-// by their methods' names. Generated files are skipped.
+// Every check reads one package, through its type information; to count
+// an interface's implementations steer also reads the package's test files
+// and, for an exported interface, its module's other packages, from
+// source. docs/analyzers/steer.md lists every rule. Generated files are
+// skipped.
 package steer
 
 import (
@@ -77,7 +75,7 @@ func New(s Settings) *analysis.Analyzer {
 func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name: "steer",
-		Doc:  "steer: report results typed any or an interface that hide a better type, typed nils, interfaces with one implementation, unbounded recursion, and second names for one function\n\nChecks: returns-any, returns-any-shape, returns-any-pairs, returns-interface, returns-one-concrete, sole-implementation, typed-nil, unguarded-recursion (only in -recursion-packages), twin-wrapper, alias. -disable turns checks off; disabling returns-any disables its cases too.",
+		Doc:  "steer: report results typed any or an interface that hide a better type, typed nils, interfaces with one implementation, unbounded recursion, and second names for one function\n\nChecks: returns-any, returns-any-nil, returns-any-shape, returns-any-pairs, returns-interface, returns-one-concrete, sole-implementation, typed-nil, unguarded-recursion (only in -recursion-packages), twin-wrapper, alias. -disable turns checks off; disabling returns-any disables its cases too.",
 		URL:  "https://github.com/chrisrob11/gosloplint#steer",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {
@@ -89,7 +87,7 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	}
 	if withFlags {
 		a.Flags.Var(listflag.List{Items: &s.Disable}, "disable",
-			"comma-separated checks not to run: returns-any (with returns-any-shape and returns-any-pairs), returns-interface, returns-one-concrete, sole-implementation, typed-nil, unguarded-recursion, twin-wrapper, alias")
+			"comma-separated checks not to run: returns-any (with returns-any-nil, returns-any-shape and returns-any-pairs), returns-interface, returns-one-concrete, sole-implementation, typed-nil, unguarded-recursion, twin-wrapper, alias")
 		a.Flags.Var(listflag.List{Items: &s.RecursionPackages}, "recursion-packages",
 			`comma-separated import path patterns whose recursion unguarded-recursion reads ("..." matches anything)`)
 	}

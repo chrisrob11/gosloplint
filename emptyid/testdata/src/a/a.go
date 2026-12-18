@@ -152,10 +152,10 @@ func lenSelector(c struct{ lastKey []byte }) error {
 	return nil
 }
 
-func sessionID() string { return "" }
+type Request struct{ ID func() string }
 
-func lenCall() error {
-	if len(sessionID()) == 0 { // want `guard on empty sessionID`
+func lenCall(req Request) error {
+	if len(req.ID()) == 0 { // want `guard on empty req.ID`
 		return nil
 	}
 	return nil
@@ -224,14 +224,14 @@ func (l *AttemptLimiter) Allow(key string) (bool, time.Duration) {
 		return true, 0
 	}
 	key = strings.TrimSpace(key)
-	if key == "" { // want `guard on empty key exits silently by granting permission, so Allow fails open for a request with no key: deny it \(return false\) or return an error`
+	if key == "" { // want `guard on empty key exits silently by granting permission, so Allow lets every call with no key through unchecked: check the empty key like any other \(a rate limiter gives it one shared bucket\), or reject it where it is read so it never reaches Allow`
 		return true, 0
 	}
 	return l.attempts[key] < 5, 0
 }
 
 func canEdit(userID string) bool {
-	if userID == "" { // want `guard on empty userID exits silently by granting permission, so canEdit fails open`
+	if userID == "" { // want `guard on empty userID exits silently by granting permission, so canEdit lets every call`
 		return true
 	}
 	return false
@@ -244,10 +244,73 @@ func isActionAllowed(tokenID string) (bool, error) {
 	return false, nil
 }
 
-// The bool result's name says it is a permission.
-func lookupGrant(roleID string) (allowed bool) {
+// A bool result named allowed is the permission.
+func GrantRole(roleID string) (allowed bool) {
 	if roleID == "" { // want `guard on empty roleID`
 		return true
+	}
+	return false
+}
+
+// Not reported: true from a bool that is not a grant. Each was read as
+// "fail open" and "deny" would have broken it.
+
+// The bool says skip: an empty tar entry is skipped, not allowed.
+func validateTarName(name string) (cleaned string, skip bool, err error) {
+	if name == "" {
+		return "", true, nil
+	}
+	return name, false, nil
+}
+
+// A filter predicate: a frame with no event name is a separator, passed on.
+func responsesEnumAllowed(eventName string) bool {
+	if eventName == "" {
+		return true
+	}
+	return false
+}
+
+// A conservative "may be" predicate: true is the safe answer.
+func mayBeIn(name string, dirs []string) bool {
+	if name == "" {
+		return true
+	}
+	return len(dirs) > 0
+}
+
+// ok says the choice is a literal address, not a reference to look up.
+func ResolveProxy(choiceID string) (addr string, ok bool) {
+	if choiceID == "" {
+		return choiceID, true
+	}
+	return "", false
+}
+
+// A grant verb with a bool named ok is a lookup, not a permission.
+func canReach(hostName string) (host string, ok bool) {
+	if hostName == "" {
+		return "", true
+	}
+	return hostName, true
+}
+
+// Two bools: neither is plainly the permission.
+func allowPair(key string) (bool, bool) {
+	if key == "" {
+		return true, true
+	}
+	return false, false
+}
+
+// A value the function read itself: an omitted name in a grant record
+// grants every resource of the kind, as the spec says.
+func secretGranted(grants []map[string]string, secretName string) bool {
+	for _, to := range grants {
+		name := to["name"]
+		if name == "" || name == secretName {
+			return true
+		}
 	}
 	return false
 }
@@ -405,6 +468,99 @@ func walkAll(ids []string, f func(string) error) error {
 		}
 	}
 	return nil
+}
+
+// Not reported: a value the function computed or loaded itself is what it
+// found, not what a caller dropped; empty is often a legitimate state of it.
+
+type config struct{ Token, WorkspaceID, ProjectID string }
+
+func loadConfig() config { return config{} }
+
+func alreadyConfigured(url string) error {
+	cfg := loadConfig()
+	if url == "x" && cfg.Token == "" && cfg.WorkspaceID == "" {
+		return nil
+	}
+	return nil
+}
+
+func NewClientFromEnv() (*Session, error) {
+	appID := os.Getenv("APP_ID")
+	if appID == "" {
+		return nil, nil
+	}
+	return &Session{}, nil
+}
+
+func checkProjectID() error {
+	expectedID := loadConfig().ProjectID
+	if expectedID == "" {
+		return nil
+	}
+	return nil
+}
+
+func (s service) focusOf() string { return "" }
+
+func (s service) toggleFocus() {
+	id := s.focusOf()
+	if id == "" {
+		return
+	}
+	_ = id
+}
+
+func lenLocal() error {
+	if len(loadConfig().ProjectID) == 0 {
+		return nil
+	}
+	return nil
+}
+
+// Not reported: removing on a condition is idempotent by its name, so
+// nothing to remove is success, as os.RemoveAll on a missing path is.
+func clearActiveIfMatches(machineKey, id string) error {
+	if machineKey == "" || id == "" {
+		return nil
+	}
+	return nil
+}
+
+// Not reported: the doc says an empty ID is a no-op, so callers rely on it.
+
+// BindInstance associates a session with an instance. Pass an empty
+// instance id to no-op; pass an empty session id to no-op.
+func (b *Bindings) BindInstance(sessionID, instanceID string) {
+	if b == nil || sessionID == "" || instanceID == "" {
+		return
+	}
+	b.m[sessionID] = instanceID
+}
+
+// Not reported: a name starting try or maybe says the call is best effort.
+
+func (s service) trySetThreadName(threadID, name string) {
+	if name == "" {
+		return
+	}
+	_ = threadID
+}
+
+func maybeRecordRunID(runID string) error {
+	if runID == "" {
+		return nil
+	}
+	return nil
+}
+
+// Not reported: the guard is an idempotent "nothing left to do": an empty
+// key would only pollute the map.
+func (b *Bindings) markSeen(windowID string) {
+	if windowID == "" || b.m[windowID] != "" {
+		return
+	}
+	b.m[windowID] = "seen"
 }
 
 // Not reported: a bare return from a function with named results returns
