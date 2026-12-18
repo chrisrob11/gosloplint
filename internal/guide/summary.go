@@ -13,7 +13,8 @@ type item struct {
 	parent *item
 }
 
-// tableRow matches a row of a table of checks, "| `name` | text |".
+// tableRow matches a row of a table of checks, "| `name` | text |", where
+// name may carry its analyzer, as in "dupl:test".
 var tableRow = regexp.MustCompile("^\\| `([^`]+)` \\| ([^|]*)\\|")
 
 // items are the bullets of d, outside fenced code.
@@ -82,7 +83,7 @@ func (d *doc) summary(check string) string {
 		}
 	}
 	for _, l := range d.lines {
-		if m := tableRow.FindStringSubmatch(l); m != nil && m[1] == check {
+		if m := tableRow.FindStringSubmatch(l); m != nil && (m[1] == check || strings.HasSuffix(m[1], ":"+check)) {
 			return firstClause(m[2])
 		}
 	}

@@ -68,11 +68,11 @@ func TestEveryCheckHasItsOwnSummary(t *testing.T) {
 // what is reported, or closing one.
 func TestSummary(t *testing.T) {
 	d := parse("x.md", "# T\n\n- `a-b`: a thing (with detail). More.\n- `c`, off by default: the c case;\n  continued\n"+
-		"- a call to F:\n  - `in-init` in `init`;\n- a value outside a setter: `outside`;\n\n| `row` | a row case | on |\n\n"+
+		"- a call to F:\n  - `in-init` in `init`;\n- a value outside a setter: `outside`;\n\n| `row` | a row case | on |\n| `x:qual` | a qualified row | on |\n\n"+
 		"## How to fix\n\n### `h`: the h case\n\n```\n- `fenced`: no\n```\n")
 	for check, want := range map[string]string{
 		"a-b": "a thing", "c": "the c case", "in-init": "a call to F in init", "outside": "a value outside a setter",
-		"row": "a row case", "h": "the h case", "fenced": "", "none": "",
+		"row": "a row case", "qual": "a qualified row", "h": "the h case", "fenced": "", "none": "",
 	} {
 		if got := d.summary(check); got != want {
 			t.Errorf("summary(%s) = %q, want %q", check, got, want)
