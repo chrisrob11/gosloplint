@@ -132,6 +132,20 @@ func switched(kind string) error {
 	return e
 }
 
+// guardedCase returns e only under a case that tests it against nil.
+func guardedCase(ok bool) error {
+	var e *MyErr
+	if ok {
+		e = &MyErr{}
+	}
+	switch {
+	case e != nil:
+		return e
+	default:
+		return nil
+	}
+}
+
 // concrete returns *MyErr: the caller holds a pointer and sees nil as nil.
 func concrete() *MyErr {
 	var e *MyErr
