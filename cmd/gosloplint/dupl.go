@@ -157,14 +157,21 @@ func load(mode packages.LoadMode, tests bool, patterns []string) ([]*packages.Pa
 	return out, nil
 }
 
-// rel is name relative to the working directory, when it is below it.
+// rel is name relative to the working directory, when it is below it, as
+// written or with its symlinks resolved.
 func rel(name string) string {
 	wd, err := os.Getwd()
 	if err != nil {
 		return name
 	}
-	if r, err := filepath.Rel(wd, name); err == nil && !strings.HasPrefix(r, "..") {
-		return r
+	dirs := []string{wd}
+	if resolved, err := filepath.EvalSymlinks(wd); err == nil && resolved != wd {
+		dirs = append(dirs, resolved)
+	}
+	for _, dir := range dirs {
+		if r, err := filepath.Rel(dir, name); err == nil && !strings.HasPrefix(r, "..") {
+			return r
+		}
 	}
 	return name
 }

@@ -1,0 +1,172 @@
+# Packages and modules that should not stand alone: `gosloplint layout`
+
+A package or a Go module costs something just by existing: an import path
+to learn, an API to keep stable, and for a module a version to tag and
+release, which every module depending on it then has to take. A package
+only one other package uses, or a module of one small package, pays that
+cost for nothing. No analysis pass can see it: it needs the import graph
+across every module of a repository, and the importers in the apps that
+use it. `gosloplint layout` reads all of that at once.
+
+```sh
+gosloplint layout
+gosloplint layout -consumers ../apps ./...
+gosloplint layout -modules sdk/go -min-lines 2000
+```
+
+It reads every module whose `go.mod` is at or below the working directory,
+or below the `-modules` directories, skipping the directories the go
+command skips in `./...` (`testdata`, `vendor`, names starting with `.` or
+`_`) and `node_modules`. With no `go.mod` there, it reads the module holding
+the working directory. It loads each module's packages with their tests,
+prints each finding as `file:line:col: check: message`, with paths relative
+to the working directory, and exits 1 on findings, 0 when clean and 2 on an
+error. A package that fails to load is an error.
+
+## Flags
+
+| flag | default | meaning |
+|---|---|---|
+| `-modules dirs` | the working directory | the directories, comma separated, whose `go.mod` files at any depth are the modules scanned |
+| `-consumers dirs` | none | directories of the modules that use the scanned ones (the apps consuming a library): their imports count as importers, and nothing of theirs is reported |
+| `-min-lines n` | 1000 | `tinymodule` reports a module of several packages with fewer lines of non-test, non-generated Go than this |
+| `-same-module` | false | `oneimporter` also reports a package whose only importer is in its own module |
+| `-baseline file` | none | hold each package or module to its `layout:<check>` counts in a [baseline](baseline.md) file |
+
+The package patterns (default: everything) limit what is reported, not
+what is read: every module is still loaded to find importers. A pattern
+starting with `.` or `/` is a directory, ending in `/...` for the
+directories below it too (`./go/...`); any other is an import path pattern
+(`github.com/acme/kit/...`). A module matches by its root directory or its
+module path. A pattern matching nothing is an error.
+
+## The checks
+
+### `oneimporter`: a package of one importer in another module
+
+A package, neither `main` nor `internal`, that exactly one package imports,
+from its code or its tests, when that importer is a package of another
+scanned module. The package is versioned and released with a module that
+does not use it, so every change to it is a release of one module for the
+sake of another. Fold it into its importer, or move it below the importer
+as `internal/`. The finding is reported at the package clause of the file
+holding the package doc comment (else of its first file).
+
+Not reported:
+
+- a package with no importer, or two or more: an import from another
+  package's test counts, since moving the package would break that test;
+- a package whose only importer is a consumer's: it is an entry point of
+  the library, which the app uses;
+- a package whose only importer is in its own module, unless
+  `-same-module`. A module's public sub-packages are often imported inside
+  the repository by one package and outside it by apps: one analyzer per
+  package behind an aggregator, a hooks API an engine calls and apps
+  implement. A scan cannot tell those from a package that should be folded
+  in unless it sees the apps, so the default leaves them alone;
+  `-same-module` with `-consumers` naming every app is the way to check
+  them.
+
+Without `-consumers`, an importer outside the scanned modules is invisible:
+a library package that one sibling module imports and apps import too is
+reported. Name the apps' modules with `-consumers` to count them.
+
+### `tinymodule`: a module with no reason to be versioned apart
+
+A scanned module of one package, or of several with fewer than
+`-min-lines` lines of non-test, non-generated Go in all, when another
+module was scanned too. It is tagged, released and required on its own
+while it could be a package of a neighbouring module; the finding names
+one: the module whose directory holds it, else the one sharing the longest
+directory prefix with it, the largest on a tie. It is reported at the
+`module` line of its `go.mod`.
+
+Not reported:
+
+- a module whose path the go command cannot fetch, as nothing can depend
+  on it by version: a first path element that is not a domain, or a domain
+  reserved for examples and tests (`example.com`, `example.org`,
+  `example.net`, and the `.example`, `.test`, `.invalid`, `.localhost`,
+  `.local` and `.internal` names);
+- a module with no package another module could import: commands and
+  `internal` packages only, as an app's own module;
+- a module that directly requires a module no other scanned module
+  requires: it keeps that dependency out of its neighbours' builds, which
+  is a reason to stand apart;
+- a module whose directory holds another scanned module: that is where its
+  nested modules would go, not the one to move;
+- a module scanned alone, with no neighbour to join.
+
+### `stalereplace`: a replace the go command ignores
+
+A `replace` in a scanned module's `go.mod` whose module the `go.mod` does
+not require, directly or indirectly, and whose packages no package of the
+module imports, from its code, its tests or a `tool` directive. The go
+command ignores such a replace; it is left from a module that was removed
+or merged, and points at a path that may no longer exist. Delete it. A
+`go.mod` before `go 1.17` is left alone: without module graph pruning its
+require list may omit modules its imports need.
+
+## Suppressing a finding
+
+The [ignore directive](ignore.md) names the checks as `layout:<check>`,
+and `layout` alone suppresses every check. Its placement follows what the
+finding is about:
+
+- **A package** (`oneimporter`): in the package doc comment of any of its
+  files. gofmt moves a directive line to the end of a doc comment, right
+  above `package`:
+
+  ```go
+  // Package verify checks the tokens the auth module issues.
+  //
+  //gosloplint:ignore layout:oneimporter the app imports it too, outside this repository
+  package verify
+  ```
+
+- **A module** (`tinymodule`): in its `go.mod`, as a comment directly above
+  the `module` line or ending it:
+
+  ```
+  //gosloplint:ignore layout:tinymodule released on its own cadence for the CLI
+  module github.com/acme/kit/tiny
+  ```
+
+- **A replace** (`stalereplace`): in its `go.mod`, directly above the
+  `replace` line or ending it; above a `replace (` block, it covers the
+  whole block.
+
+In a `go.mod`, as in Go source, a directive covers its own line and the
+line below, and also the statement its comment is attached to: the line or
+block directly below it, or the line it ends.
+
+A layout directive that cannot be trusted is reported, as the check
+`ignore`, so it does not rot: one with no reason, one naming a check layout
+does not have, and one that suppresses nothing, judged against the run's
+flags. A directive above a package clause but apart from the package doc
+comment (a file header) covers nothing and is reported stale. Only package
+doc comments and `go.mod` files are read: a layout directive elsewhere in a
+Go file is not read, and the analyzers know the `layout` name, so they
+neither report nor judge it.
+
+## Baseline
+
+`-baseline file` holds each package to its `layout:oneimporter` count, and
+each module, by its module path, to its `layout:tinymodule` and
+`layout:stalereplace` counts. [`gosloplint baseline`](baseline.md) records
+them, reading the modules as `gosloplint layout` does from the working
+directory, configured by the `-layout.` flags (`-layout.consumers`,
+`-layout.min-lines`, ...):
+
+```sh
+gosloplint baseline -layout.consumers ../apps ./...
+gosloplint layout -consumers ../apps -baseline gosloplint-baseline.json
+```
+
+## Not in the golangci-lint plugin
+
+This command is not part of the golangci-lint plugin, for the reason
+[`gosloplint dupl`](dupl-command.md) is not: golangci-lint runs a plugin's
+analyzers one package at a time, and an analysis pass sees one package and
+the facts of what it imports, never its importers, other modules or their
+`go.mod` files. Run `gosloplint layout` as its own step.

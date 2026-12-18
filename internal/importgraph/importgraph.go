@@ -122,6 +122,19 @@ func (g *Graph) TestImports(from, to string) bool {
 	return g.testImports[from][to]
 }
 
+// TestImporters is the module packages whose tests import path directly,
+// sorted, as TestImports reports them.
+func (g *Graph) TestImporters(path string) []string {
+	var out []string
+	for from, to := range g.testImports {
+		if to[path] {
+			out = append(out, from)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // DependsOn reports whether from imports to through any chain of imports.
 func (g *Graph) DependsOn(from, to string) bool {
 	seen := map[string]bool{from: true}

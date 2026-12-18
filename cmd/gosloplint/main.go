@@ -4,10 +4,12 @@
 // -baseline, each analyzer is quiet for a package and check until its
 // findings outnumber the baseline file's count.
 //
-// Three subcommands are not analyzers: `gosloplint dupl [packages]` reports
-// code copied across packages and `gosloplint errtext [packages]` a sentinel
-// message declared in two packages, which a per-package analysis pass cannot
-// see, and `gosloplint baseline [packages]` writes the baseline file.
+// Four subcommands are not analyzers: `gosloplint dupl [packages]` reports
+// code copied across packages, `gosloplint errtext [packages]` a sentinel
+// message declared in two packages and `gosloplint layout [packages]`
+// packages and modules that should not stand on their own, which a
+// per-package analysis pass cannot see, and `gosloplint baseline
+// [packages]` writes the baseline file.
 // `gosloplint exp <command>` holds the experimental whole-module checks.
 package main
 
@@ -32,6 +34,8 @@ func main() {
 			os.Exit(runDupl(os.Args[2:], os.Stdout, os.Stderr))
 		case "errtext":
 			os.Exit(runErrtext(os.Args[2:], os.Stdout, os.Stderr))
+		case layoutName:
+			os.Exit(runLayout(os.Args[2:], os.Stdout, os.Stderr))
 		case "baseline":
 			os.Exit(runBaseline(analyzers, os.Args[2:], os.Stdout, os.Stderr))
 		case "exp":

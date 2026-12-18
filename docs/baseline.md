@@ -20,7 +20,11 @@ the later copy. A copy within one package is counted once, as `dupl`, by the
 analyzer: `gosloplint dupl -baseline` holds those against the same `dupl`
 count, so the two never count one pair twice. It records the duplicate
 sentinels [`gosloplint errtext`](analyzers/errtext.md#dup-one-sentinel-message-in-two-packages)
-reports as `errtext:dup` under the package of each declaration. With `-exp` it also records
+reports as `errtext:dup` under the package of each declaration. It records the findings of
+[`gosloplint layout`](layout-command.md), reading the modules at or below the
+working directory and configured by the `-layout.` flags, as
+`layout:oneimporter` under the package and `layout:tinymodule` and
+`layout:stalereplace` under the module path. With `-exp` it also records
 the findings of the experimental [`gosloplint exp`](exp-command.md)
 exports, cohesion and drift, found with the `-exp.` flags, as
 `exp:exports`, `exp:cohesion`, `exp:passthrough`, `exp:layer` and
@@ -43,6 +47,7 @@ Then run with it:
 gosloplint -baseline gosloplint-baseline.json ./...
 gosloplint dupl -baseline gosloplint-baseline.json ./...
 gosloplint errtext -baseline gosloplint-baseline.json ./...
+gosloplint layout -baseline gosloplint-baseline.json
 ```
 
 For each package and check, an analyzer reports nothing while the package

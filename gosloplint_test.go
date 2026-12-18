@@ -35,11 +35,14 @@ func TestChecksNamesEveryAnalyzer(t *testing.T) {
 			t.Errorf("Checks has no entry for %s", a.Name)
 		}
 	}
-	if len(checks) != len(gosloplint.Analyzers())+1 {
-		t.Errorf("Checks has %d entries for %d analyzers and exp", len(checks), len(gosloplint.Analyzers()))
+	if len(checks) != len(gosloplint.Analyzers())+2 {
+		t.Errorf("Checks has %d entries for %d analyzers, exp and layout", len(checks), len(gosloplint.Analyzers()))
 	}
 	if _, ok := checks["exp"]; !ok {
 		t.Error("Checks has no entry for exp, the experimental commands")
+	}
+	if !slices.Equal(checks["layout"], []string{"oneimporter", "tinymodule", "stalereplace"}) {
+		t.Errorf("Checks()[layout] = %v, want the checks of gosloplint layout", checks["layout"])
 	}
 	for name, want := range map[string]string{"comment": "density", "dupl": "cross", "errtext": "dup", "fileplace": "testname", "narration": "warnsign", "steer": "returns-interface"} {
 		if !slices.Contains(checks[name], want) {

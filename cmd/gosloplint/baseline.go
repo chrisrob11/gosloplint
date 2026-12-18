@@ -20,11 +20,13 @@ const baselineUsage = `usage: gosloplint baseline [-o file] [-exp] [analyzer fla
 Runs every analyzer over the packages named (default ./...) and their tests,
 and writes each package's finding count per analyzer check to the file, for
 -baseline to hold, with the copies across packages gosloplint dupl reports,
-configured by the -dupl flags, as dupl:cross, and the duplicate sentinels
-gosloplint errtext reports as errtext:dup. Pass the analyzer flags the
-lint runs with. With -exp it also records the findings of the experimental
-gosloplint exp exports, cohesion, drift and sloppy, configured by the -exp. flags,
-as exp:<check>. Flags:
+configured by the -dupl flags, as dupl:cross, the duplicate sentinels
+gosloplint errtext reports as errtext:dup, and the findings of gosloplint
+layout, configured by the -layout. flags, as layout:<check> under their
+package or module. Pass the analyzer flags the lint runs with. With -exp it
+also records the findings of the experimental gosloplint exp exports,
+cohesion, drift and sloppy, configured by the -exp. flags, as exp:<check>.
+Flags:
 `
 
 // runBaseline is `gosloplint baseline`: it records the findings of
@@ -35,6 +37,8 @@ func runBaseline(analyzers []*analysis.Analyzer, args []string, stdout, stderr i
 	exp := fs.Bool("exp", false, "also record the findings of the experimental gosloplint exp exports, cohesion, drift and sloppy, as exp:<check>")
 	expTags := fs.String("exp.tags", "", "build tags to load the module with for -exp, comma separated")
 	expChecks := []expCheck{exportsCheck(fs, "exp."), cohesionCheck(fs, "exp."), driftCheck(fs, "exp."), sloppyCheck(fs, "exp.")}
+	var layoutCfg layoutConfig
+	bindLayoutFlags(fs, layoutName+".", &layoutCfg)
 	for _, a := range analyzers {
 		a.Flags.VisitAll(func(f *flag.Flag) {
 			fs.Var(f.Value, a.Name+"."+f.Name, f.Usage)
@@ -83,6 +87,18 @@ func runBaseline(analyzers []*analysis.Analyzer, args []string, stdout, stderr i
 	}
 	for pkg, n := range dups {
 		counts.Add(pkg, errtextDupKey, n)
+	}
+	layoutFound, err := findLayout(layoutCfg, fs.Args())
+	if err != nil {
+		return fail(err)
+	}
+	type owned struct{ owner, key string }
+	byOwner := map[owned]int{}
+	for _, f := range layoutFound {
+		byOwner[owned{f.owner, layoutKey(f.check)}]++
+	}
+	for g, n := range byOwner {
+		counts.Add(g.owner, g.key, n)
 	}
 	if *exp {
 		found, err := findExp(*expTags, true, fs.Args(), expChecks...)

@@ -1,0 +1,1 @@
+go.mod:8:1: stalereplace: replace of example.com/oldstore, which the module neither requires nor imports, so the go command ignores it: delete it
