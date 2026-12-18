@@ -15,14 +15,10 @@ import (
 )
 
 const (
-	msgAny = "%s returns %s: every caller must type-assert to use it. " +
-		"Return the concrete type, or a struct with a kind tag for a choice of types; take any only as a parameter"
-	msgInterface = "%s returns %s, %s: accept interfaces, return structs. " +
-		"Return the concrete type; for several implementations, return a struct wrapping the choice. " +
-		"Callers that need the interface accept it as a parameter%s"
+	msgOneImplIface = "interface %s has one implementation in this package, %s, so its methods returning interfaces (%s) hide one type: " +
+		"return %s from its constructor and let each caller declare the interface it needs"
 	msgOneConcrete = "%s returns the interface %s, but every return statement returns %s: return %s. " +
-		"The interface hides nothing and costs callers a type assertion%s"
-	msgDictated = "; the interface %s fixes this signature, so change it there first"
+		"The interface hides nothing and costs callers a type assertion; a caller that needs it declares it where it accepts one"
 	msgSoleImpl = "%s returns the interface %s, which only %s implements in this package: return %s, " +
 		"and declare the interface where a caller accepts it, once there is a second implementation"
 	msgRecursion = "%s %s with no depth bound: a stack overflow is fatal and cannot be recovered. " +
@@ -54,10 +50,12 @@ type checker struct {
 	// asValue are the package's functions and methods used other than by a
 	// call, as a callback is: the type it is passed as fixes its signature.
 	asValue map[*types.Func]bool
-	// toAPI are the package's functions a call of which is passed straight
-	// to a field or parameter of its result's type that another module
-	// declares.
-	toAPI map[*types.Func]bool
+	// other is what the files the build constraints leave out declare, and
+	// tests what the package's test files declare; nil until read.
+	other, tests *declared
+	// funcVars are the variables of func type used other than by a call;
+	// nil until read.
+	funcVars map[*types.Var]bool
 }
 
 func newChecker(pass *analysis.Pass, s Settings) *checker {
@@ -66,7 +64,6 @@ func newChecker(pass *analysis.Pass, s Settings) *checker {
 
 func (c *checker) run() {
 	c.asValue = usedAsValue(c.pass, true)
-	c.toAPI = c.passedToAPI()
 	for _, f := range c.pass.Files {
 		if ast.IsGenerated(f) {
 			continue
@@ -80,10 +77,12 @@ func (c *checker) run() {
 			stack = append(stack, n)
 			if ft, ok := n.(*ast.FuncType); ok {
 				c.results(ft, stack)
+				c.typedNil(ft, stack)
 			}
 			return true
 		})
 	}
+	c.oneImplInterfaces()
 	newForwarder(c).run()
 	if c.s.enabled(UnguardedRecursion) && pkgpattern.Any(c.s.RecursionPackages, c.pass.Pkg.Path()) {
 		c.recursion()
@@ -112,8 +111,12 @@ func (c *checker) report(n ast.Node, check, msg string) {
 	c.pass.Report(analysis.Diagnostic{Pos: n.Pos(), Category: check, Message: check + ": " + msg})
 }
 
-// results reports ft's any and interface results and, when ft is a
-// declaration's or a literal's, the checks its body allows.
+// results reports ft's any and interface results by what its body returns.
+// A signature something else fixes is left alone: a method an interface
+// names, a function used as a value, a func literal taking its type from
+// where it is used. So is an interface result with no body behind it, a
+// func-typed field, parameter or type: the functions it holds are read
+// where they are declared.
 func (c *checker) results(ft *ast.FuncType, stack []ast.Node) {
 	if ft.Results == nil {
 		return
@@ -126,70 +129,99 @@ func (c *checker) results(ft *ast.FuncType, stack []ast.Node) {
 	case *ast.FuncLit:
 		body = p.Body
 	}
-	if body != nil && decl == nil && litDictated(stack) {
+	if body != nil && decl == nil && c.litDictated(stack) {
 		return
 	}
 	var fn *types.Func
 	if decl != nil {
 		fn, _ = c.pass.TypesInfo.Defs[decl.Name].(*types.Func)
-		if fn != nil && c.asValue[fn] {
+		if fn != nil && (c.asValue[fn] || c.dictated(decl)) {
 			return
 		}
 	}
+	if body == nil && !interfaceMethod(stack) {
+		return
+	}
 	site := label(stack)
-	suffix, checked := "", false
+	n := ft.Results.NumFields()
 	pos, ifacePos, ifaces := 0, -1, 0
 	var iface ast.Expr
 	for _, field := range ft.Results.List {
-		k, container := classify(c.pass.Pkg, c.pass.TypesInfo.TypeOf(field.Type))
-		if k == ifaceKind && container && c.apiContainer(c.pass.TypesInfo.TypeOf(field.Type), fn, body) {
-			k = concrete
-		}
-		if k != concrete && !checked {
-			checked = true
-			if decl != nil && decl.Recv != nil {
-				by, local := c.dictatedBy(decl)
-				if by != nil && !local {
-					return
-				}
-				if by != nil {
-					suffix = fmt.Sprintf(msgDictated, by.Name())
-				}
-			}
-		}
+		t := c.pass.TypesInfo.TypeOf(field.Type)
+		k, container := classify(c.pass.Pkg, t)
 		for range max(1, len(field.Names)) {
-			typ := types.ExprString(field.Type)
-			switch k {
-			case concrete:
-			case anyKind:
-				c.report(field.Type, ReturnsAny, fmt.Sprintf(msgAny, site, typ))
-			case ifaceKind:
-				holds := "an interface type"
-				if container {
-					holds = "which holds an interface"
-				}
-				c.report(field.Type, ReturnsInterface, fmt.Sprintf(msgInterface, site, typ, holds, suffix))
-				if !container {
-					ifaces, ifacePos, iface = ifaces+1, pos, field.Type
-				}
-			case openKind:
-				if !container {
-					ifaces, ifacePos, iface = ifaces+1, pos, field.Type
-				}
+			switch {
+			case k == anyKind:
+				c.anyResult(site, field.Type, ft, body, pos, n)
+			case k != concrete && !container:
+				ifaces, ifacePos, iface = ifaces+1, pos, field.Type
 			}
 			pos++
 		}
 	}
-	if ifaces != 1 {
+	if ifaces != 1 || body == nil {
 		return
 	}
-	if decl != nil {
-		c.soleImplementation(decl, iface)
+	if decl != nil && c.soleImplementation(decl, iface) {
+		return
 	}
-	if t, ok := c.concreteReturns(body, ifacePos, pos); ok {
-		conc := types.TypeString(t, c.qualifier)
-		c.report(iface, OneConcrete, fmt.Sprintf(msgOneConcrete, site, types.ExprString(iface), conc, conc, suffix))
+	c.oneConcrete(site, iface, decl, fn, body, ifacePos, n)
+}
+
+// interfaceMethod reports whether the func type on top of stack is an
+// interface's method.
+func interfaceMethod(stack []ast.Node) bool {
+	if len(stack) < 4 {
+		return false
 	}
+	_, ok := stack[len(stack)-4].(*ast.InterfaceType)
+	return ok
+}
+
+// oneConcrete reports the interface result iface at pos when every return
+// statement of body returns one concrete type there. It leaves alone a
+// func type behind the interface (http.HandlerFunc adapting a func to
+// http.Handler); a function declared again in a file for another platform,
+// which returns another type there; and an exported function hiding an
+// unexported type behind an interface with other implementations, as
+// hash/crc32.New hides its digest behind hash.Hash32.
+func (c *checker) oneConcrete(site string, iface ast.Expr, d *ast.FuncDecl, fn *types.Func, body *ast.BlockStmt, pos, n int) {
+	t, ok := c.concreteReturns(body, pos, n)
+	if !ok {
+		return
+	}
+	if _, adapter := t.Underlying().(*types.Signature); adapter {
+		return
+	}
+	if d != nil && c.otherFiles().funcs[funcName(d)] {
+		return
+	}
+	named, _ := types.Unalias(c.pass.TypesInfo.TypeOf(iface)).(*types.Named)
+	if fn != nil && fn.Exported() && !exportedType(t) && !c.hidesOne(named) {
+		return
+	}
+	conc := types.TypeString(t, c.qualifier)
+	c.report(iface, OneConcrete, fmt.Sprintf(msgOneConcrete, site, types.ExprString(iface), conc, conc))
+}
+
+// hidesOne reports whether named is an interface of the package with one
+// implementation there.
+func (c *checker) hidesOne(named *types.Named) bool {
+	if named == nil || named.Obj().Pkg() != c.pass.Pkg {
+		return false
+	}
+	_, ok := c.soleImpl(named)
+	return ok
+}
+
+// exportedType reports whether t, or what it points to, is an exported
+// named type.
+func exportedType(t types.Type) bool {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Exported()
 }
 
 // classify reports what t is as a result in package self, and whether a
@@ -217,6 +249,11 @@ func classify(self *types.Package, t types.Type) (kind, bool) {
 		}
 		if it, ok := u.Underlying().(*types.Interface); ok {
 			k := interfaceKind(it)
+			if k == anyKind && u.Obj().Pkg() != self {
+				// crypto.PublicKey, driver.Value: the other package names
+				// the any and fixes it.
+				k = concrete
+			}
 			if k == ifaceKind && (sealed(it) || standard(u.Obj().Pkg()) && u.Obj().Pkg() != self) {
 				k = openKind
 			}
@@ -249,187 +286,80 @@ func standard(p *types.Package) bool {
 	return !strings.Contains(first, ".")
 }
 
-// apiContainer reports whether t, a result of fn with body, is a slice,
-// array or map of an interface another module declares, which no struct
-// can replace: body puts values of two or more concrete types into a value
-// of t, or a call of fn is passed straight to a field or parameter of type t
-// that another module declares.
-func (c *checker) apiContainer(t types.Type, fn *types.Func, body *ast.BlockStmt) bool {
-	var elem types.Type
-	switch u := types.Unalias(t).(type) {
-	case *types.Slice:
-		elem = u.Elem()
-	case *types.Array:
-		elem = u.Elem()
-	case *types.Map:
-		elem = u.Elem()
-	default:
-		return false
-	}
-	named, ok := types.Unalias(elem).(*types.Named)
-	if !ok || !c.otherModule(named.Obj().Pkg()) {
-		return false
-	}
-	return fn != nil && c.toAPI[fn.Origin()] || c.elementTypes(t, body) > 1
-}
-
-// elementTypes counts the distinct concrete types of the values body, but
-// not a func literal in it, puts into a value of type t: the elements of a
-// composite literal of t, the values appended to one, and the values
-// assigned to an index of one.
-func (c *checker) elementTypes(t types.Type, body *ast.BlockStmt) int {
-	if body == nil {
-		return 0
-	}
-	info := c.pass.TypesInfo
-	isT := func(e ast.Expr) bool {
-		tt := info.TypeOf(e)
-		return tt != nil && types.Identical(tt, t)
-	}
-	var seen []types.Type
-	add := func(e ast.Expr) {
-		tv := info.Types[e]
-		if tv.Type == nil || tv.IsNil() || types.IsInterface(tv.Type) ||
-			slices.ContainsFunc(seen, func(s types.Type) bool { return types.Identical(s, tv.Type) }) {
-			return
-		}
-		seen = append(seen, tv.Type)
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.CompositeLit:
-			if isT(n) {
-				for _, e := range n.Elts {
-					if kv, ok := e.(*ast.KeyValueExpr); ok {
-						e = kv.Value
-					}
-					add(e)
-				}
-			}
-		case *ast.CallExpr:
-			if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok && isBuiltin(info, id, "append") && isT(n) && !n.Ellipsis.IsValid() {
-				for _, e := range n.Args[1:] {
-					add(e)
-				}
-			}
-		case *ast.AssignStmt:
-			for i, l := range n.Lhs {
-				if ix, ok := l.(*ast.IndexExpr); ok && len(n.Rhs) == len(n.Lhs) && isT(ix.X) {
-					add(n.Rhs[i])
-				}
-			}
-		}
-		return true
-	})
-	return len(seen)
-}
-
 func isBuiltin(info *types.Info, id *ast.Ident, name string) bool {
 	b, ok := info.Uses[id].(*types.Builtin)
 	return ok && b.Name() == name
 }
 
-// passedToAPI is every function of the package a call of which is passed
-// straight, as a keyed composite literal field, a field assigned, or an
-// argument, to a field or parameter of the call's type that another module
-// declares.
-func (c *checker) passedToAPI() map[*types.Func]bool {
-	info := c.pass.TypesInfo
-	out := map[*types.Func]bool{}
-	mark := func(e ast.Expr, target types.Type, declared *types.Package) {
-		call, ok := ast.Unparen(e).(*ast.CallExpr)
-		if !ok || !c.otherModule(declared) {
-			return
-		}
-		fn, ok := info.Uses[identOf(call.Fun)].(*types.Func)
-		if ok && fn.Pkg() == c.pass.Pkg && types.Identical(info.TypeOf(call), target) {
-			out[fn.Origin()] = true
-		}
-	}
-	for _, f := range c.pass.Files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.KeyValueExpr:
-				if key, ok := n.Key.(*ast.Ident); ok {
-					if field, ok := info.Uses[key].(*types.Var); ok && field.IsField() {
-						mark(n.Value, field.Type(), field.Pkg())
-					}
-				}
-			case *ast.AssignStmt:
-				for i, l := range n.Lhs {
-					sel, ok := l.(*ast.SelectorExpr)
-					if s := info.Selections[sel]; ok && s != nil && s.Kind() == types.FieldVal && len(n.Rhs) == len(n.Lhs) {
-						mark(n.Rhs[i], s.Obj().Type(), s.Obj().Pkg())
-					}
-				}
-			case *ast.CallExpr:
-				callee, ok := info.Uses[identOf(n.Fun)].(*types.Func)
-				sig, _ := info.TypeOf(n.Fun).(*types.Signature)
-				if !ok || sig == nil {
-					break
-				}
-				for i, arg := range n.Args {
-					if p := paramType(sig, i, n.Ellipsis.IsValid()); p != nil {
-						mark(arg, p, callee.Pkg())
-					}
-				}
-			}
-			return true
-		})
-	}
-	return out
-}
-
-// paramType is the type the i-th argument of a call of sig takes, spread
-// when the call ends in ...; nil past the parameters.
-func paramType(sig *types.Signature, i int, spread bool) types.Type {
-	params := sig.Params()
-	switch last := params.Len() - 1; {
-	case sig.Variadic() && i >= last && !spread:
-		return params.At(last).Type().(*types.Slice).Elem()
-	case i < params.Len():
-		return params.At(i).Type()
-	}
-	return nil
-}
-
-// otherModule reports whether p is outside the package's module. A driver
-// that gives no module is answered from the paths: p is another module's
-// unless its first elements, up to three, match the package's.
-func (c *checker) otherModule(p *types.Package) bool {
-	if p == nil {
-		return false
-	}
-	if m := c.pass.Module; m != nil && m.Path != "" {
-		return p.Path() != m.Path && !strings.HasPrefix(p.Path(), m.Path+"/")
-	}
-	a, b := strings.Split(p.Path(), "/"), strings.Split(c.pass.Pkg.Path(), "/")
-	n := min(3, len(a), len(b))
-	return !slices.Equal(a[:n], b[:n])
-}
-
 // litDictated reports whether the func literal on top of stack (its type
 // last) takes its type from where it is used: an argument, a field or an
-// existing variable assigned, an element, a returned value. A literal
-// defining a new variable, or called where it stands, has its own type.
-func litDictated(stack []ast.Node) bool {
+// existing variable assigned, an element, a returned value, or a new
+// variable that is itself used other than by a call. A literal defining a
+// variable only called, or called where it stands, has its own type.
+func (c *checker) litDictated(stack []ast.Node) bool {
 	if len(stack) < 3 {
 		return false
 	}
 	lit := stack[len(stack)-2]
 	switch p := stack[len(stack)-3].(type) {
 	case *ast.AssignStmt:
-		return p.Tok != token.DEFINE && !allBlank(p.Lhs)
+		if p.Tok == token.DEFINE {
+			i := slices.Index(p.Rhs, ast.Expr(lit.(*ast.FuncLit)))
+			return i >= 0 && i < len(p.Lhs) && c.varAsValue(p.Lhs[i])
+		}
+		return !allBlank(p.Lhs)
 	case *ast.ValueSpec:
-		return p.Type != nil
+		i := slices.Index(p.Values, ast.Expr(lit.(*ast.FuncLit)))
+		return p.Type != nil || i >= 0 && i < len(p.Names) && c.varAsValue(p.Names[i])
 	case *ast.CallExpr:
 		return p.Fun != lit
 	case *ast.ParenExpr:
 		return false
 	}
 	return true
+}
+
+// varAsValue reports whether the variable id defines is used other than
+// as the callee of a call: passed, stored or returned, its type is fixed
+// there.
+func (c *checker) varAsValue(id ast.Expr) bool {
+	ident, ok := id.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	v, ok := c.pass.TypesInfo.Defs[ident].(*types.Var)
+	if !ok {
+		return false
+	}
+	if c.funcVars == nil {
+		c.funcVars = funcVarsAsValue(c.pass)
+	}
+	return c.funcVars[v]
+}
+
+// funcVarsAsValue is every local variable of func type that some
+// expression uses other than as the callee of a call.
+func funcVarsAsValue(pass *analysis.Pass) map[*types.Var]bool {
+	called := map[*ast.Ident]bool{}
+	for _, f := range pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+					called[id] = true
+				}
+			}
+			return true
+		})
+	}
+	out := map[*types.Var]bool{}
+	for id, obj := range pass.TypesInfo.Uses {
+		if v, ok := obj.(*types.Var); ok && !called[id] && !v.IsField() {
+			if _, isFunc := v.Type().Underlying().(*types.Signature); isFunc {
+				out[v] = true
+			}
+		}
+	}
+	return out
 }
 
 func allBlank(es []ast.Expr) bool {
@@ -491,13 +421,14 @@ func element(self *types.Package, t types.Type) (kind, bool) {
 	return k, k != concrete
 }
 
-var errorType = types.Universe.Lookup("error").Type().Underlying()
+var errorType = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 
-// interfaceKind is any for an empty method set, concrete for error's and
-// for a constraint, else an interface.
+// interfaceKind is any for an empty method set, concrete for a constraint
+// and for error and every interface with its Error method (an error with
+// more to say, returned as error is), else an interface.
 func interfaceKind(it *types.Interface) kind {
 	switch {
-	case !it.IsMethodSet(), types.Identical(it, errorType):
+	case !it.IsMethodSet(), types.Implements(it, errorType):
 		return concrete
 	case it.NumMethods() == 0:
 		return anyKind
@@ -505,30 +436,31 @@ func interfaceKind(it *types.Interface) kind {
 	return ifaceKind
 }
 
-// dictatedBy is an interface the method d's receiver implements that has a
-// method of d's name, so fixes its signature; local reports that the
-// interface is this package's. One from another package is preferred.
-func (c *checker) dictatedBy(d *ast.FuncDecl) (*types.TypeName, bool) {
+// dictatedMethods are methods whose signature a well-known interface
+// fixes, by name, for a package that never imports the interface's:
+// yaml.Marshaler is met by a type another package encodes.
+var dictatedMethods = []string{"MarshalYAML"}
+
+// dictated reports whether d is a method whose signature an interface
+// fixes: one with a method of its name that its receiver implements, this
+// package's or one it can see. Where the interface is this package's, its
+// own method is the one to read.
+func (c *checker) dictated(d *ast.FuncDecl) bool {
 	fn, ok := c.pass.TypesInfo.Defs[d.Name].(*types.Func)
-	if !ok {
-		return nil, false
+	if !ok || d.Recv == nil {
+		return false
+	}
+	if slices.Contains(dictatedMethods, fn.Name()) {
+		return true
 	}
 	recv := fn.Signature().Recv().Type()
-	var local *types.TypeName
 	for _, named := range c.interfaces() {
 		it := named.Underlying().(*types.Interface)
-		if !hasMethod(it, fn.Name()) {
-			continue
+		if hasMethod(it, fn.Name()) && (types.Implements(recv, it) || types.Implements(types.NewPointer(recv), it)) {
+			return true
 		}
-		if !types.Implements(recv, it) && !types.Implements(types.NewPointer(recv), it) {
-			continue
-		}
-		if named.Obj().Pkg() != c.pass.Pkg {
-			return named.Obj(), false
-		}
-		local = named.Obj()
 	}
-	return local, local != nil
+	return false
 }
 
 func hasMethod(it *types.Interface, name string) bool {
@@ -616,19 +548,90 @@ func (c *checker) concreteReturns(body *ast.BlockStmt, pos, n int) (types.Type, 
 }
 
 // soleImplementation reports a New* function whose interface result,
-// declared in its own package, has exactly one implementing package-level
-// type there, counting the package's non-test files only.
-func (c *checker) soleImplementation(d *ast.FuncDecl, iface ast.Expr) {
-	if d.Recv != nil || !strings.HasPrefix(d.Name.Name, "New") {
-		return
+// declared in its own package, has exactly one implementation there; it
+// says whether it did.
+func (c *checker) soleImplementation(d *ast.FuncDecl, iface ast.Expr) bool {
+	if d.Recv != nil || !strings.HasPrefix(d.Name.Name, "New") || c.otherFiles().funcs[d.Name.Name] {
+		return false
 	}
 	named, ok := types.Unalias(c.pass.TypesInfo.TypeOf(iface)).(*types.Named)
 	if !ok || named.Obj().Pkg() != c.pass.Pkg {
+		return false
+	}
+	impl, ok := c.soleImpl(named)
+	if !ok {
+		return false
+	}
+	s := types.TypeString(impl, c.qualifier)
+	c.report(iface, SoleImplementation, fmt.Sprintf(msgSoleImpl, d.Name.Name, named.Obj().Name(), s, s))
+	return true
+}
+
+// oneImplInterfaces reports, once at its name, each unexported interface
+// the package declares (or any of package main's) that has one
+// implementation, none in its test files, and a method returning another
+// package-local or third-party interface: the methods implementing it are
+// left alone, as the interface fixes them, so the interface is where the
+// one type hides. An exported interface may be implemented by other
+// packages, and one with a test fake is a seam for tests.
+func (c *checker) oneImplInterfaces() {
+	if !c.s.enabled(ReturnsInterface) {
+		return
+	}
+	for _, f := range c.pass.Files {
+		if ast.IsGenerated(f) || strings.HasSuffix(c.pass.Fset.Position(f.Pos()).Filename, "_test.go") {
+			continue
+		}
+		for _, d := range f.Decls {
+			g, ok := d.(*ast.GenDecl)
+			if !ok || g.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range g.Specs {
+				c.oneImplInterface(spec.(*ast.TypeSpec))
+			}
+		}
+	}
+}
+
+func (c *checker) oneImplInterface(ts *ast.TypeSpec) {
+	tn, ok := c.pass.TypesInfo.Defs[ts.Name].(*types.TypeName)
+	if !ok || tn.IsAlias() || tn.Exported() && c.pass.Pkg.Name() != "main" {
+		return
+	}
+	named, ok := tn.Type().(*types.Named)
+	if !ok || named.TypeParams().Len() > 0 {
 		return
 	}
 	it, ok := named.Underlying().(*types.Interface)
-	if !ok || it.NumMethods() == 0 {
+	if !ok {
 		return
+	}
+	var returns []string
+	for m := range it.Methods() {
+		for r := range m.Signature().Results().Variables() {
+			if k, _ := classify(c.pass.Pkg, r.Type()); k == ifaceKind && !slices.Contains(returns, m.Name()) {
+				returns = append(returns, m.Name())
+			}
+		}
+	}
+	if len(returns) == 0 {
+		return
+	}
+	if impl, ok := c.soleImpl(named); ok && !c.testFiles().implements(it, ts.Name.Name, impl) {
+		s := types.TypeString(impl, c.qualifier)
+		c.report(ts.Name, ReturnsInterface, fmt.Sprintf(msgOneImplIface, ts.Name.Name, s, strings.Join(returns, ", "), s))
+	}
+}
+
+// soleImpl is the one package-level type of the package, in its non-test
+// files, that implements named, an interface with methods other than an
+// error's. A type in a file the build leaves out with the interface's
+// methods is a second one: a constructor per platform needs the interface.
+func (c *checker) soleImpl(named *types.Named) (types.Type, bool) {
+	it, ok := named.Underlying().(*types.Interface)
+	if !ok || it.NumMethods() == 0 || types.Implements(it, errorType) {
+		return nil, false
 	}
 	var impls []types.Type
 	scope := c.pass.Pkg.Scope()
@@ -648,10 +651,10 @@ func (c *checker) soleImplementation(d *ast.FuncDecl, iface ast.Expr) {
 			impls = append(impls, types.NewPointer(t))
 		}
 	}
-	if len(impls) == 1 {
-		impl := types.TypeString(impls[0], c.qualifier)
-		c.report(iface, SoleImplementation, fmt.Sprintf(msgSoleImpl, d.Name.Name, named.Obj().Name(), impl, impl))
+	if len(impls) != 1 || c.otherFiles().implements(it, named.Obj().Name(), impls[0]) {
+		return nil, false
 	}
+	return impls[0], true
 }
 
 // qualifier names another package's type by its package name, as source

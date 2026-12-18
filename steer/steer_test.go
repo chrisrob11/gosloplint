@@ -2,7 +2,6 @@ package steer_test
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,14 +19,8 @@ func TestReturnChecks(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "fixture", "dictated", "gen", "api", "example.com/hooks")
 }
 
-// TestReturnChecksReadTheModule runs in module mode, where the driver names
-// the package's module: a path sharing three elements is not enough.
-func TestReturnChecksReadTheModule(t *testing.T) {
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "mod"), steer.Analyzer, "example.com/app/flags")
-}
-
 func TestCleanPackagesReportNothing(t *testing.T) {
-	for _, pkg := range []string{"clean", "shadow", "example.com/other"} {
+	for _, pkg := range []string{"clean", "shadow", "example.com/other", "platform"} {
 		if got := diagnostics(t, steer.Analyzer, pkg); len(got) != 0 {
 			t.Errorf("%s: %q, want none", pkg, got)
 		}
@@ -63,13 +56,16 @@ func TestRecursionPackagesFlag(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "rec")
 }
 
+// TestDisableDropsOnlyThatCheck disables each check of fixture in turn:
+// returns-any takes its cases, returns-any-shape and returns-any-pairs,
+// with it.
 func TestDisableDropsOnlyThatCheck(t *testing.T) {
 	all := diagnostics(t, steer.Analyzer, "fixture")
-	for _, check := range steer.Checks[:4] {
+	for _, check := range []string{steer.ReturnsAny, steer.ReturnsInterface, steer.OneConcrete, steer.SoleImplementation, steer.AnyShape, steer.AnyPairs, steer.TypedNil} {
 		got := diagnostics(t, steer.New(steer.Settings{Disable: []string{check}}), "fixture")
 		n := 0
 		for _, d := range all {
-			if !strings.HasPrefix(d, check+":") {
+			if !strings.HasPrefix(d, check+":") && !strings.HasPrefix(d, check+"-") {
 				n++
 			}
 		}
@@ -105,7 +101,7 @@ func TestDisableForwarders(t *testing.T) {
 }
 
 func TestDisableFlag(t *testing.T) {
-	setFlag(t, "disable", "returns-any, returns-interface,returns-one-concrete,sole-implementation")
+	setFlag(t, "disable", "returns-any, returns-interface,returns-one-concrete,sole-implementation,typed-nil")
 	if got := diagnostics(t, steer.Analyzer, "fixture"); len(got) != 0 {
 		t.Errorf("every return check disabled: %q", got)
 	}
