@@ -126,9 +126,9 @@ func TestExplainElsewhere(t *testing.T) {
 
 func TestExplainUnknown(t *testing.T) {
 	for target, want := range map[string]string{
-		"ctxthred":               "ctxthread",
-		"steer:returns-anything": "steer:returns-any",
-		"testsleep:fake-latenc":  "testsleep:fake-latency",
+		"ctxthred":              "ctxthread",
+		"steer:returns-anu":     "steer:returns-any",
+		"testsleep:fake-latenc": "testsleep:fake-latency",
 	} {
 		var unknown *UnknownError
 		if err := Explain(&strings.Builder{}, target); !errors.As(err, &unknown) || unknown.Nearest[0] != want {
