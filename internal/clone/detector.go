@@ -25,6 +25,8 @@ import (
 	"hash/fnv"
 	"slices"
 	"strings"
+
+	"github.com/chrisrob11/gosloplint/internal/reason"
 )
 
 // Directive is the line that, followed by a reason, in a function's doc
@@ -388,13 +390,13 @@ func clauseBlocks(n ast.Node) map[*ast.BlockStmt]bool {
 	return out
 }
 
-// exempt reports whether fd's doc comment carries Directive with a reason.
+// exempt reports whether fd's doc carries Directive with a reason that says something.
 func exempt(fd *ast.FuncDecl) bool {
 	if fd.Doc == nil {
 		return false
 	}
 	for _, c := range fd.Doc.List {
-		if why, ok := strings.CutPrefix(c.Text, Directive); ok && strings.TrimSpace(why) != "" {
+		if why, ok := strings.CutPrefix(c.Text, Directive); ok && strings.TrimSpace(why) != "" && !reason.Vacuous(why) {
 			return true
 		}
 	}

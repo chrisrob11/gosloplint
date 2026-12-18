@@ -274,7 +274,7 @@ func checkUses(pass *analysis.Pass, f *ast.File, pkgPath string) {
 				}
 				return true
 			}
-			pass.Reportf(id.Pos(), "%s may be referenced only from %s (//gosloplint:only), not from %s",
+			pass.Reportf(id.Pos(), "%s may be referenced only from %s (//gosloplint:only), not from %s: call what those packages export instead, or move this code into one of them",
 				name(obj), strings.Join(r.Only, ", "), pkgPath)
 			return true
 		})

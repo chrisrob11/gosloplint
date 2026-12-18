@@ -3,6 +3,7 @@
 package gosloplint
 
 import (
+	"embed"
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
@@ -83,6 +84,20 @@ func Checks() map[string][]string {
 	out["exp"] = []string{"exports", "cohesion", "passthrough", "layer", "drift", "ambient", "gostray", "boolparam", "orphantodo", "testhook"}
 	out["layout"] = []string{"oneimporter", "tinymodule", "stalereplace"}
 	return out
+}
+
+// docs is the documentation `gosloplint explain` prints and each finding's
+// URL points into.
+//
+//go:embed docs/analyzers/*.md docs/ignore.md docs/dupl-command.md docs/layout-command.md docs/exp-command.md
+var docs embed.FS
+
+// Docs returns the documentation embedded in the binary, at the paths it
+// has in the repository: docs/analyzers/<analyzer>.md for each analyzer,
+// and docs/ignore.md, docs/dupl-command.md, docs/layout-command.md and
+// docs/exp-command.md.
+func Docs() embed.FS {
+	return docs
 }
 
 // Elsewhere maps an analyzer's name to those of its Checks that no

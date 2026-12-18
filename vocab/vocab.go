@@ -140,7 +140,7 @@ type ban struct{ word, use string }
 // one and what replaces it.
 func (b ban) describe() string {
 	if b.use == "" {
-		return fmt.Sprintf("the banned word %q", b.word)
+		return fmt.Sprintf("the banned word %q: write it without that word", b.word)
 	}
 	return fmt.Sprintf("the retired word %q: use %s", b.word, b.use)
 }

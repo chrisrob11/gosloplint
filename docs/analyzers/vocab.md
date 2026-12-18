@@ -22,7 +22,7 @@ sequence. Generated files are skipped; test files are not, since a rename is
 not done while its tests still use the old name.
 
 Each word is either banned or retired. A bare `word` (or `word=`) is banned:
-a finding says it "contains the banned word", with no suggestion. A word
+a finding says it "contains the banned word" and ends `: write it without that word`. A word
 written `old=new` is retired: a finding says it "contains the retired word"
 and ends `: use new`. With `-vocab.words=TableID=RelationID,tenant`,
 `TableID` is reported as retired, `use RelationID`, and `tenant` as banned. A
@@ -62,3 +62,48 @@ Flags:
 - `-vocab.scope` (default `idents`): comma-separated scopes read: `idents`,
   `literals`, `comments`.
   In golangci-lint it is the `vocab.scope` setting.
+
+## How to fix
+
+Rename what holds the word. A retired word names its replacement in the
+message; a banned word has none, so choose a name without it.
+
+### A retired word
+
+Use the replacement the message names, in the identifier, literal or
+comment.
+
+```go
+// With -vocab.words=TableID=RelationID
+// Before
+func Lookup(id TableID) (*Table, error)
+
+// After
+func Lookup(id RelationID) (*Table, error)
+```
+
+### A banned word
+
+Rename without it: say what the thing is rather than which generation it
+belongs to.
+
+```go
+// With -vocab.words=legacy client
+// Before
+type LegacyClient struct{ /* ... */ }
+
+// After
+type V1Client struct{ /* ... */ }
+```
+
+Finish a rename across the whole module in one change where you can; a
+transitional alias keeps both names alive and the count up.
+
+## When an ignore is right
+
+"False positive" alone is not a reason. The few that hold:
+
+- An external name you do not control: a field of a wire format, a database
+  column, a third-party API's identifier (say which).
+- Code that exists to translate the old word to the new, such as a
+  migration or a decoder of old data.

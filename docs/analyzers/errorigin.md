@@ -41,3 +41,46 @@ Flags:
   module-relative directory globs (whole segments, `/...` for a subtree) where
   errors may originate.
   In golangci-lint it is the `errorigin.allow` setting.
+
+## How to fix
+
+Make the error in the packages allowed to, so it carries the structure they
+give errors (a code, a retry class, a status). Each form has its own fix.
+
+### `errors.New` and a constant `fmt.Errorf`
+
+Call the allowed package's constructor for the kind of failure.
+
+```go
+// Before, in internal/api
+if n > maxPage {
+	return fmt.Errorf("bad page size %d", n)
+}
+
+// After
+if n > maxPage {
+	return errs.InvalidArgument("page size", n)
+}
+```
+
+When the error passes on a failure from below, wrap it with `%w`, which is
+not reported: `fmt.Errorf("load page: %w", err)`.
+
+### An error type
+
+Move the type into an allowed package, or replace it with the error that
+package builds. A type that wraps a cause, with an `Unwrap` method, is not
+reported.
+
+## When an ignore is right
+
+"False positive" alone is not a reason: say why this error must be made
+here. The few that hold:
+
+- An interface or protocol you do not own requires a sentinel of its own
+  package (`io.EOF`-style), compared by identity.
+- The error never leaves the package: it is matched and handled before any
+  caller sees it (say where).
+
+If a whole package seems to need it, ask whoever owns the configuration
+whether it belongs in `-errorigin.allow`; do not widen it yourself.

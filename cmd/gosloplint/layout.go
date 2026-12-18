@@ -685,7 +685,7 @@ func isInternal(path string) bool {
 // of p suppresses check, marking it used.
 func (r *layoutRun) docIgnores(p *layoutPackage, check string) bool {
 	for _, d := range p.dirs {
-		if p.inDoc[d] && d.Reason != "" && (d.Check == "" || d.Check == check) {
+		if p.inDoc[d] && d.Reasoned() && (d.Check == "" || d.Check == check) {
 			r.used[d] = true
 			return true
 		}

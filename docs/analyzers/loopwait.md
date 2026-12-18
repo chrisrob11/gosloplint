@@ -43,3 +43,56 @@ that one):
   future. In golangci-lint it is the `loopwait.create` setting.
 - `-loopwait.resolve` (default `Get,MustGet`): methods that wait on a future.
   In golangci-lint it is the `loopwait.resolve` setting.
+
+## How to fix
+
+Issue every read before waiting on any: create the futures in one loop and
+resolve them in a second, so the reads share one round trip.
+
+### A read and wait in the loop
+
+```go
+// Before: one round trip per key.
+for i, k := range keys {
+	vals[i] = tr.Get(k).MustGet()
+}
+
+// After
+futures := make([]Future, len(keys))
+for i, k := range keys {
+	futures[i] = tr.Get(k)
+}
+for i, f := range futures {
+	vals[i] = f.MustGet()
+}
+```
+
+### A call that reads and waits, once per iteration
+
+Split the helper: one function that starts the read and returns the future,
+called in the first loop, and the wait in the second. Or pass the helper
+what it reads, read in bulk by the caller.
+
+```go
+// Before: loadUser waits on tr.Get(userKey(id)) inside.
+for _, id := range ids {
+	users = append(users, loadUser(tr, id))
+}
+
+// After
+futures := make([]Future, len(ids))
+for i, id := range ids {
+	futures[i] = tr.Get(userKey(id))
+}
+for _, f := range futures {
+	users = append(users, decodeUser(f.MustGet()))
+}
+```
+
+## When an ignore is right
+
+"False positive" alone is not a reason. The case that holds: the reads are
+genuinely sequential, each key depending on the value the previous read
+returned (walking a linked list, following a pointer chain). Say what each
+key depends on: `//gosloplint:ignore loopwait each key is the previous
+value's next pointer`.

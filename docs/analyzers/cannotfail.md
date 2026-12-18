@@ -113,7 +113,9 @@ In golangci-lint they are the `cannotfail.disable`, `cannotfail.enable` and
 
 ## How to fix
 
-`const-assert`: assert on what the code under test returned.
+### `const-assert`
+
+Assert on what the code under test returned.
 
 ```go
 // Before
@@ -125,7 +127,9 @@ _, err := store.AddIntent(ctx, intent)
 assert.NoError(t, err)
 ```
 
-`no-assert`: check the result, or say it is a smoke test.
+### `no-assert`
+
+Check the result, or say it is a smoke test.
 
 ```go
 // Before
@@ -162,9 +166,23 @@ func TestOsFsImplementsFS(t *testing.T) {
 var _ FS = OsFs{}
 ```
 
-`empty-subtest`: assert inside the subtest, or drop it. `dead-err`: check
-each error before the next assignment overwrites it. `literal-field`: assert
-on a field the code under test set, not one the test just set.
+### `empty-subtest`
+
+Assert inside the subtest, or drop it.
+
+### `dead-err`
+
+Check each error before the next assignment overwrites it.
+
+### `literal-field`
+
+Assert on a field the code under test set, not one the test just set.
+
+### `empty-loop`
+
+Check the collection's length before the loop (`require.Len(t, got, 2)`),
+so a result that comes back empty fails the test instead of passing it
+having checked nothing.
 
 ## When an ignore is right
 

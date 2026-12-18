@@ -65,6 +65,8 @@ In golangci-lint they are `comment.disable`, `comment.limits.<kind>`,
 
 ## How to fix
 
+### `length`
+
 `length` on a doc comment: keep the why and the contract, what a caller
 must know (units, defaults, nil, errors, concurrency, a non-obvious
 constraint). Cut what restates the name or the signature, step-by-step
@@ -95,7 +97,9 @@ comment of the declaration it explains, and cut the rest. On an `inline`
 comment between table rows, cut what restates the rows; keep only what the
 values cannot say.
 
-`body`: move the lines the comment explains into a function whose name
+### `body`
+
+Move the lines the comment explains into a function whose name
 and doc comment carry the explanation, and cut whatever narrates what the
 next lines do.
 
@@ -125,7 +129,9 @@ func (r *Runner) drain() {
 }
 ```
 
-`density`: start with the file the message names. Cut comments that
+### `density`
+
+Start with the file the message names. Cut comments that
 restate the code, narrate the next lines or recount history; shorten doc
 comments on exported identifiers rather than delete them. A package of
 interfaces that is mostly documentation is the rare case for the ignore
@@ -152,6 +158,9 @@ exempts nothing. It covers `length` and `body`.
 // ...
 //gosloplint:comment-ok the grammar is the spec this parser follows
 ```
+
+A reason that would fit any comment ("intentional", "ok", "by design")
+exempts nothing and is reported, as a missing one is.
 
 The general [`//gosloplint:ignore`](../ignore.md) works too, naming the
 check (`comment:length`, `comment:body`, `comment:density`). It is reported

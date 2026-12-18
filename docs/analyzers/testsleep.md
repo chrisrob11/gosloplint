@@ -70,7 +70,9 @@ synctest.Test(t, func(t *testing.T) {
 })
 ```
 
-`fake-latency`. Make the fake block until the test or the caller lets it go:
+### `fake-latency`
+
+Make the fake block until the test or the caller lets it go:
 
 ```go
 // Before: every request to the fake costs a second of wall-clock time.

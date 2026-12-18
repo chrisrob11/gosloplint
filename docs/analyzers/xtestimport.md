@@ -41,3 +41,33 @@ Not reported:
 - internal test files (`package foo` in `foo_test.go`).
 
 Flags: none.
+
+## How to fix
+
+Decide what the tests are for. Tests that check the package's own code
+belong in package `foo` (in `foo_test.go`, or `foo_internal_test.go`), or
+in the external package importing `foo`. Tests that check only other
+packages belong with those packages, or nowhere.
+
+```go
+// Before: rowcodec_test.go, beside rowcodec.go, no longer uses rowcodec.
+package rowcodec_test
+
+func TestVarint(t *testing.T) { /* tests only encoding/binary */ }
+
+// After: delete it, or test rowcodec's own varint through its API.
+package rowcodec_test
+
+import "example.com/app/rowcodec"
+
+func TestVarint(t *testing.T) {
+	got := rowcodec.AppendVarint(nil, 300)
+	// ...
+}
+```
+
+## When an ignore is right
+
+"False positive" alone is not a reason. The case that holds: the files that
+import the package under test are built only on other platforms, so on this
+one the package's remaining files do not (say which build tags).

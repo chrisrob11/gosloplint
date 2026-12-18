@@ -19,7 +19,8 @@ func (s *Store) DeleteSessions(ctx context.Context, userID string) error {
 
 ```text
 $ gosloplint ./...
-store.go:12:2: guard on empty userID exits silently with a nil error, so a call that lost its ID reports success: return an error such as fmt.Errorf("DeleteSessions: empty userID"), or have the caller validate the ID
+store.go:12:2: emptyid: guard on empty userID exits silently with a nil error, so a call that lost its ID reports success: return an error such as fmt.Errorf("DeleteSessions: empty userID"), or have the caller validate the ID
+gosloplint: for how to fix a finding, and when an ignore is right, run "gosloplint explain <analyzer>[:<check>]" with the names its message starts with
 ```
 
 Every check is a standard
@@ -117,8 +118,39 @@ func handler() Handler { /* ... */ }
 
 The syntax is `//gosloplint:ignore <analyzer>[:<check>] <reason>`. It works
 in the binary, `go vet -vettool` and the plugin. A directive with no reason,
-an unknown name, or no finding to suppress is itself reported.
+a reason that would fit any finding ("false positive", "intentional", "by
+design"), an unknown name, or no finding to suppress is itself reported.
 [docs/ignore.md](docs/ignore.md) has the full rules.
+
+## How to fix a finding
+
+Every message names its fix. For more, `gosloplint explain` prints, from
+the docs built into the binary, how to fix a finding of an analyzer or one
+of its checks, with before/after code, and the few cases where an ignore is
+right. A finding's message starts with the names it takes:
+
+```sh
+gosloplint explain                         # every analyzer and command, with its checks
+gosloplint explain emptyid                 # how to fix its findings, and when an ignore is right
+gosloplint explain ctxthread:struct-field  # one check
+```
+
+Each finding also carries the URL of that section of its doc, which gopls
+shows beside it. `gosloplint ignores ./...` lists every
+`//gosloplint:ignore`, `//gosloplint:comment-ok`, `//gosloplint:dupl-ok` and `//emptyskip:ok`
+with its position and reason, marking those that suppress nothing, so a
+reviewer can see what was waved through (`-json` for tooling).
+
+## For AI agents
+
+gosloplint is a set of guardrails: an agent that hits one fixes the code the
+way the message says, rather than ignoring the finding.
+[skills/gosloplint/SKILL.md](skills/gosloplint/SKILL.md) is an agent skill
+that says how: run the lint, read each message and `gosloplint explain`,
+fix, rerun until clean, ignore only for a listed reason, and never edit a
+baseline or raise a limit to pass. Copy the `skills/gosloplint` directory
+into your repository's `.claude/skills/`, or point to the file from
+`AGENTS.md` or `CLAUDE.md`.
 
 ## Baselines
 

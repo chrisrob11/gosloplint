@@ -52,3 +52,48 @@ Flags (each `-errtemplate.<flag>`, and in golangci-lint the
 - `attrs` (default `log/slog`'s `String`, `Int`, `Int64`, `Uint64`,
   `Float64`, `Bool`, `Duration`, `Time`, `Any`): the field constructors,
   `pkg/path.Func`, whose first argument is the key.
+
+## How to fix
+
+The template and the call disagree; make them match. Each finding names the
+field.
+
+### A placeholder with no field
+
+Pass the field, keyed as the placeholder is.
+
+```go
+// Before: "{size} > {limit} bytes" renders "10 > {limit} bytes".
+return codes.New(TooLarge, slog.Int("size", n))
+
+// After
+return codes.New(TooLarge, slog.Int("size", n), slog.Int("limit", max))
+```
+
+When the value is only sometimes known, make the segment optional in the
+template (with `-errtemplate.optional`), rather than passing an empty field.
+
+### A field with no placeholder
+
+Usually a misspelt key: fix it to the placeholder it fills. If the field is
+extra, drop it, or add the placeholder to the template when the message
+should show it.
+
+```go
+// Before
+return codes.New(TooLarge, slog.Int("sise", n), slog.Int("limit", max))
+
+// After
+return codes.New(TooLarge, slog.Int("size", n), slog.Int("limit", max))
+```
+
+### A field given twice
+
+Drop one, keeping the value the message should show.
+
+## When an ignore is right
+
+"False positive" alone is not a reason. The analyzer reports only what it
+can prove from constants, so a finding is rarely wrong. The one case that
+holds: the constructor fills the key itself, which `-errtemplate.reserved`
+is for; set it once rather than ignoring each call.

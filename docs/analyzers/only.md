@@ -73,3 +73,50 @@ none.
 
 Flags: none. The analyzer exports a fact for each annotated symbol, so it
 sees directives in every package it analyzes, dependencies included.
+
+## How to fix
+
+The directive on the symbol is the design: only the directories it names may
+use it. Follow it rather than widening it.
+
+### `//gosloplint:only`
+
+Call what the allowed packages export for this, or move the code that needs
+the symbol into one of them.
+
+```go
+// Before, in internal/api: clears a range directly.
+store.ClearRange(r)
+
+// After: the store exposes the operation callers may use.
+if err := store.DeleteTenant(ctx, tenantID); err != nil {
+	return err
+}
+```
+
+### `//gosloplint:confine`
+
+Keep the type out of the signature: take or return what the confining
+package gives instead, such as an ID or a narrower handle, and let the
+confined type stay inside.
+
+```go
+// Before, in internal/api
+func handle(root store.Root) error
+
+// After
+func handle(tenantID string) error
+```
+
+### A misplaced or malformed directive
+
+Put the directive alone in the doc comment of the one declaration it
+restricts, with at least one directory glob, and `confine` only on a type.
+
+## When an ignore is right
+
+"False positive" alone is not a reason. The restriction is declared by the
+code's own authors, so the right change is usually to the directive, made
+by whoever owns the symbol: add the directory to its globs, saying why in
+the symbol's doc. An ignore at a single use is right only for a one-off
+that will go away, such as a migration (say which and when).

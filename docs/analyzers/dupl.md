@@ -100,6 +100,9 @@ entirely, from a line in its doc comment, and the reason is required:
 func (d *Driver) replay() { /* ... */ }
 ```
 
+A reason that would fit any copy ("intentional", "ok", "by design") exempts
+nothing, as a missing one does, so the copy is reported.
+
 ## How to fix
 
 Move the shared statements into one function and call it from both

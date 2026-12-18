@@ -25,6 +25,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 
+	"github.com/chrisrob11/gosloplint/internal/reason"
 	"github.com/chrisrob11/gosloplint/internal/testapi"
 )
 
@@ -37,7 +38,9 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-const marker = "//emptyskip:ok"
+// Marker is the comment that, with a reason after it, on the line above a
+// skip exempts the test. A reason that would fit any test is none.
+const Marker = "//emptyskip:ok"
 
 func run(pass *analysis.Pass) (any, error) {
 	ins := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
@@ -109,12 +112,15 @@ func check(pass *analysis.Pass, file *ast.File, body *ast.BlockStmt, name string
 	if !ok || !testapi.IsTestingMethod(pass.TypesInfo, call, "Skip", "Skipf", "SkipNow") {
 		return
 	}
-	reason, marked := exemption(pass, file, expr)
+	why, marked := exemption(pass, file, expr)
 	switch {
 	case !marked:
-		pass.Reportf(expr.Pos(), "%s: test body is only a skip: it reports green and runs nothing", name)
-	case reason == "":
-		pass.Reportf(expr.Pos(), "%s: %s needs a reason after it: why can this behaviour not be tested?", name, marker)
+		pass.Reportf(expr.Pos(), "%s: test body is only a skip: it reports green and runs nothing. Write the test, or delete it; if the behaviour cannot be tested, say why with %s <reason> above the skip", name, Marker)
+	case why == "":
+		pass.Reportf(expr.Pos(), "%s: %s needs a reason after it: why can this behaviour not be tested?", name, Marker)
+	case reason.Vacuous(why):
+		pass.Reportf(expr.Pos(), "%s: %s %q is no reason, it would fit any test: say why this behaviour cannot be tested, or write the test; until then it exempts nothing",
+			name, Marker, why)
 	}
 }
 
@@ -144,10 +150,10 @@ func exemption(pass *analysis.Pass, file *ast.File, stmt ast.Stmt) (reason strin
 		}
 		for _, c := range group.List {
 			text := strings.TrimSpace(c.Text)
-			if !strings.HasPrefix(text, marker) {
+			if !strings.HasPrefix(text, Marker) {
 				continue
 			}
-			rest := strings.TrimSpace(strings.TrimPrefix(text, marker))
+			rest := strings.TrimSpace(strings.TrimPrefix(text, Marker))
 			return strings.TrimSpace(strings.TrimLeft(rest, "-—:")), true
 		}
 	}
