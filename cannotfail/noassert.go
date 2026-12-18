@@ -37,10 +37,15 @@ func noAsserts(c *checker, f *ast.File) {
 			smokeName(fd.Name.Name) || helperProcess(c, fd.Body) || nilReceiver(c, fd.Body) {
 			continue
 		}
-		if interfaceChecks(c, fd.Body) {
+		switch compileTimeOnly(c, fd.Body) {
+		case interfaceAssertions:
 			c.report(fd.Name, NoAssert, fd.Name.Name+" only holds a compile-time interface check, which the build does "+
 				"whether the test runs or not: move the var _ line to package level beside the type, where it documents "+
 				"the contract, and delete the test")
+			continue
+		case signatureAssertions:
+			// var _ func(string) (T, error) = F: a named record that an API
+			// keeps its shape, which fails the build when it changes.
 			continue
 		}
 		c.report(fd.Name, NoAssert, fd.Name.Name+" calls no t.Error, t.Fatal or assertion, directly or through a helper, so it passes "+
@@ -187,34 +192,52 @@ func isNil(c *checker, e ast.Expr) bool {
 	return ok && len(call.Args) == 1 && c.pass.TypesInfo.Types[call.Fun].IsType() && c.pass.TypesInfo.Types[call.Args[0]].IsNil()
 }
 
-// interfaceChecks reports whether body holds nothing but compile-time
-// interface checks: var _ I = T{} or var _ I = (*T)(nil).
-func interfaceChecks(c *checker, body *ast.BlockStmt) bool {
+// assertionKind sorts a body of compile-time assertions.
+type assertionKind int
+
+const (
+	notCompileTime assertionKind = iota
+	// interfaceAssertions: only var _ I = T{}, which belongs at package
+	// level beside the type.
+	interfaceAssertions
+	// signatureAssertions: var _ T = v with some T not an interface (a
+	// func signature, a struct an alias must stay), a compatibility
+	// record whose test name says what it keeps.
+	signatureAssertions
+)
+
+// compileTimeOnly sorts body by whether it holds nothing but compile-time
+// assertions, var _ T = v.
+func compileTimeOnly(c *checker, body *ast.BlockStmt) assertionKind {
 	if len(body.List) == 0 {
-		return false
+		return notCompileTime
 	}
+	kind := interfaceAssertions
 	for _, st := range body.List {
 		decl, ok := st.(*ast.DeclStmt)
 		if !ok {
-			return false
+			return notCompileTime
 		}
 		gen, ok := decl.Decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.VAR {
-			return false
+			return notCompileTime
 		}
 		for _, spec := range gen.Specs {
 			vs, ok := spec.(*ast.ValueSpec)
-			if !ok || vs.Type == nil || len(vs.Values) == 0 || !types.IsInterface(c.pass.TypesInfo.TypeOf(vs.Type)) {
-				return false
+			if !ok || vs.Type == nil || len(vs.Values) == 0 {
+				return notCompileTime
 			}
 			for _, id := range vs.Names {
 				if id.Name != "_" {
-					return false
+					return notCompileTime
 				}
+			}
+			if !types.IsInterface(c.pass.TypesInfo.TypeOf(vs.Type)) {
+				kind = signatureAssertions
 			}
 		}
 	}
-	return true
+	return kind
 }
 
 // helperProcess reports whether body opens with if os.Getenv(...) == or !=

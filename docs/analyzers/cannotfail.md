@@ -33,7 +33,11 @@ Checks:
   `Must` helper declared in a `_test.go` file is judged by its body
   instead. A test whose whole body is compile-time interface checks
   (`var _ FS = OsFs{}`, `var _ I = (*T)(nil)`) gets its own message: the
-  build makes the check whether the test runs or not.
+  build makes the check whether the test runs or not. A test whose whole
+  body is compile-time assertions of which some are not interface checks
+  (`var _ func(string) (string, error) = FetchID`) is not reported: it is
+  a named record that an API keeps its shape, and failing the build when
+  the shape changes is its point.
 - `empty-subtest`: a `t.Run` literal that can neither fail nor skip, by the
   same rules. A subtest that assigns a variable of the test around it, or
   sends on a channel, is not reported: the parent checks what it did.
@@ -172,11 +176,41 @@ Assert inside the subtest, or drop it.
 
 ### `dead-err`
 
-Check each error before the next assignment overwrites it.
+Check each error before the next assignment overwrites it, or say the test
+does not care by assigning it to `_`.
+
+```go
+// Before: Parse's error is overwritten before anything reads it.
+tmpl, err = tmpl.Parse(text)
+_, err = tmpl.Execute(&buf, data)
+
+// After
+tmpl, err = tmpl.Parse(text)
+if err != nil {
+	t.Fatal(err)
+}
+_, err = tmpl.Execute(&buf, data)
+```
+
+An error declared by `var err error` and never assigned is always nil:
+assign it the error of the call it was meant to check, or delete the
+check.
 
 ### `literal-field`
 
-Assert on a field the code under test set, not one the test just set.
+Delete the check, or assert on a value the code under test produced, not
+one the test just set.
+
+```go
+// Before: checks the line above it.
+c := Config{Name: "db"}
+assert.Equal(t, "db", c.Name)
+
+// After: checks what Load did with it.
+got, err := Load(c)
+require.NoError(t, err)
+assert.Equal(t, "db", got.Name)
+```
 
 ### `empty-loop`
 

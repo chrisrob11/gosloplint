@@ -2,13 +2,19 @@
 // which hide an error of the code under test.
 //
 // Reported: a must/Must helper in a _test.go file that fails the test on an
-// error of the package under test, so no test that uses it can assert that
-// function's error cases. Helpers over other packages build fixtures.
+// error of the package under test, when no test of the package asserts that
+// function's error cases: the helper then hides the only path to them.
+// Helpers over other packages build fixtures, and a helper over a function
+// whose error cases a test asserts directly (calls it and checks err == nil,
+// (err != nil) != wantErr, require.Error, errors.Is) is the idiomatic setup
+// helper, so neither is reported.
 package testhelper
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -21,7 +27,7 @@ import (
 // code under test.
 var Analyzer = &analysis.Analyzer{
 	Name: "testhelper",
-	Doc:  "testhelper: report must* test helpers that hide an error of the code under test\n\nReports a must/Must function in a _test.go file that takes a *testing.T, *testing.B or testing.TB, returns values but no error, calls t.Fatal, t.Fatalf or t.FailNow, and wraps a function of the package under test that returns an error. Return (T, error) and check it in the test, or call the function directly with require.NoError.",
+	Doc:  "testhelper: report must* test helpers that hide an error of the code under test\n\nReports a must/Must function in a _test.go file that takes a *testing.T, *testing.B or testing.TB, returns values but no error, calls t.Fatal, t.Fatalf or t.FailNow, and wraps a function of the package under test that returns an error, when no test of the package asserts that function's error cases. Add a test of the function's error cases.",
 	URL:  "https://github.com/chrisrob11/gosloplint#testhelper",
 	Run:  run,
 }
@@ -45,14 +51,111 @@ func run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 			wrapped := ownErrorCall(pass, fn.Body)
-			if wrapped == nil {
+			if wrapped == nil || errorCasesTested(pass, wrapped) {
 				continue
 			}
-			pass.Reportf(fn.Name.Pos(), "%s fails the test on the error of %s, so no test can assert %s's error cases: return (T, error) and check it in the test, or call %s directly with require.NoError",
+			pass.Reportf(fn.Name.Pos(), "%s fails the test on the error of %s, and no test in this package asserts %s's error cases: add a test of %s's error cases (call it with bad input and check the error with require.Error or errors.Is); the helper can stay for setup",
 				fn.Name.Name, wrapped.Name(), wrapped.Name(), wrapped.Name())
 		}
 	}
 	return nil, nil
+}
+
+// errorCasesTested reports whether a function in a test file of this pass,
+// other than a must helper, calls fn and checks that it fails: it compares
+// the error to nil expecting one (err == nil, (err != nil) != tc.wantErr),
+// or hands it, or the call, to an assertion named for errors
+// (require.Error, assert.ErrorIs, errors.Is).
+func errorCasesTested(pass *analysis.Pass, fn *types.Func) bool {
+	for _, file := range pass.Files {
+		if !testapi.IsTestFile(pass.Fset, file) {
+			continue
+		}
+		for _, decl := range file.Decls {
+			d, ok := decl.(*ast.FuncDecl)
+			if ok && d.Body != nil && !isMust(d.Name.Name) && checksFailure(pass, d.Body, fn) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// checksFailure reports whether body checks that a call to fn fails.
+func checksFailure(pass *analysis.Pass, body *ast.BlockStmt, fn *types.Func) bool {
+	errs := map[types.Object]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		as, ok := n.(*ast.AssignStmt)
+		if !ok || len(as.Rhs) != 1 || !isCallTo(pass, as.Rhs[0], fn) {
+			return true
+		}
+		if id, ok := as.Lhs[len(as.Lhs)-1].(*ast.Ident); ok && id.Name != "_" {
+			errs[pass.TypesInfo.ObjectOf(id)] = true
+		}
+		return true
+	})
+	isErr := func(e ast.Expr) bool {
+		if isCallTo(pass, e, fn) {
+			return true
+		}
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		return ok && errs[pass.TypesInfo.Uses[id]]
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BinaryExpr:
+			found = found || expectsError(pass, n, isErr)
+		case *ast.CallExpr:
+			found = found || assertsError(pass, n, isErr)
+		}
+		return !found
+	})
+	return found
+}
+
+// expectsError reports whether bin is err == nil, or compares err != nil
+// with a value such as tc.wantErr.
+func expectsError(pass *analysis.Pass, bin *ast.BinaryExpr, isErr func(ast.Expr) bool) bool {
+	if bin.Op != token.EQL && bin.Op != token.NEQ {
+		return false
+	}
+	for _, pair := range [2][2]ast.Expr{{bin.X, bin.Y}, {bin.Y, bin.X}} {
+		if bin.Op == token.EQL && isErr(pair[0]) && pass.TypesInfo.Types[pair[1]].IsNil() {
+			return true
+		}
+		inner, ok := ast.Unparen(pair[0]).(*ast.BinaryExpr)
+		if ok && (isErr(inner.X) || isErr(inner.Y)) && !pass.TypesInfo.Types[pair[1]].IsNil() {
+			return true
+		}
+	}
+	return false
+}
+
+// assertsError reports whether call hands an error to an assertion that
+// expects one: Error, ErrorIs, ErrorAs, ErrorContains, EqualError (testify),
+// or errors.Is and errors.As. testing's own Error and Errorf only report.
+func assertsError(pass *analysis.Pass, call *ast.CallExpr, isErr func(ast.Expr) bool) bool {
+	callee, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+	if !ok || callee.Pkg() == nil || callee.Pkg().Path() == "testing" {
+		return false
+	}
+	switch callee.Name() {
+	case "Error", "ErrorIs", "ErrorAs", "ErrorContains", "EqualError", "Is", "As":
+	default:
+		return false
+	}
+	return slices.ContainsFunc(call.Args, isErr)
+}
+
+// isCallTo reports whether e calls fn.
+func isCallTo(pass *analysis.Pass, e ast.Expr, fn *types.Func) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	got, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+	return ok && got.Origin() == fn.Origin()
 }
 
 // isMust reports whether name is mustX or MustX. No Test, Benchmark, Fuzz or

@@ -30,6 +30,7 @@ var Checks = []string{FailOpen, NoOp}
 // guard outside one, or inside a function literal.
 type funcInfo struct {
 	name string
+	doc  string
 	sig  *types.Signature
 }
 
@@ -41,7 +42,7 @@ func (c *checker) enclosing(stack []ast.Node) funcInfo {
 	for i := len(stack) - 1; i >= 0; i-- {
 		switch f := stack[i].(type) {
 		case *ast.FuncDecl:
-			fn := funcInfo{name: f.Name.Name}
+			fn := funcInfo{name: f.Name.Name, doc: f.Doc.Text()}
 			if obj, ok := c.pass.TypesInfo.Defs[f.Name].(*types.Func); ok {
 				fn.sig = obj.Signature()
 			}
@@ -53,31 +54,68 @@ func (c *checker) enclosing(stack []ast.Node) funcInfo {
 	return funcInfo{}
 }
 
-// grants reports whether the function's name or its bool result says the
-// bool is a permission: Allow, CanEdit, IsActionAllowed, CheckAccess, a
-// result named ok or allowed.
+// grants reports whether the function is a permission check: its name
+// starts Allow, Authorize, Permit, Grant or Can, or reads IsXAllowed, and
+// its bool result, if named, says allowed. A bool named ok, skip or found
+// is something else (a lookup hit, an entry to skip), and so is a predicate
+// named for what it filters (responsesEnumAllowed, mayBeIn, validateName):
+// true from them grants nothing.
 func (fn funcInfo) grants(boolAt int) bool {
+	if n := strings.ToLower(fn.sig.Results().At(boolAt).Name()); n != "" && !grantWords[n] {
+		return false
+	}
 	words := camel.Words(fn.name)
-	if len(words) > 0 && grantVerbs[strings.ToLower(words[0])] {
-		return true
+	if len(words) == 0 {
+		return false
 	}
-	for _, w := range words {
-		if grantWords[strings.ToLower(w)] {
-			return true
-		}
-	}
-	return grantWords[strings.ToLower(fn.sig.Results().At(boolAt).Name())]
+	first, last := strings.ToLower(words[0]), strings.ToLower(words[len(words)-1])
+	return grantVerbs[first] || first == "is" && grantWords[last]
 }
 
 var (
 	grantVerbs = map[string]bool{
-		"allow": true, "can": true, "may": true, "check": true, "authorize": true, "authorise": true,
-		"verify": true, "valid": true, "validate": true, "permit": true,
+		"allow": true, "allows": true, "authorize": true, "authorise": true, "authorizes": true,
+		"authorises": true, "permit": true, "permits": true, "grant": true, "grants": true, "can": true,
 	}
 	grantWords = map[string]bool{
-		"ok": true, "allowed": true, "permitted": true, "authorized": true, "authorised": true, "granted": true,
+		"allowed": true, "permitted": true, "authorized": true, "authorised": true, "granted": true,
 	}
 )
+
+// optional reports whether the function says an empty input is nothing to
+// do: its name starts Try or Maybe (a best-effort call), or its doc comment
+// says an empty value is a no-op or ignored.
+func (fn funcInfo) optional() bool {
+	words := camel.Words(fn.name)
+	if len(words) > 0 && (strings.EqualFold(words[0], "try") || strings.EqualFold(words[0], "maybe")) {
+		return true
+	}
+	doc := strings.ToLower(fn.doc)
+	if !strings.Contains(doc, "empty") {
+		return false
+	}
+	for _, w := range []string{"no-op", "noop", "no op", "does nothing", "ignored", "nothing to do"} {
+		if strings.Contains(doc, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// removesIf reports whether the function removes on a condition
+// (clearActiveIfMatches, deleteIfExists): it is idempotent by its name, so
+// nothing to remove is success, as os.RemoveAll on a missing path is.
+func (fn funcInfo) removesIf() bool {
+	if !fn.removes() {
+		return false
+	}
+	for _, w := range camel.Words(fn.name) {
+		if strings.EqualFold(w, "if") {
+			return true
+		}
+	}
+	return false
+}
 
 // removes reports whether the function's name says it takes something away:
 // removing what was never stored is rightly nothing to do, as delete on a
@@ -119,7 +157,7 @@ func (c *checker) silentExit(fn funcInfo, body []ast.Stmt) (string, bool) {
 	}
 	results := fn.sig.Results()
 	if len(ret.Results) == 0 {
-		if results.Len() > 0 || fn.removes() {
+		if results.Len() > 0 || fn.removes() || fn.optional() {
 			return "", false
 		}
 		return NoOp, true
@@ -137,11 +175,11 @@ func (c *checker) silentExit(fn funcInfo, body []ast.Stmt) (string, bool) {
 		}
 		returnsNilError = returnsNilError || isError(results.At(i).Type())
 	}
-	return nilError, returnsNilError
+	return nilError, returnsNilError && !fn.optional() && !fn.removesIf()
 }
 
 // failsOpen reports whether ret returns the constant true as the function's
-// first bool result, with any error beside it nil, from a function that
+// only bool result, with any error beside it nil, from a function that
 // grants permission.
 func (c *checker) failsOpen(fn funcInfo, ret *ast.ReturnStmt) bool {
 	results := fn.sig.Results()
@@ -151,7 +189,10 @@ func (c *checker) failsOpen(fn funcInfo, ret *ast.ReturnStmt) bool {
 		if isError(t) && !c.pass.TypesInfo.Types[ret.Results[i]].IsNil() {
 			return false
 		}
-		if b, ok := t.Underlying().(*types.Basic); ok && b.Kind() == types.Bool && boolAt < 0 {
+		if b, ok := t.Underlying().(*types.Basic); ok && b.Kind() == types.Bool {
+			if boolAt >= 0 {
+				return false
+			}
 			boolAt = i
 		}
 	}

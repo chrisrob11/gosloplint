@@ -14,10 +14,19 @@ import (
 // backgroundCase returns the check and message for call, a
 // context.Background or context.TODO call enclosed by stack, or "" for
 // none: the fix depends on what the code around it already has.
-func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node) (check, msg string) {
+func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, st *state) (check, msg string) {
 	name := "context." + typeutil.Callee(pass.TypesInfo, call).Name()
+	if inCleanup(pass, stack) || boundsShutdown(pass, stack) {
+		return "", ""
+	}
 	fn := innermostFunc(stack)
 	if fn < 0 {
+		switch {
+		case reflectOnly(pass, stack) || sentinelDecl(pass, stack, st.sentinels):
+			return "", ""
+		case lifetimeRoot(pass, stack):
+			return BackgroundGlobal, name + " in a package-level variable" + lifetimeFix
+		}
 		return BackgroundGlobal, name + " in a package-level variable makes a context at import, which no caller can cancel: delete the variable and take ctx as the first parameter where it is used"
 	}
 	if v, ok := nilFallback(pass, stack); ok {
@@ -25,7 +34,7 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node) (
 	}
 	if decl, ok := stack[fn].(*ast.FuncDecl); ok {
 		if inner, ok := wrapped(pass, decl, call); ok {
-			if deprecated(decl.Doc) {
+			if deprecated(decl.Doc) || satisfiesInterface(pass, decl) {
 				return "", ""
 			}
 			f := decl.Name.Name
@@ -47,12 +56,200 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node) (
 		return BackgroundCobra, name + " inside a cobra command: use " + v + ".Context(), the context the root command was run with, so a signal cancels the work (run the root with ExecuteContext and signal.NotifyContext)"
 	}
 	if v, ok := param(pass, stack, isTestingTB, "t"); ok {
-		return BackgroundTest, name + " in a test helper: use " + v + ".Context(), which is cancelled when the test ends"
+		where := "a test helper"
+		if inTestBody(pass, stack) {
+			where = "a test"
+		}
+		return BackgroundTest, name + " in " + where + ": use " + v + ".Context(), which is cancelled when the test ends"
 	}
 	if d, ok := stack[outermostFunc(stack)].(*ast.FuncDecl); ok && d.Recv == nil && d.Name.Name == "init" {
-		return BackgroundInit, name + " in init: init runs on import with no caller to cancel or bound its work, so I/O does not belong there. Move the work to a function that takes ctx and call it from main or a constructor"
+		switch {
+		case lifetimeRoot(pass, stack):
+			return BackgroundInit, name + " in init" + lifetimeFix
+		case installsDefault(pass, call, stack):
+			return "", ""
+		}
+		return BackgroundInit, name + " in init: init runs on import with no caller to cancel or bound what it starts. Move the work to a function that takes ctx and call it from main or a constructor"
 	}
 	return Background, name + " creates a context from nothing: take ctx as the first parameter from the caller"
+}
+
+// lifetimeFix is the message for a package-level context and cancel func.
+const lifetimeFix = " roots a package-level context and its cancel func: a process-lifetime context that any code can end and no caller owns. Own the lifetime in a server struct: keep ctx and cancel as its fields, set by its Start(ctx) from the ctx main passes and ended by its Stop"
+
+// lifetimeRoot reports whether the call atop stack is the parent of
+// context.WithCancel or WithCancelCause: a cancellable root, not a context
+// work runs under now.
+func lifetimeRoot(pass *analysis.Pass, stack []ast.Node) bool {
+	parent, ok := parentCall(stack)
+	return ok && isContextFunc(pass, parent, "WithCancel", "WithCancelCause")
+}
+
+// parentCall returns the call whose argument the call atop stack is.
+func parentCall(stack []ast.Node) (*ast.CallExpr, bool) {
+	if len(stack) < 2 {
+		return nil, false
+	}
+	parent, ok := stack[len(stack)-2].(*ast.CallExpr)
+	return parent, ok && slices.Contains(parent.Args, stack[len(stack)-1].(ast.Expr))
+}
+
+// inCleanup reports whether stack is inside a function literal handed to
+// a testing Cleanup: t.Context() is cancelled before cleanups run, so a
+// cleanup that must still reach a server needs a context of its own.
+func inCleanup(pass *analysis.Pass, stack []ast.Node) bool {
+	for i := len(stack) - 1; i > 0; i-- {
+		lit, ok := stack[i].(*ast.FuncLit)
+		if !ok {
+			continue
+		}
+		call, ok := stack[i-1].(*ast.CallExpr)
+		if !ok || !slices.Contains(call.Args, ast.Expr(lit)) {
+			continue
+		}
+		if f, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func); ok && f.Name() == "Cleanup" &&
+			f.Pkg() != nil && f.Pkg().Path() == "testing" {
+			return true
+		}
+	}
+	return false
+}
+
+// boundsShutdown reports whether the call atop stack feeds
+// context.WithTimeout or WithDeadline whose context is handed to a Stop,
+// Shutdown or Close in the same function: the net/http Server.Shutdown
+// idiom, a bounded stop that must run after the caller's context is done.
+func boundsShutdown(pass *analysis.Pass, stack []ast.Node) bool {
+	parent, ok := parentCall(stack)
+	if !ok || len(stack) < 3 || !isContextFunc(pass, parent, "WithTimeout", "WithDeadline", "WithTimeoutCause", "WithDeadlineCause") {
+		return false
+	}
+	assign, ok := stack[len(stack)-3].(*ast.AssignStmt)
+	if !ok {
+		return false
+	}
+	id, ok := assign.Lhs[0].(*ast.Ident)
+	fn := innermostFunc(stack)
+	if !ok || fn < 0 {
+		return false
+	}
+	ctx := pass.TypesInfo.ObjectOf(id)
+	found := false
+	ast.Inspect(stack[fn], func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if ok && stops(call.Fun) {
+			for _, a := range call.Args {
+				if ai, ok := a.(*ast.Ident); ok && pass.TypesInfo.Uses[ai] == ctx {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// stops reports whether fun is named for stopping something: Stop,
+// Shutdown, Close, Drain, Terminate, GracefulStop and their longer forms.
+func stops(fun ast.Expr) bool {
+	var name string
+	switch f := fun.(type) {
+	case *ast.SelectorExpr:
+		name = f.Sel.Name
+	case *ast.Ident:
+		name = f.Name
+	}
+	l := strings.ToLower(name)
+	for _, p := range []string{"stop", "shutdown", "close", "drain", "terminate", "graceful"} {
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// reflectOnly reports whether the call atop stack sits in an argument of
+// reflect.TypeOf or reflect.ValueOf: a context made to read its type, which
+// no work runs under.
+func reflectOnly(pass *analysis.Pass, stack []ast.Node) bool {
+	for _, n := range stack[:len(stack)-1] {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		if f, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func); ok && f.Pkg() != nil &&
+			f.Pkg().Path() == "reflect" && (f.Name() == "TypeOf" || f.Name() == "ValueOf") {
+			return true
+		}
+	}
+	return false
+}
+
+// sentinelDecl reports whether the call atop stack initialises one of
+// sentinels, a variable only ever compared.
+func sentinelDecl(pass *analysis.Pass, stack []ast.Node, sentinels map[*types.Var]bool) bool {
+	vs, ok := stack[len(stack)-2].(*ast.ValueSpec)
+	if !ok {
+		return false
+	}
+	for i, val := range vs.Values {
+		if val == stack[len(stack)-1] && i < len(vs.Names) {
+			v, ok := pass.TypesInfo.Defs[vs.Names[i]].(*types.Var)
+			return ok && sentinels[v]
+		}
+	}
+	return false
+}
+
+// installsDefault reports whether the call atop stack is handed to a
+// function of this package whose other arguments are nil, constants or
+// empty literals: init installing a default with nothing configured, which
+// has no work for a caller to cancel.
+func installsDefault(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node) bool {
+	parent, ok := parentCall(stack)
+	if !ok {
+		return false
+	}
+	f, ok := typeutil.Callee(pass.TypesInfo, parent).(*types.Func)
+	if !ok || f.Pkg() != pass.Pkg {
+		return false
+	}
+	for _, a := range parent.Args {
+		if a == ast.Expr(call) {
+			continue
+		}
+		tv := pass.TypesInfo.Types[a]
+		lit, isLit := ast.Unparen(a).(*ast.CompositeLit)
+		if !tv.IsNil() && tv.Value == nil && (!isLit || len(lit.Elts) > 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// inTestBody reports whether the innermost function in stack with a
+// testing parameter is a test itself (a Test, Benchmark or Fuzz function,
+// or a subtest's function literal) rather than a helper.
+func inTestBody(pass *analysis.Pass, stack []ast.Node) bool {
+	for i := len(stack) - 1; i >= 0; i-- {
+		ft := funcType(stack[i])
+		if ft == nil || !slices.ContainsFunc(ft.Params.List, func(f *ast.Field) bool {
+			return isTestingTB(pass.TypesInfo.TypeOf(f.Type))
+		}) {
+			continue
+		}
+		decl, ok := stack[i].(*ast.FuncDecl)
+		if !ok {
+			return true
+		}
+		for _, p := range []string{"Test", "Benchmark", "Fuzz"} {
+			if strings.HasPrefix(decl.Name.Name, p) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 func inScope(name, ctx string) string {

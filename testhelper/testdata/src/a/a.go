@@ -1,6 +1,9 @@
 package a
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // Doc is what Parse builds.
 type Doc struct{ Body string }
@@ -13,6 +16,19 @@ type Store struct{}
 
 // Get looks a row up.
 func (*Store) Get(id string) (string, error) { return id, nil }
+
+// Decode, Spec and Load are code under test whose error cases tests assert
+// directly.
+func Decode(s string) (*Doc, error) { return &Doc{Body: s}, nil }
+
+// Spec parses a device spec.
+func Spec(s string) (*Doc, error) { return &Doc{Body: s}, nil }
+
+// Load loads a doc.
+func Load(s string) (*Doc, error) { return &Doc{Body: s}, nil }
+
+// ErrEmpty is Load's error for an empty input.
+var ErrEmpty = errors.New("empty")
 
 // Count cannot fail.
 func Count(s string) int { return len(s) }

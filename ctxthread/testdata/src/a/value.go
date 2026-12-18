@@ -48,11 +48,17 @@ func authenticate(next http.Handler) http.Handler {
 	})
 }
 
-// A key of a built-in type collides with any other package's.
-const tenantKey = "tenant"
+// A key of a built-in type collides with any other package's. It is
+// reported once, at its declaration, not at each use.
+const tenantKey = "tenant" // want `basic-key: tenantKey is a context key of type string, which collides with any other package's key of that type and value \(SA1029\): declare an unexported key type \(type ctxKey struct\{\}\) and use it; if other packages must set the value, export a setter`
 
 func withTenant(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, tenantKey, id) // want `basic-key: context.WithValue\(\.\.\., tenantKey, \.\.\.\) uses a key of type string, which collides`
+	return context.WithValue(ctx, tenantKey, id)
+}
+
+func tenantOf(ctx context.Context) string {
+	id, _ := ctx.Value(tenantKey).(string)
+	return id
 }
 
 func tenant(ctx context.Context) string {
