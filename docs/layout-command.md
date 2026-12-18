@@ -49,8 +49,11 @@ from its code or its tests, when that importer is a package of another
 scanned module. The package is versioned and released with a module that
 does not use it, so every change to it is a release of one module for the
 sake of another. Fold it into its importer, or move it below the importer
-as `internal/`. The finding is reported at the package clause of the file
-holding the package doc comment (else of its first file).
+as `internal/`. When only the importer's tests import it, the finding says
+so and asks for it to move into those `_test.go` files instead, since
+folding it into the importer would put test code in its build. The finding
+is reported at the package clause of the file holding the package doc
+comment (else of its first file).
 
 Not reported:
 
@@ -99,13 +102,21 @@ Not reported:
 
 ### `stalereplace`: a replace the go command ignores
 
-A `replace` in a scanned module's `go.mod` whose module the `go.mod` does
-not require, directly or indirectly, and whose packages no package of the
-module imports, from its code, its tests or a `tool` directive. The go
-command ignores such a replace; it is left from a module that was removed
-or merged, and points at a path that may no longer exist. Delete it. A
-`go.mod` before `go 1.17` is left alone: without module graph pruning its
-require list may omit modules its imports need.
+A `replace` in a scanned module's `go.mod` of a module outside its module
+graph. The go command ignores such a replace; it is left from a module
+that was removed or merged, and points at a path that may no longer exist.
+Delete it.
+
+A module the `go.mod` requires, directly or indirectly, or whose packages
+a package of the module imports (from its code, its tests or a `tool`
+directive), is in the graph. One it does not require can be too: a module
+a dependency requires is in the graph, and a replace of it changes the
+build though no package of it is built. For each replace left after the
+first test, `gosloplint layout` lists the graph with
+`go list -mod=readonly -m all`, which may need the module cache or the
+network, as loading the packages does. A `go.mod` before `go 1.17` is left
+alone: without module graph pruning its require list may omit modules its
+imports need.
 
 ## Suppressing a finding
 
@@ -144,7 +155,7 @@ A layout directive that cannot be trusted is reported, as the check
 `ignore`, so it does not rot: one with no reason, one naming a check layout
 does not have, and one that suppresses nothing, judged against the run's
 flags. A directive above a package clause but apart from the package doc
-comment (a file header) covers nothing and is reported stale. Only package
+comment (a file header) covers nothing and is reported as misplaced. Only package
 doc comments and `go.mod` files are read: a layout directive elsewhere in a
 Go file is not read, and the analyzers know the `layout` name, so they
 neither report nor judge it.

@@ -161,4 +161,7 @@ func TestProblemAndStale(t *testing.T) {
 	if got, want := ignore.Stale(dirs[0]), "//gosloplint:ignore fake:one suppresses no fake finding: delete it"; got != want {
 		t.Errorf("Stale = %q, want %q", got, want)
 	}
+	if got, want := ignore.Misplaced(dirs[0], "up"), "//gosloplint:ignore fake:one covers nothing here: move it up"; got != want {
+		t.Errorf("Misplaced = %q, want %q", got, want)
+	}
 }

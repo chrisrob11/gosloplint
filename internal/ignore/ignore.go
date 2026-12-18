@@ -233,6 +233,13 @@ func Stale(d *Directive) string {
 	return fmt.Sprintf("%s %s suppresses no %s finding: delete it", Prefix, d.target(), d.Analyzer)
 }
 
+// Misplaced is the message for d when it sits where it covers nothing, and
+// where is where it would cover something, as "into the package doc
+// comment".
+func Misplaced(d *Directive, where string) string {
+	return fmt.Sprintf("%s %s covers nothing here: move it %s", Prefix, d.target(), where)
+}
+
 // problem is what is wrong with d for the copy of analyzer to report, ""
 // when nothing is or another copy reports it.
 func problem(d *Directive, analyzer string, first bool, known map[string][]string) string {
