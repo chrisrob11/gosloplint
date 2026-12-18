@@ -129,6 +129,54 @@ func TestLayoutConsumers(t *testing.T) {
 	}
 }
 
+// TestLayoutConsumersNeverMakeADirectiveStale: a directive for a finding
+// the run without -consumers reports is used in the run with them, where
+// the app's import of verify makes the finding go away; one that
+// suppresses nothing without them is stale with them too.
+func TestLayoutConsumersNeverMakeADirectiveStale(t *testing.T) {
+	layoutTree(t)
+	write(t, "verify/verify.go", "// Package verify checks tokens.\n//\n//gosloplint:ignore layout:oneimporter the app imports it too\npackage verify\n\nvar X = 1\n")
+	write(t, "entry/entry.go", "//gosloplint:ignore layout:oneimporter the app imports it\npackage entry\n\nvar X = 1\n")
+	write(t, "shared/shared.go", "// Package shared is used by kit and auth.\n//\n//gosloplint:ignore layout:oneimporter it is shared\npackage shared\n\nvar X = 1\n")
+	want := staleGone +
+		"entry/entry.go:1:1: ignore: //gosloplint:ignore layout:oneimporter suppresses no layout finding: delete it\n" +
+		tinyPair +
+		"shared/shared.go:3:1: ignore: //gosloplint:ignore layout:oneimporter suppresses no layout finding: delete it\n" +
+		tinyTiny
+	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 1 || out != want {
+		t.Errorf("without consumers = %d, %q (stderr %q), want verify's directive used, entry's and shared's stale:\n%s", code, out, errOut, want)
+	}
+	if code, out, errOut := layoutCmd("-min-lines", "30", "-consumers", "../app"); code != 1 || out != want {
+		t.Errorf("with consumers = %d, %q (stderr %q), want the same: verify's directive not stale, entry's and shared's still stale:\n%s", code, out, errOut, want)
+	}
+}
+
+// TestLayoutAFailedConsumerNeverMakesADirectiveStale: a consumer that
+// fails to load holds back the packages of what it requires, and leaves
+// the tinymodule check alone, as it would if it loaded; neither makes a
+// directive that the run without it uses stale.
+func TestLayoutAFailedConsumerNeverMakesADirectiveStale(t *testing.T) {
+	layoutTree(t)
+	const broken = "package main\n\nimport \"github.com/acme/nowhere\"\n\nvar _ = nowhere.X\n\nfunc main() {}\n"
+	write(t, "verify/verify.go", "// Package verify checks tokens.\n//\n//gosloplint:ignore layout:oneimporter the app imports it too\npackage verify\n\nvar X = 1\n")
+	write(t, "pair/go.mod", "//gosloplint:ignore layout:tinymodule released on its own cadence\nmodule github.com/acme/kit/pair\n\ngo 1.22\n")
+	write(t, "../app/go.mod", "module github.com/acme/app\n\ngo 1.22\n\nrequire github.com/acme/kit v0.0.0\n\nreplace github.com/acme/kit => ../kit\n")
+	write(t, "../app/main.go", broken)
+	write(t, "pair/_app/go.mod", "module github.com/acme/pairapp\n\ngo 1.22\n")
+	write(t, "pair/_app/main.go", broken)
+	want := staleGone + tinyTiny
+	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 1 || out != want {
+		t.Errorf("without consumers = %d, %q (stderr %q), want both directives used:\n%s", code, out, errOut, want)
+	}
+	code, out, errOut := layoutCmd("-min-lines", "30", "-consumers", "../app,pair/_app")
+	if code != 1 || out != want {
+		t.Errorf("with broken consumers = %d, %q (stderr %q), want both directives still used:\n%s", code, out, errOut, want)
+	}
+	if strings.Count(errOut, "gosloplint layout: skipped ") != 2 || !strings.Contains(errOut, "skipped "+filepath.Join("pair", "_app", "go.mod")) {
+		t.Errorf("stderr = %q, want both consumers skipped with a warning", errOut)
+	}
+}
+
 func TestLayoutMinLinesAndNeighbours(t *testing.T) {
 	layoutTree(t)
 	code, out, _ := layoutCmd()

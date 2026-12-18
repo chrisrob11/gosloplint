@@ -41,6 +41,8 @@ A directive that cannot be trusted is itself reported, with the prefix
   against the configuration the run has: a directive for a check that is
   disabled, or for a finding that only another setting produces, is stale
   there. A directive for an analyzer that is not running is not judged.
+  The one exception is `gosloplint layout -consumers`: a directive the run
+  without `-consumers` needs is not stale with them.
 
 Each analyzer reports the directives naming it; one naming no known
 analyzer is reported by the first analyzer of the set, comment unless the

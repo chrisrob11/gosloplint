@@ -30,7 +30,9 @@ that is an error. It could import packages of the modules its `go.mod`
 requires, so `oneimporter` holds those modules' packages back rather than
 count importers it cannot see; one whose `go.mod` cannot be read, or is
 before go 1.17, holds back every package. A module that holds the skipped
-one's directory is not reported as a `tinymodule`, as if it had loaded.
+one's directory is not reported as a `tinymodule`, as if it had loaded; a
+skipped consumer's directory is not counted, as a consumer that loads is
+not.
 
 ## Flags
 
@@ -81,7 +83,11 @@ Not reported:
 
 Without `-consumers`, an importer outside the scanned modules is invisible:
 a library package that one sibling module imports and apps import too is
-reported. Name the apps' modules with `-consumers` to count them.
+reported. Name the apps' modules with `-consumers` to count them. Where a
+run cannot see the apps (a library's CI without the apps' repository),
+suppress the finding with a directive saying the apps import the package:
+the run with `-consumers` does not report that directive as stale (see
+[Suppressing a finding](#suppressing-a-finding)).
 
 ### `tinymodule`: a module with no reason to be versioned apart
 
@@ -163,7 +169,14 @@ block directly below it, or the line it ends.
 A layout directive that cannot be trusted is reported, as the check
 `ignore`, so it does not rot: one with no reason, one naming a check layout
 does not have, and one that suppresses nothing, judged against the run's
-flags. A directive above a package clause but apart from the package doc
+flags. `-consumers` is the exception: a directive is stale only when it
+would suppress nothing in the same run without `-consumers` either. The
+consumers are knowledge a run without them lacks, so they can make a
+directive unneeded (the app's import makes two importers, and the finding
+goes away) but never stale, and the run with them and the one without can
+both be clean. A directive that suppresses nothing without them, like one
+on a package two scanned packages import, is reported in both. A
+directive above a package clause but apart from the package doc
 comment (a file header) covers nothing and is reported as misplaced. Only package
 doc comments and `go.mod` files are read: a layout directive elsewhere in a
 Go file is not read, and the analyzers know the `layout` name, so they
