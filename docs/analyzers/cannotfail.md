@@ -6,12 +6,18 @@ name.
 
 Checks:
 
-- `const-assert`: a testify assertion given only literals
-  (`assert.True(t, true)`, `assert.NoError(t, nil)`, `require.Equal(t, 1, 2)`),
-  or an `if` whose condition is only literals and whose body fails the test
+- `const-assert`: a testify assertion that its literals make pass whatever
+  the code does (`assert.True(t, true)`, `assert.NoError(t, nil)`,
+  `assert.NotEqual(t, "a", "b")`), or an `if` whose condition is literals
+  only and always false, so the failing body inside it never runs
   (`if false { t.Fatal() }`). Named constants are not literals:
   `assert.Equal(t, wireVersion, protocolV3)` checks that two declarations
-  agree. A comparison of a value to itself is selfassert's.
+  agree. A comparison of a value to itself is selfassert's. A literal check
+  that always fails (`assert.True(t, false, "unreachable")`,
+  `require.Equal(t, 1, 2)`) is not reported: it fails whenever it runs, so
+  it is a "never get here". Nor is an always-true condition, whose body
+  runs every time and decides the outcome itself, as in the scoping idiom
+  `if _, err := f(); true { check(t, err) }`.
 - `no-assert`: a `Test` function that can neither fail nor skip. A test
   fails through a failing `testing` method (`Error`, `Errorf`, `Fatal`,
   `Fatalf`, `Fail`, `FailNow`; `Skip` counts too), any testify call,
@@ -25,7 +31,9 @@ Checks:
   upper-case letter (`MustSave`, `regexp.MustCompile`) counts as failing:
   by Go convention it panics when it fails, and a panic fails the test. A
   `Must` helper declared in a `_test.go` file is judged by its body
-  instead.
+  instead. A test whose whole body is compile-time interface checks
+  (`var _ FS = OsFs{}`, `var _ I = (*T)(nil)`) gets its own message: the
+  build makes the check whether the test runs or not.
 - `empty-subtest`: a `t.Run` literal that can neither fail nor skip, by the
   same rules. A subtest that assigns a variable of the test around it, or
   sends on a channel, is not reported: the parent checks what it did.
@@ -79,11 +87,15 @@ Not read by `no-assert`: benchmarks, examples, fuzz targets, `TestMain`, a
 test whose parameter is `_` or unnamed (`func TestNoPanic(_ *testing.T)`
 says it only checks that the code survives), and a test or subtest with a
 comment, on the line above or inside it, or a name (`TestConcurrentWrites`,
-`t.Run("no panic", ...)`), saying it is for a panic, crash, race,
-concurrency, hang or deadlock; and an `os/exec` helper process, a test
-whose first statement is `if os.Getenv(...) != "1" { return }` (or `==`):
-the test that runs it as a subprocess asserts on what it did. Generated
-files are skipped.
+`TestStressRapidCreate`, `t.Run("no panic", ...)`), saying it is for a
+panic, crash, race, concurrency, hang, deadlock, a stress or soak run or a
+smoke test; a test or subtest whose name holds the word nil
+(`TestSetAttr_NilSpan`) or that calls a method on a nil pointer
+(`var tr *Trimmer; tr.Mark(id)`, `(*T)(nil).M()`), which shows the code is
+safe on nil, and can fail only by the panic it guards against; and an
+`os/exec` helper process, a test whose first statement is
+`if os.Getenv(...) != "1" { return }` (or `==`): the test that runs it as a
+subprocess asserts on what it did. Generated files are skipped.
 
 Flags:
 
@@ -98,3 +110,71 @@ Flags:
 
 In golangci-lint they are the `cannotfail.disable`, `cannotfail.enable` and
 `cannotfail.assert-funcs` settings.
+
+## How to fix
+
+`const-assert`: assert on what the code under test returned.
+
+```go
+// Before
+_, err := store.AddIntent(ctx, intent)
+assert.NoError(t, nil)
+
+// After
+_, err := store.AddIntent(ctx, intent)
+assert.NoError(t, err)
+```
+
+`no-assert`: check the result, or say it is a smoke test.
+
+```go
+// Before
+func TestRecordToolResult_Error(t *testing.T) {
+	_, span := StartSpan(ctx, "test.tool")
+	RecordToolResult(span, "file_read", 456, errors.New("read failed"))
+	span.End()
+}
+
+// After: assert on what the code recorded...
+func TestRecordToolResult_Error(t *testing.T) {
+	_, span := StartSpan(ctx, "test.tool")
+	RecordToolResult(span, "file_read", 456, errors.New("read failed"))
+	span.End()
+	if got := span.Status(); got != codes.Error {
+		t.Errorf("status = %v, want Error", got)
+	}
+}
+
+// ...or, when surviving is the point, say so with _.
+func TestRecordToolResult_NoPanicOnError(_ *testing.T) { ... }
+```
+
+`no-assert` on a compile-time interface check: move the line beside the
+type, where it documents the contract and fails the build.
+
+```go
+// Before, in osfs_test.go
+func TestOsFsImplementsFS(t *testing.T) {
+	var _ FS = OsFs{}
+}
+
+// After, in osfs.go
+var _ FS = OsFs{}
+```
+
+`empty-subtest`: assert inside the subtest, or drop it. `dead-err`: check
+each error before the next assignment overwrites it. `literal-field`: assert
+on a field the code under test set, not one the test just set.
+
+## When an ignore is right
+
+"False positive" alone is not a reason: say why this test checks something
+anyway. The few that hold:
+
+- The test fails through something the analyzer cannot see: an assertion
+  library with a global fail handler (better: name it in `assert-funcs`), or
+  a `TestMain` that inspects what the test left behind.
+- The literal assertion is generated code you do not own.
+
+A smoke test needs no ignore: name its parameter `_`, or say "panic",
+"race", "stress" or "smoke" in its name or a comment.

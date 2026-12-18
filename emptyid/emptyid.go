@@ -1,21 +1,39 @@
 // Package emptyid defines an Analyzer that reports a guard on an empty
-// identifier whose body exits silently: return nil, return nil, nil, a bare
-// return, or continue.
+// identifier that turns a dropped ID into silent success.
 //
 // An empty ID means two things that look the same at the guard: "absent, so
-// nothing to do", and "a caller dropped it". A guard that exits silently
+// nothing to do", and "a caller dropped it". A guard that leaves quietly
 // turns the second into the first, so a mis-addressed operation reports
 // success and the empty value surfaces, if ever, far from where it was lost.
 // The fix is not to delete the guard but to make it loud: return an error,
-// panic, or log at warn or error before leaving.
+// deny, or log before leaving. Checks, each but the first the finding's
+// category:
+//
+//   - the core finding, with no category: in a function with an error
+//     result, the guard returns a nil error: an empty ID reported as success.
+//   - fail-open: in a permission check (Allow, CanEdit, IsActionAllowed,
+//     CheckAccess, a bool result named ok or allowed), the guard returns
+//     true: an empty ID granted access.
+//   - no-op: in a function with no results, the guard returns: the call
+//     does nothing and its caller never hears of it.
 //
 // The guard is read for what it means, not how it is spelled:
 //
 //	if userID == "" { return nil }
-//	if !ok || orderID == "" { continue }  // riding along with another test
-//	if len(sessionKey) == 0 { return }    // a slice or a string
-//	switch userID { case "": return nil } // the switch spelling
-//	if m["userID"] == "" { return nil }   // a map entry, named by its key
+//	if !ok || orderID == "" { return nil } // riding along with another test
+//	if len(sessionKey) == 0 { return }     // a string or a []byte
+//	switch userID { case "": return nil }  // the switch spelling
+//	if m["userID"] == "" { return nil }    // a map entry, named by its key
+//
+// Not reported, because it is how Go says "nothing to do": continue, which
+// filters an empty entry out of data; nil returned for a pointer, map, slice
+// or interface with no error beside it, meaning absent; len(x) == 0 on a
+// slice or map of IDs; a guard in a function literal, nearly always a
+// callback skipping one item; a bare return from a function whose name says
+// it removes (Clear, Release, Invalidate, ...), where removing what was never
+// stored is rightly nothing to do; and a body that reports before leaving,
+// by a log, a print, an error, a panic, an HTTP response, a send on a
+// channel or setting an error.
 //
 // What counts as an identifier is decided by the last camelCase or
 // snake_case word of its name, matched case-insensitively against the
@@ -24,6 +42,7 @@
 package emptyid
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -64,7 +83,7 @@ func New(s Settings) *analysis.Analyzer {
 func newAnalyzer(list suffixList, withFlag bool) *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name: "emptyid",
-		Doc:  "emptyid: report a guard on an empty ID whose body exits silently\n\nReports `if id == \"\" { return nil }` and its other spellings (len(x) == 0, a case \"\": clause, a guard joined with && or ||), when the body only returns nil, returns, or continues. What counts as an ID is set by -suffixes.",
+		Doc:  "emptyid: report a guard on an empty ID that turns a dropped ID into silent success\n\nReports a guard that returns a nil error, and checks fail-open (a permission check returns true) and no-op (a function with no results returns). Reads `if id == \"\"` and its other spellings (len(x) == 0 on a string, a case \"\": clause, a guard joined with && or ||). What counts as an ID is set by -suffixes.",
 		URL:  "https://github.com/chrisrob11/gosloplint#emptyid",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {
@@ -121,19 +140,19 @@ func (c *checker) run() {
 		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
 			continue
 		}
-		ast.Inspect(file, func(n ast.Node) bool {
+		ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
 			switch st := n.(type) {
 			case *ast.IfStmt:
-				c.checkIf(st)
+				c.checkIf(st, c.enclosing(stack))
 			case *ast.SwitchStmt:
-				c.checkSwitch(st)
+				c.checkSwitch(st, c.enclosing(stack))
 			}
 			return true
 		})
 	}
 }
 
-func (c *checker) checkIf(st *ast.IfStmt) {
+func (c *checker) checkIf(st *ast.IfStmt, fn funcInfo) {
 	// An else branch makes the guard a fork, not a silent skip.
 	if st.Else != nil {
 		return
@@ -142,14 +161,14 @@ func (c *checker) checkIf(st *ast.IfStmt) {
 	if !ok {
 		return
 	}
-	if exit, silent := silentExit(c.pass, st.Body.List); silent {
-		report(c.pass, st.Pos(), name, exit)
+	if check, silent := c.silentExit(fn, st.Body.List); silent {
+		c.report(st.Pos(), check, name, fn)
 	}
 }
 
 // checkSwitch reports the switch spelling of the same guard: a case "":
 // clause on a switch whose tag is an identifier.
-func (c *checker) checkSwitch(sw *ast.SwitchStmt) {
+func (c *checker) checkSwitch(sw *ast.SwitchStmt, fn funcInfo) {
 	if sw.Tag == nil {
 		return
 	}
@@ -162,14 +181,29 @@ func (c *checker) checkSwitch(sw *ast.SwitchStmt) {
 		if !ok || len(cc.List) != 1 || !isEmptyString(c.pass, cc.List[0]) {
 			continue
 		}
-		if exit, silent := silentExit(c.pass, cc.Body); silent {
-			report(c.pass, cc.Pos(), name, exit)
+		if check, silent := c.silentExit(fn, cc.Body); silent {
+			c.report(cc.Pos(), check, name, fn)
 		}
 	}
 }
 
-func report(pass *analysis.Pass, pos token.Pos, name, exit string) {
-	pass.Reportf(pos, "guard on empty %s exits silently (%s): return an error or log, so a dropped ID is not reported as success", name, exit)
+// report reports a guard under its check's category. Every message starts
+// "guard on empty <name> exits silently", which baselines and the plugin's
+// tests match on.
+func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
+	var msg string
+	switch check {
+	case nilError:
+		msg = fmt.Sprintf("guard on empty %s exits silently with a nil error, so a call that lost its ID reports success: "+
+			"return an error such as fmt.Errorf(%q), or have the caller validate the ID", name, fn.name+": empty "+name)
+	case FailOpen:
+		msg = fmt.Sprintf("guard on empty %s exits silently by granting permission, so %s fails open for a request "+
+			"with no %s: deny it (return false) or return an error", name, fn.name, name)
+	default:
+		msg = fmt.Sprintf("guard on empty %s exits silently: %s returns early and tells no one, so a caller that lost "+
+			"the ID never learns the call did nothing: return an error, log it, or validate the ID at the caller and drop the guard", name, fn.name)
+	}
+	c.pass.Report(analysis.Diagnostic{Pos: pos, Category: check, Message: msg})
 }
 
 // emptyGuard reports whether cond tests an identifier for emptiness, either
@@ -194,7 +228,10 @@ func (c *checker) emptyGuard(cond ast.Expr) (string, bool) {
 	return "", false
 }
 
-// equalityGuard reads x == "" and len(x) == 0, in either operand order.
+// equalityGuard reads x == "" and len(x) == 0, in either operand order. A
+// len test counts only on a string or a []byte, the spellings of one ID: an
+// empty slice or map of IDs is nothing to do, and returning early on it is
+// how Go says so.
 func (c *checker) equalityGuard(bin *ast.BinaryExpr) (string, bool) {
 	pass := c.pass
 	for _, pair := range [2][2]ast.Expr{{bin.X, bin.Y}, {bin.Y, bin.X}} {
@@ -205,7 +242,7 @@ func (c *checker) equalityGuard(bin *ast.BinaryExpr) (string, bool) {
 				return name, true
 			}
 		case isZero(pass, other):
-			if arg, ok := lenArg(pass, subj); ok {
+			if arg, ok := lenArg(pass, subj); ok && oneValue(pass.TypesInfo.TypeOf(arg)) {
 				if name, ok := c.subject(arg); ok {
 					return name, true
 				}
@@ -239,6 +276,22 @@ func lenArg(pass *analysis.Pass, e ast.Expr) (ast.Expr, bool) {
 		return nil, false
 	}
 	return call.Args[0], true
+}
+
+// oneValue reports whether t is a string or a []byte: one ID, not a
+// collection of them.
+func oneValue(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return u.Info()&types.IsString != 0
+	case *types.Slice:
+		b, ok := u.Elem().Underlying().(*types.Basic)
+		return ok && b.Kind() == types.Byte
+	}
+	return false
 }
 
 // isEmptyString reports whether e is a constant empty string, as a literal
@@ -284,56 +337,4 @@ func exprName(e ast.Expr) (string, bool) {
 func (c *checker) looksLikeIdentifier(name string) bool {
 	words := camel.Words(name)
 	return len(words) > 0 && c.suffixes[strings.ToLower(words[len(words)-1])]
-}
-
-// silentExit reports whether body does nothing but leave. Statements before
-// the exit that could signal (an error, a panic, a warning) make it loud.
-func silentExit(pass *analysis.Pass, body []ast.Stmt) (string, bool) {
-	if len(body) == 0 {
-		return "", false
-	}
-	for _, st := range body[:len(body)-1] {
-		if maySignal(st) {
-			return "", false
-		}
-	}
-	switch t := body[len(body)-1].(type) {
-	case *ast.ReturnStmt:
-		if len(t.Results) == 0 {
-			return "return", true
-		}
-		for _, r := range t.Results {
-			if !pass.TypesInfo.Types[r].IsNil() {
-				return "", false
-			}
-		}
-		return "return nil", true
-	case *ast.BranchStmt:
-		if t.Tok == token.CONTINUE {
-			return "continue", true
-		}
-	}
-	return "", false
-}
-
-// maySignal reports whether a statement calls something whose name says it
-// surfaces a problem: panic, an error constructor, a warning or error log.
-func maySignal(st ast.Stmt) bool {
-	signal := false
-	ast.Inspect(st, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || signal {
-			return !signal
-		}
-		name, ok := exprName(call.Fun)
-		if !ok {
-			return true
-		}
-		l := strings.ToLower(name)
-		signal = strings.Contains(l, "panic") || strings.Contains(l, "error") ||
-			strings.Contains(l, "warn") || strings.Contains(l, "wrap") ||
-			strings.Contains(l, "new") && strings.Contains(l, "err")
-		return !signal
-	})
-	return signal
 }

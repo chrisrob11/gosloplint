@@ -73,6 +73,7 @@ func Checks() map[string][]string {
 	out[cannotfail.Analyzer.Name] = slices.Clone(cannotfail.Checks)
 	out[comment.Analyzer.Name] = slices.Clone(comment.Checks)
 	out[dupl.Analyzer.Name] = []string{dupl.Cross}
+	out[emptyid.Analyzer.Name] = slices.Clone(emptyid.Checks)
 	out[errtext.Analyzer.Name] = slices.Clone(errtext.Checks)
 	out[fileplace.Analyzer.Name] = slices.Clone(fileplace.Rules)
 	out[narration.Analyzer.Name] = slices.Clone(narration.Checks)

@@ -14,9 +14,14 @@ import (
 )
 
 // smokeWords in a comment on or in a test say it checks only that the code
-// survives: a test for a panic, a race, a hang.
+// survives: a test for a panic, a race, a hang, a stress or soak run.
 var smokeWords = regexp.MustCompile(`(?i)\b(panic|panics|panicked|panicking|crash|crashes|crashed|race|races|racy|` +
-	`concurrent|concurrently|concurrency|hang|hangs|deadlock|deadlocks|infinite loop|loop forever)\b`)
+	`concurrent|concurrently|concurrency|hang|hangs|deadlock|deadlocks|infinite loop|loop forever|` +
+	`stress|stresses|soak|smoke)\b`)
+
+// nilName in a test's name says it checks that a nil receiver or argument is
+// survived: TestNilTrimmerMark, TestSetAttr_NilSpan, "nil receiver".
+var nilName = regexp.MustCompile(`(?i)\bnil\b`)
 
 // noAsserts reports the Test functions and t.Run literals of f that can
 // neither fail nor skip. A body holding a subtest is judged by its subtests.
@@ -29,7 +34,13 @@ func noAsserts(c *checker, f *ast.File) {
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok || fd.Body == nil || !c.isTest(fd) || !named(fd.Type) || judged(c, fd.Body) || smoke(c, f, fd, fd.Body) ||
-			smokeName(fd.Name.Name) || helperProcess(c, fd.Body) {
+			smokeName(fd.Name.Name) || helperProcess(c, fd.Body) || nilReceiver(c, fd.Body) {
+			continue
+		}
+		if interfaceChecks(c, fd.Body) {
+			c.report(fd.Name, NoAssert, fd.Name.Name+" only holds a compile-time interface check, which the build does "+
+				"whether the test runs or not: move the var _ line to package level beside the type, where it documents "+
+				"the contract, and delete the test")
 			continue
 		}
 		c.report(fd.Name, NoAssert, fd.Name.Name+" calls no t.Error, t.Fatal or assertion, directly or through a helper, so it passes "+
@@ -41,7 +52,8 @@ func noAsserts(c *checker, f *ast.File) {
 			return true
 		}
 		lit, ok := c.subtest(call)
-		if !ok || !named(lit.Type) || judged(c, lit.Body) || feedsParent(c, lit) || smoke(c, f, call, lit.Body) {
+		if !ok || !named(lit.Type) || judged(c, lit.Body) || feedsParent(c, lit) || smoke(c, f, call, lit.Body) ||
+			nilReceiver(c, lit.Body) {
 			return true
 		}
 		name := "subtest"
@@ -112,9 +124,97 @@ func smoke(c *checker, f *ast.File, at ast.Node, body *ast.BlockStmt) bool {
 }
 
 // smokeName reports whether a test's name, read as words, holds a smoke
-// word: TestConcurrentWrites, t.Run("no panic", ...).
+// word or nil: TestConcurrentWrites, TestStressCreate, TestNilSpan,
+// t.Run("no panic", ...).
 func smokeName(name string) bool {
-	return smokeWords.MatchString(strings.Join(camel.Words(name), " "))
+	words := strings.Join(camel.Words(name), " ")
+	return smokeWords.MatchString(words) || nilName.MatchString(words)
+}
+
+// nilReceiver reports whether body calls a method on a nil pointer: a
+// variable declared without a value (var tr *Trimmer) or set to nil, or a
+// conversion of nil. Asserting nothing, such a test says the method is safe
+// on nil, and the only way it can fail is the panic it guards against.
+func nilReceiver(c *checker, body *ast.BlockStmt) bool {
+	info := c.pass.TypesInfo
+	nils := map[types.Object]bool{}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.ValueSpec:
+			for i, id := range n.Names {
+				_, ptr := info.TypeOf(id).(*types.Pointer)
+				if ptr && (len(n.Values) == 0 || i < len(n.Values) && isNil(c, n.Values[i])) {
+					nils[info.Defs[id]] = true
+				}
+			}
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE && len(n.Lhs) == len(n.Rhs) {
+				for i, l := range n.Lhs {
+					if id, ok := l.(*ast.Ident); ok && isNil(c, n.Rhs[i]) {
+						nils[info.Defs[id]] = true
+					}
+				}
+			}
+		case *ast.CallExpr:
+			sel, ok := ast.Unparen(n.Fun).(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if s := info.Selections[sel]; s == nil || s.Kind() != types.MethodVal {
+				return true
+			}
+			if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok && nils[info.Uses[id]] {
+				found = true
+			}
+			found = found || isNil(c, sel.X)
+		}
+		return !found
+	})
+	return found
+}
+
+// isNil reports whether e is nil or a conversion of nil, (*T)(nil).
+func isNil(c *checker, e ast.Expr) bool {
+	e = ast.Unparen(e)
+	if c.pass.TypesInfo.Types[e].IsNil() {
+		return true
+	}
+	call, ok := e.(*ast.CallExpr)
+	return ok && len(call.Args) == 1 && c.pass.TypesInfo.Types[call.Fun].IsType() && c.pass.TypesInfo.Types[call.Args[0]].IsNil()
+}
+
+// interfaceChecks reports whether body holds nothing but compile-time
+// interface checks: var _ I = T{} or var _ I = (*T)(nil).
+func interfaceChecks(c *checker, body *ast.BlockStmt) bool {
+	if len(body.List) == 0 {
+		return false
+	}
+	for _, st := range body.List {
+		decl, ok := st.(*ast.DeclStmt)
+		if !ok {
+			return false
+		}
+		gen, ok := decl.Decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			return false
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok || vs.Type == nil || len(vs.Values) == 0 || !types.IsInterface(c.pass.TypesInfo.TypeOf(vs.Type)) {
+				return false
+			}
+			for _, id := range vs.Names {
+				if id.Name != "_" {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // helperProcess reports whether body opens with if os.Getenv(...) == or !=
