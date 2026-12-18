@@ -31,10 +31,20 @@ func mustKey(b *testing.B, s *Store) string { // want `mustKey fails the test on
 	return v
 }
 
-func MustVal(tb testing.TB) int { // want `MustVal fails the test on the error of Open`
-	n, err := sub.Open("x")
+func MustVal(tb testing.TB) int { // want `MustVal fails the test on the error of Parse`
+	d, err := Parse("x")
 	if err != nil {
 		tb.FailNow()
+	}
+	return len(d.Body)
+}
+
+// Not reported: sub is a sibling package of the module, tested where it
+// lives, so here the helper only builds a fixture.
+func mustSub(t *testing.T) int {
+	n, err := sub.Open("x")
+	if err != nil {
+		t.Fatal(err)
 	}
 	return n
 }
@@ -60,12 +70,12 @@ func (h) mustY(t *testing.T) *Doc { // want `mustY fails the test on the error o
 	return d
 }
 
-func mustRng(n int, t *testing.T) (int, int) { // want `mustRng fails the test on the error of Open`
-	m, err := sub.Open("x")
+func mustRng(n int, t *testing.T) (int, *Doc) { // want `mustRng fails the test on the error of Parse`
+	d, err := Parse("x")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return n, m
+	return n, d
 }
 
 // Reported: a stdlib error beside it does not excuse the module's.
@@ -265,4 +275,4 @@ func TestA(t *testing.T) {
 
 var _ = []any{mustParse, mustKey, MustVal, mustMk, h.mustY, mustRng, mustMixed, mustAlias,
 	mustJSON, mustParseURL, mustRead, mustConf, mustCount, mustFind, mustGolden, mustCall,
-	mustAssert, mustBuild, openDB, commust, mustGet, mustGetFrom, mustOther, mustLogged, mustShared}
+	mustAssert, mustBuild, openDB, commust, mustGet, mustGetFrom, mustOther, mustLogged, mustShared, mustSub}

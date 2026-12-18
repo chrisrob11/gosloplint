@@ -18,7 +18,6 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
 
-	"github.com/chrisrob11/gosloplint/internal/modrel"
 	"github.com/chrisrob11/gosloplint/internal/testapi"
 )
 
@@ -87,6 +86,13 @@ func returnsNonError(results *types.Tuple) bool {
 // ownErrorCall returns the first function body calls that returns an error
 // and is code under test: declared in this module, outside its test files.
 // A call through a func value names no function and is passed over.
+// underTest reports whether pkg is the package pass tests: its own, or, for
+// an external test package, the one it is named after. A sibling package of
+// the module is tested where it lives, so a helper over it builds a fixture.
+func underTest(pass *analysis.Pass, pkg *types.Package) bool {
+	return pkg != nil && pkg.Path() == strings.TrimSuffix(pass.Pkg.Path(), "_test")
+}
+
 func ownErrorCall(pass *analysis.Pass, body *ast.BlockStmt) *types.Func {
 	var found *types.Func
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -95,7 +101,7 @@ func ownErrorCall(pass *analysis.Pass, body *ast.BlockStmt) *types.Func {
 			return found == nil
 		}
 		fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-		if ok && returnsError(fn.Signature().Results()) && modrel.Owns(pass, fn.Pkg()) && !inTestFile(pass, fn) {
+		if ok && returnsError(fn.Signature().Results()) && underTest(pass, fn.Pkg()) && !inTestFile(pass, fn) {
 			found = fn
 		}
 		return found == nil
