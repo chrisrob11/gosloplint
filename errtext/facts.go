@@ -30,6 +30,87 @@ type Messages struct {
 	Built []string
 }
 
+// Builder marks a function that builds an error from its first parameter,
+// a format or a message, as errfmt.Errorf(format string, a ...any) error
+// does, passing format to fmt.Errorf: a call of one with a constant first
+// argument builds that text, as a call of fmt.Errorf does.
+type Builder struct{}
+
+// AFact marks Builder as an analysis fact.
+func (*Builder) AFact() {}
+
+func (*Builder) String() string { return "builds errors" }
+
+// exportBuilders exports Builder for each function of pass's files that
+// passes its first parameter, a string, to errors.New, fmt.Errorf or a
+// Builder as the message or format, and returns error. Test files and
+// generated files are not read.
+func exportBuilders(pass *analysis.Pass) {
+	info := pass.TypesInfo
+	for changed := true; changed; {
+		changed = false
+		for _, f := range pass.Files {
+			if ast.IsGenerated(f) || testapi.IsTestFile(pass.Fset, f) {
+				continue
+			}
+			for _, d := range f.Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				fn, ok := info.Defs[fd.Name].(*types.Func)
+				if !ok || isBuilder(pass, fn) || !returnsError(fn.Signature()) {
+					continue
+				}
+				params := fn.Signature().Params()
+				if params.Len() == 0 || !types.Identical(params.At(0).Type().Underlying(), types.Typ[types.String]) {
+					continue
+				}
+				if passesOn(pass, fd.Body, params.At(0)) {
+					pass.ExportObjectFact(fn, &Builder{})
+					changed = true
+				}
+			}
+		}
+	}
+}
+
+// passesOn reports whether body calls errors.New, fmt.Errorf or a Builder
+// with param as its first argument.
+func passesOn(pass *analysis.Pass, body *ast.BlockStmt, param *types.Var) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || found || len(call.Args) == 0 {
+			return !found
+		}
+		fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+		id := identOf(call.Args[0])
+		found = ok && id != nil && pass.TypesInfo.Uses[id] == param && (stdBuilder(fn) || isBuilder(pass, fn))
+		return !found
+	})
+	return found
+}
+
+// stdBuilder reports whether fn is errors.New or fmt.Errorf.
+func stdBuilder(fn *types.Func) bool {
+	if fn.Pkg() == nil {
+		return false
+	}
+	name := fn.Pkg().Path() + "." + fn.Name()
+	return name == "errors.New" || name == "fmt.Errorf"
+}
+
+// isBuilder reports whether fn carries the Builder fact.
+func isBuilder(pass *analysis.Pass, fn *types.Func) bool {
+	return pass.ImportObjectFact(fn, new(Builder))
+}
+
+// returnsError reports whether sig's one result is error.
+func returnsError(sig *types.Signature) bool {
+	return sig.Results().Len() == 1 && types.Identical(sig.Results().At(0).Type(), types.Universe.Lookup("error").Type())
+}
+
 // Named is a sentinel's name and message.
 type Named struct{ Name, Message string }
 
@@ -83,10 +164,10 @@ func modulePath(pass *analysis.Pass) string {
 }
 
 // builtTexts is the literal pieces, folded, of the errors files build: the
-// message of errors.New, the format of fmt.Errorf split at its verbs, and
-// each string literal in an Error method. Test files and generated files
-// are not read.
-func builtTexts(fset *token.FileSet, files []*ast.File, info *types.Info) []string {
+// message of errors.New, the format of fmt.Errorf or of a function builder
+// reports (errfmt.Errorf), split at its verbs, and each string literal in
+// an Error method. Test files and generated files are not read.
+func builtTexts(fset *token.FileSet, files []*ast.File, info *types.Info, builder func(*types.Func) bool) []string {
 	seen := map[string]bool{}
 	add := func(s string) {
 		for _, p := range pieces(s) {
@@ -112,8 +193,7 @@ func builtTexts(fset *token.FileSet, files []*ast.File, info *types.Info) []stri
 				}
 			case *ast.CallExpr:
 				if fn, ok := typeutil.Callee(info, n).(*types.Func); ok && fn.Pkg() != nil && len(n.Args) > 0 {
-					name := fn.Pkg().Path() + "." + fn.Name()
-					if tv := info.Types[n.Args[0]]; (name == "errors.New" || name == "fmt.Errorf") && tv.Value != nil && tv.Value.Kind() == constant.String {
+					if tv := info.Types[n.Args[0]]; (stdBuilder(fn) || builder(fn)) && tv.Value != nil && tv.Value.Kind() == constant.String {
 						add(constant.StringVal(tv.Value))
 					}
 				}

@@ -73,7 +73,7 @@ func TestSentinelsAreConstantMessagesOfPackageLevelVars(t *testing.T) {
 
 func TestDuplicatesShareAMessageWithAnExportedSentinelElsewhere(t *testing.T) {
 	var got []string
-	for _, d := range errtext.Duplicates(sentinels(t, "dupa", "dupb", "dupc")) {
+	for _, d := range errtext.Duplicates(sentinels(t, "dupa", "dupb", "dupc"), nil) {
 		got = append(got, d.Qualified()+": "+d.Text())
 	}
 	want := []string{

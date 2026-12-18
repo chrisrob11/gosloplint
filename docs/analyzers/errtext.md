@@ -21,27 +21,56 @@ A known text is a non-empty string constant, named or not, or another
 error's text. Each finding names the fix that fits its text, looked for in
 this order:
 
-1. **An error carries it**, and the finding names the call to write:
+1. **An error of this module or a dependency carries it**, and the
+   finding names the call to write:
    - it is a sentinel's text, `err.Error() == ErrGone.Error()`;
    - a sentinel of the package has it as its message, or holds it (a text
      of 6 characters or more held by at most three sentinels);
-   - an exported sentinel of an imported package has it as its message,
-     or is the one that holds it. Both the message and a text looked for
-     inside one need three words: "not found" and "already exists" are in
-     the messages of many producers, so they name none. errtext exports
-     each package's sentinels as an analysis fact, so this covers the
-     standard library (`sql.ErrNoRows`, `exec.ErrNotFound`) and your
-     dependencies;
-   - it is a standard library text no `errors.New` spells (the table
-     below): a `syscall.Errno`'s text, or one an `Error` method returns.
+   - an exported sentinel of an imported package outside the standard
+     library has it as its message, or is the one that holds it. Both the
+     message and a text looked for inside one need three words: "not
+     found" and "already exists" are in the messages of many producers,
+     so they name none. errtext exports each package's sentinels as an
+     analysis fact, so this covers your dependencies.
 2. **This module builds it**: the package, or the one other package of
    its module, that builds an error holding the text with `errors.New`,
-   `fmt.Errorf` (its format's literal parts) or an `Error` method. The fix
-   is at that producer: a sentinel or error type, returned (wrapped with
-   `%w`), matched with `errors.Is` or `errors.As`. The shorter of the text
-   and the built part needs three words, and a text two packages build
-   names neither.
-3. **Nothing carries it**: the check `errtext:fragile`. Another program's
+   `fmt.Errorf` (its format's literal parts), a function that passes its
+   first parameter on to one of those as the message or format (a wrapper
+   such as `errfmt.Errorf(format string, a ...any) error`, exported as the
+   fact `Builder`), or an `Error` method. The fix is at that producer: a
+   sentinel or error type, returned (wrapped with `%w`), matched with
+   `errors.Is` or `errors.As`. The shorter of the text and the built part
+   needs three words, and a text two packages build names neither. A
+   producer in this module comes before the standard library: the
+   package's own "workspace %d out of range" is what a match of "out of
+   range" reads, not `strconv.ErrRange`.
+3. **A client library's predicate reports it**: the error was last set by
+   a call into the Kubernetes client (a package under `k8s.io/`, or a
+   package of this module that imports one) or the Docker client
+   (`github.com/docker/docker/client`, `github.com/moby/moby/client`, or a
+   package that imports it), and the text names a case the library's
+   predicate reports through any wrapping:
+
+   | client | text holds | match it with |
+   |---|---|---|
+   | Kubernetes | `not found` | `apierrors.IsNotFound(err)` |
+   | Kubernetes | `already exists` | `apierrors.IsAlreadyExists(err)` |
+   | Kubernetes | `forbidden` | `apierrors.IsForbidden(err)` |
+   | Kubernetes | `the object has been modified` | `apierrors.IsConflict(err)` |
+   | Kubernetes | `unauthorized` | `apierrors.IsUnauthorized(err)` |
+   | Docker | `Cannot connect to the Docker daemon`, `Is the docker daemon running` | `client.IsErrConnectionFailed(err)` |
+
+   `apierrors` is `k8s.io/apimachinery/pkg/api/errors`.
+4. **The standard library carries it**: an exported sentinel of a
+   standard library package whose whole message the text is
+   (`sql.ErrNoRows` for "sql: no rows in result set"), or its message
+   after the package's `sql: ` prefix when the text has four words or
+   more ("no rows in result set"); or a standard library text no
+   `errors.New` spells (the table below), a `syscall.Errno`'s text or one
+   an `Error` method returns. A part of a message names none: "out of
+   range" is in `strconv.ErrRange`'s "value out of range", and in many
+   other producers' words.
+5. **Nothing carries it**: the check `errtext:fragile`. Another program's
    wording (a database server, a CLI's output, a browser) or a package's
    that has no sentinel cannot be matched any other way, but each copy of
    the match repeats the guess. Put the match in one named helper and call
@@ -92,12 +121,22 @@ Not reported:
   `R` is a bool, a `return`). Locals holding `err.Error()` may sit in
   between;
 - a fragile match inside a named helper: a function with an `error`
-  parameter and one `bool` result, of at most four statements, the last a
-  `return` and the others declarations or `if`s that return. The helper
-  is the fix, so a module with one helper and many callers has no finding,
-  and one with the match pasted at each site has one per site. A text an
-  error carries is still reported there: the helper should call
-  `errors.Is`;
+  parameter whose result is a `bool`, a `string` (a hint built from the
+  text) or a value and a `bool` (`func chartRefusal(err error) (string,
+  bool)`), whose body is declarations, `if`s with no `else` that end in a
+  `return`, at most two calls (what it does on a match) and a final
+  `return`; and that is four statements at most, or whose every `if`
+  tests the text (a match of it, a value defined from one, or the error
+  against `nil`), its whole body the match. The helper is the fix, so a
+  module with one helper and many callers has no finding, and one with
+  the match pasted at each site has one per site. A text an error carries
+  is still reported there: the helper should call `errors.Is`;
+- a fragile match against named constants of the package alone,
+  `err.Error() == errRemoteReadOnly`: the wording is declared once, as
+  the messages a remote sends over the wire, which no type survives, are
+  shared by the code that sends and the code that matches them. A
+  constant of another package is that package's wording, and its match is
+  reported: that package should carry it in a sentinel;
 - test files and generated files.
 
 ## How to fix
@@ -187,6 +226,42 @@ if err != nil && !isBusyGroup(err) {
 }
 ```
 
+A helper may return more than a bool: a hint for the text, or a value and
+whether it matched. Its body is then the match, nothing else:
+
+```go
+// chartRefusal returns the chart's own explanation when Helm's validation
+// refused the release's values.
+func chartRefusal(err error) (string, bool) {
+	m := chartValidation.FindStringSubmatch(err.Error())
+	if m == nil {
+		return "", false
+	}
+	return strings.TrimSpace(m[1]), true
+}
+```
+
+An error from the Kubernetes API or the Docker client is not fragile: the
+library's predicate reports the case through any wrapping.
+
+```go
+// Before
+if err := k8s.SetCronJobSuspend(ctx, ns, name, true); err != nil {
+	if strings.Contains(err.Error(), "not found") {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+}
+
+// After
+if err := k8s.SetCronJobSuspend(ctx, ns, name, true); err != nil {
+	if apierrors.IsNotFound(err) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+}
+```
+
 A producer that wraps for some errors and not for others: check the
 identity first and keep the text as its fallback, in one expression.
 
@@ -220,8 +295,14 @@ the error the other package returns. It is reported at each such
 declaration, naming the others: an unexported copy should return or wrap
 the exported one; of two exported ones, keep one. Two unexported sentinels
 with one message are not reported: no caller outside their packages can
-match either, so only the text repeats. Test files and generated files are
-not read.
+match either, so only the text repeats. Nor is an unexported sentinel of a
+generic message, four words or fewer ("invalid size", "not a regular
+file"), against an exported one its errors never meet: neither package
+imports the other, directly or not, and no package that matches the
+exported one with `errors.Is` imports the unexported one's package. Each
+says the same short thing on its own, and wrapping the other's would
+couple two packages that share nothing else. Test files and generated
+files are not read.
 
 A package sees only what it imports, and two packages that declare one
 message usually import neither, so no analysis pass reports dup. The
@@ -240,7 +321,8 @@ one; the analyzer accepts that directive and never judges it stale. Like
 `gosloplint dupl`, the command is not part of the golangci-lint plugin, so
 run it as its own step.
 
-Flags: none. errtext exports one package fact, `Messages` (a package's
-exported sentinels and the literal text of the errors it builds), so it
-reads the packages a package imports, the standard library included, as
-any fact-using analyzer does.
+Flags: none. errtext exports a package fact, `Messages` (a package's
+exported sentinels and the literal text of the errors it builds), and an
+object fact, `Builder`, on each function that builds an error from its
+first parameter, so it reads the packages a package imports, the standard
+library included, as any fact-using analyzer does.

@@ -11,7 +11,9 @@ import (
 // sentinelModule writes a module whose package a declares ErrGone, b an
 // unexported copy of its message, c an exported one, and d a message only
 // unexported sentinels share; a's test file declares another copy, which
-// is not read. It moves into the module.
+// is not read. e matches a's and c's ErrGone and imports b, so b's error
+// can meet them; f's unexported copy of the generic message meets neither.
+// It moves into the module.
 func sentinelModule(t *testing.T) {
 	t.Helper()
 	t.Chdir(t.TempDir())
@@ -21,6 +23,9 @@ func sentinelModule(t *testing.T) {
 	write(t, "b/b.go", "package b\n\nimport \"fmt\"\n\nvar errGone = fmt.Errorf(\"Record gone.\")\n")
 	write(t, "c/c.go", "package c\n\nimport \"errors\"\n\nvar ErrGone = errors.New(\"record gone\")\n")
 	write(t, "d/d.go", "package d\n\nimport \"errors\"\n\nvar errBusy = errors.New(\"busy\")\n")
+	write(t, "e/e.go", "package e\n\nimport (\n\t\"errors\"\n\n\t\"example.com/m/a\"\n\t_ \"example.com/m/b\"\n\t\"example.com/m/c\"\n)\n\n"+
+		"func Gone(err error) bool { return errors.Is(err, a.ErrGone) || errors.Is(err, c.ErrGone) }\n")
+	write(t, "f/f.go", "package f\n\nimport \"errors\"\n\nvar errGone = errors.New(\"record gone\")\n")
 }
 
 func errtextCmd(args ...string) (int, string, string) {

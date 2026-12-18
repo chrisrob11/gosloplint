@@ -6,18 +6,25 @@
 // the producer rewords it, and it cannot see through wrapping.
 //
 // A known text is a non-empty string constant or another error's text. The
-// finding names the fix that fits it:
+// finding names the fix that fits it, the first of:
 //
-//   - an error carries the text: a sentinel's text (err.Error() ==
-//     ErrGone.Error()), the message of a sentinel of the package or of a
-//     package it imports (read from the fact errtext exports for each
-//     package), or a standard library text with no errors.New behind it
-//     ("connection refused" is syscall.ECONNREFUSED). The finding names
-//     the errors.Is or errors.As call to write;
-//   - this module builds the text, by errors.New, fmt.Errorf or an Error
-//     method, here or in a package of the module: the fix is at the
-//     producer, a sentinel or error type matched with errors.Is or
-//     errors.As;
+//   - an error of the module or a dependency carries the text: a
+//     sentinel's text (err.Error() == ErrGone.Error()), or the message of
+//     a sentinel of the package or of a package it imports outside the
+//     standard library (read from the fact errtext exports for each
+//     package). The finding names the errors.Is call to write;
+//   - this module builds the text, by errors.New, fmt.Errorf, a wrapper
+//     passing its first parameter on to them (errfmt.Errorf, marked by
+//     the fact Builder) or an Error method, here or in a package of the
+//     module: the fix is at the producer, a sentinel or error type matched
+//     with errors.Is or errors.As;
+//   - the error comes from the Kubernetes or Docker client, whose
+//     predicate reports the case the text names (apierrors.IsNotFound,
+//     client.IsErrConnectionFailed);
+//   - the standard library carries the whole text: a sentinel's message
+//     (or its message after its package's prefix, for a text of four
+//     words or more), or a text with no errors.New behind it ("connection
+//     refused" is syscall.ECONNREFUSED);
 //   - nothing does (another program's wording, or a package's that has no
 //     sentinel): the check fragile, whose fix is one named helper,
 //     func isConnRefused(err error) bool, called everywhere.
@@ -28,14 +35,18 @@
 // Error or String method, which builds a value's text, a match that is a
 // fallback to errors.Is or errors.As on the same error (in one || chain
 // with it, or right after an if on it that returns), a fragile match
-// inside such a helper (a func with an error parameter and a bool result,
-// of four statements at most), test files and generated files.
+// inside such a helper (a func with an error parameter and a bool, string
+// or value-and-bool result, whose body is four statements at most or
+// nothing but the match), a fragile match against constants of the
+// package alone (its own wording, declared once), test files and
+// generated files.
 //
 // Its second check, dup, is a message declared as a package-level sentinel
 // (errors.New or fmt.Errorf of a constant) in two packages: errors.Is
-// against one never matches the other. Two packages that do not import each
-// other never meet in an analysis pass, so `gosloplint errtext ./...`
-// reports it, never the Analyzer.
+// against one never matches the other. An unexported sentinel of a generic
+// message, four words or fewer, is not a dup of one its errors never meet.
+// Two packages that do not import each other never meet in an analysis
+// pass, so `gosloplint errtext ./...` reports it, never the Analyzer.
 package errtext
 
 import (
@@ -78,7 +89,7 @@ var Analyzer = &analysis.Analyzer{
 		"`gosloplint errtext` reports a sentinel message declared in two packages.",
 	URL:       "https://github.com/chrisrob11/gosloplint#errtext",
 	Run:       run,
-	FactTypes: []analysis.Fact{new(Messages)},
+	FactTypes: []analysis.Fact{new(Messages), new(Builder)},
 }
 
 // stringFuncs are the funcs of package strings that match an error's text,
@@ -115,13 +126,15 @@ type checker struct {
 	fallback map[ast.Expr]bool
 	// helper is the classifier the node visited sits in, if any.
 	helper *ast.FuncDecl
+	// fn is the function the node visited sits in, if any.
+	fn *ast.FuncDecl
 }
 
 func (c *checker) visit(n ast.Node) bool {
 	switch n := n.(type) {
 	case *ast.FuncDecl:
-		c.helper = nil
-		if classifier(c.pass.TypesInfo, n) {
+		c.helper, c.fn = nil, n
+		if c.classifier(n) {
 			c.helper = n
 		}
 		return !formatter(n)
@@ -214,15 +227,18 @@ const (
 // report reports the text of e, an error's, matched against others (the
 // case values of a switch; none for a regexp), as how says, with the fix
 // that fits: the error that carries the text, the producer in this module,
-// or, as the check fragile, a named helper. A fallback to errors.Is or
-// errors.As is not reported, nor a fragile match inside a helper.
+// the client library's predicate, or, as the check fragile, a named
+// helper. A fallback to errors.Is or errors.As is not reported, nor a
+// fragile match inside a helper or against named constants alone, a
+// wording declared once, as a wire message the code that sends it and the
+// code that matches it share.
 func (c *checker) report(pos token.Pos, e ast.Expr, others []ast.Expr, how string) {
 	if c.fallback[e] {
 		return
 	}
 	src := source(c.text(e))
-	fix, fragile := c.fix(src, others)
-	if fragile && c.helper != nil && c.helper.Pos() <= pos && pos < c.helper.End() {
+	fix, fragile := c.fix(c.text(e), src, others)
+	if fragile && (c.helper != nil && c.helper.Pos() <= pos && pos < c.helper.End() || c.namedConstants(others)) {
 		return
 	}
 	d := analysis.Diagnostic{Pos: pos, Message: fmt.Sprintf("the text of %s %s: %s", src, how, fix)}
@@ -232,9 +248,27 @@ func (c *checker) report(pos token.Pos, e ast.Expr, others []ast.Expr, how strin
 	c.pass.Report(d)
 }
 
-// fix is the fix for src's text matched against others, and whether it is
-// fragile.
-func (c *checker) fix(src string, others []ast.Expr) (string, bool) {
+// namedConstants reports whether others are package-level constants of
+// the package, each of them: its own wording, declared once. A constant of
+// another package is that package's wording, which it should carry in a
+// sentinel instead.
+func (c *checker) namedConstants(others []ast.Expr) bool {
+	for _, o := range others {
+		k, ok := c.pass.TypesInfo.Uses[identOf(o)].(*types.Const)
+		if !ok || k.Pkg() != c.pass.Pkg || k.Parent() != k.Pkg().Scope() {
+			return false
+		}
+	}
+	return len(others) > 0
+}
+
+// fix is the fix for the text of the error call reads, src, matched
+// against others, and whether it is fragile. An error of this module's
+// own wording, or of a sentinel outside the standard library, comes
+// first; then this module's producer; then a client library's predicate
+// on where the error comes from; then a standard library error that
+// carries the whole text.
+func (c *checker) fix(call *ast.CallExpr, src string, others []ast.Expr) (string, bool) {
 	var texts []string
 	for _, o := range others {
 		if call := c.text(o); call != nil {
@@ -250,19 +284,33 @@ func (c *checker) fix(src string, others []ast.Expr) (string, bool) {
 	if len(others) > 0 && len(texts) == 0 {
 		return translate, false
 	}
-	for _, t := range texts {
-		if name, match := c.alternative(t, c.qual); name != "" {
-			verb := "carries"
-			if strings.Contains(name, " or ") {
-				verb = "carry"
+	carried := func(std bool) string {
+		for _, t := range texts {
+			if name, match := c.alternative(t, c.qual, std); name != "" {
+				verb := "carries"
+				if strings.Contains(name, " or ") {
+					verb = "carry"
+				}
+				return fmt.Sprintf("%s %s this message; match it with %s", name, verb, fmt.Sprintf(match, src))
 			}
-			return fmt.Sprintf("%s %s this message; match it with %s", name, verb, fmt.Sprintf(match, src)), false
 		}
+		return ""
+	}
+	if msg := carried(false); msg != "" {
+		return msg, false
 	}
 	for _, t := range texts {
 		if where := c.builder(t); where != "" {
 			return where + atBuilder, false
 		}
+	}
+	for _, t := range texts {
+		if msg := c.predicate(call, src, t); msg != "" {
+			return msg, false
+		}
+	}
+	if msg := carried(true); msg != "" {
+		return msg, false
 	}
 	return toHelper, true
 }
