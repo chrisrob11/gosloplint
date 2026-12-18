@@ -235,27 +235,37 @@ func (c *checker) unsetVar(e ast.Expr, unset map[*types.Var]bool) *types.Var {
 	return v
 }
 
-// nilTested reports whether an if on the path to the return compares v
-// with nil.
+// nilTested reports whether an if, or a case of a switch with no tag, on
+// the path to the return compares v with nil.
 func (c *checker) nilTested(path []ast.Node, v *types.Var) bool {
 	for _, n := range path {
-		ifs, ok := n.(*ast.IfStmt)
-		if !ok {
-			continue
+		var conds []ast.Expr
+		switch n := n.(type) {
+		case *ast.IfStmt:
+			conds = []ast.Expr{n.Cond}
+		case *ast.CaseClause:
+			conds = n.List
 		}
-		found := false
-		ast.Inspect(ifs.Cond, func(n ast.Node) bool {
-			b, ok := n.(*ast.BinaryExpr)
-			if ok && (b.Op == token.NEQ || b.Op == token.EQL) && (c.isVarNil(b.X, b.Y, v) || c.isVarNil(b.Y, b.X, v)) {
-				found = true
+		for _, cond := range conds {
+			if c.comparesNil(cond, v) {
+				return true
 			}
-			return !found
-		})
-		if found {
-			return true
 		}
 	}
 	return false
+}
+
+// comparesNil reports whether cond compares v with nil anywhere in it.
+func (c *checker) comparesNil(cond ast.Expr, v *types.Var) bool {
+	found := false
+	ast.Inspect(cond, func(n ast.Node) bool {
+		b, ok := n.(*ast.BinaryExpr)
+		if ok && (b.Op == token.NEQ || b.Op == token.EQL) && (c.isVarNil(b.X, b.Y, v) || c.isVarNil(b.Y, b.X, v)) {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 func (c *checker) isVarNil(x, y ast.Expr, v *types.Var) bool {
