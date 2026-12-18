@@ -13,7 +13,7 @@ func Any() any { return 1 } // want `returns-any: Any returns any, but every val
 func Empty() interface{} { return "x" } // want `returns-any: Empty returns interface\{\}, but every value it returns is string`
 
 // nullID is nil or an int64, as a database argument often is.
-func nullID(id int64) any { // want `returns-any: nullID returns any, but every value it returns is nil or int64: return \*int64, nil for none`
+func nullID(id int64) any { // want `returns-any-nil: nullID returns any, but every value it returns is nil or int64: return \*int64, nil for none`
 	if id == 0 {
 		return nil
 	}

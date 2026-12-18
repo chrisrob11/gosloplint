@@ -11,27 +11,37 @@ Reported:
 - `returns-any`: a result of type `any` or `interface{}`, or a slice, array,
   map, channel, pointer, `iter.Seq` or `iter.Seq2` of it, when what the
   function returns shows a better type: every value it returns is one
-  concrete type (`*T` when it returns `nil` too), or it returns its own
-  `any` parameter unchanged and never inspects it, so a type parameter
-  would hand callers back their own type. An interface method returning
-  `any` is reported by its type alone: every implementation inherits it.
+  concrete type, or it returns its own `any` parameter unchanged and never
+  inspects it, so a type parameter would hand callers back their own type.
+  An interface method returning `any` is reported by its type alone: every
+  implementation inherits it. When two or more of the package's types
+  implement the interface, the fix named is a type parameter on it.
+- `returns-any-nil`: such a result where every value returned is `nil` or
+  one concrete type: `*T`, `nil` for none. Not reported when the function
+  is called and every call's result lands in an `any` (an `any` parameter,
+  field, element, result, or a local passed on only as one), except as an
+  argument of `database/sql`: there a nil `*T` would be a non-nil `any`,
+  so the untyped `nil` is the point.
 - `returns-any-shape`: such a result built as a map under constant keys
   (`map[string]any{"id": id, "kind": "user"}`, or a map filled by
-  `m["name"] = name`), or a slice of such maps. The keys are a struct's
-  fields.
+  `m["name"] = name`), or a slice of such maps, outside test files. The
+  keys are a struct's fields.
 - `returns-any-pairs`: a `[]any` of constant string keys and values,
   slog's `...any` arguments (`[]any{"id", id}`, `append(args, "n", n)`).
 - `returns-interface`: an unexported interface (or one of package `main`)
-  that has one implementation in its package, none in its test files, and
-  a method returning another of the package's or a third-party interface.
-  The methods implementing it are not reported, as the interface fixes
-  their signatures; it is reported once, at its name.
+  that has one implementation (see below for what counts as another), a
+  method returning another of the package's or a third-party interface,
+  and no type assertion or type switch case naming it. The methods
+  implementing it are not reported, as the interface fixes their
+  signatures; it is reported once, at its name.
 - `returns-one-concrete`: an interface result, the standard library's
   included, where every `return` returns the same concrete type, so the
   interface hides nothing.
 - `sole-implementation`: a `New*` function returning an interface its own
-  package declares that exactly one package-level type of that package
-  implements. It takes the place of `returns-one-concrete` on that result.
+  package declares that exactly one package-level type implements, with no
+  other implementation seen. It takes the place of `returns-one-concrete`
+  on that result. When that type is unexported, the fix named is to export
+  it and return it.
 - `typed-nil`: a `return` handing a local variable declared with no value
   (`var e *MyErr`) to an interface result, when no statement on every path
   to it sets the variable. Where the variable is still nil, the interface
@@ -49,13 +59,36 @@ Reported:
   order.
 - `alias`: any other function whose whole body is such a call to another
   function of the same package, or a method's to another method of the same
-  receiver.
+  receiver. When the wrapper is exported and the callee is not, the fix
+  named is to rename the callee to the wrapper's name.
 
-`returns-any-shape` and `returns-any-pairs` are cases of `returns-any`:
-disabling `returns-any` disables them too.
+`returns-any-nil`, `returns-any-shape` and `returns-any-pairs` are cases of
+`returns-any`: disabling `returns-any` disables them too.
+
+An interface has another implementation, for `returns-interface`,
+`sole-implementation` and `returns-one-concrete`, when steer sees any of:
+a type in a file the build constraints leave out with the interface's
+methods by name; a test double in the package's own test files (a type
+with its methods by name, a struct embedding the interface, or a value set
+into a field of the interface's type, as a fake clientset is); another
+concrete type the package's code converts to it (returns, passes, assigns
+or stores as it, `return mcphttp.New(...)`); and, for an exported
+interface, a type in another package of the module, its tests included,
+that embeds it (a test decorator) or, in a package importing this one,
+has its methods by name.
 
 Not reported, because it is idiomatic Go:
 
+- an interface result where a `return` hands back `nil` with no error
+  beside it (`return nil`, `return nil, false`): nil for none. A concrete
+  pointer result would hand every caller passing it on as the interface a
+  typed nil (`http.NewRequest(method, url, o.BodyReader())`). `return nil,
+  err` is a failure, not none, and does not count;
+- an interface method returning `any` that also takes an `any` (a door
+  for templates or reflection, `Param(key any) (any, error)`), one
+  returning a `map[string]any` (a document of keys the user writes: front
+  matter, options), and one with the name and signature of another
+  package's interface method (`Sys() any`, as `fs.FileInfo` has);
 - a value the function did not build: a parameter, a field, a map lookup,
   a call's result (returned whole, `return decode(b)`, or not), a type
   assertion, JSON decoded through `&m`, or a map filled under keys known
@@ -85,14 +118,14 @@ Not reported, because it is idiomatic Go:
   implement;
 - a signature something else fixes: a method an interface names, this
   package's or one it can see through its imports (`heap.Interface.Pop()
-  any`), or `MarshalYAML`; a function used as a value (passed as a
-  callback, stored in a field); a func literal passed, stored, returned, or
-  assigned to a variable that is itself passed on; a func-typed field,
-  parameter or type, whose functions are read where they are declared.
-
-`sole-implementation` does not count a test fake as a second
-implementation, and does count a type declared in a file the build
-constraints leave out that has the interface's methods by name.
+  any`), or `MarshalYAML`; a method of the name and signature of such an
+  interface's method on a type with at least half its methods (a stub of a
+  wide interface used through a narrower one); a function used as a value
+  (passed as a callback, stored in a field); a func literal passed, stored,
+  returned, or assigned to a variable that is itself passed on or whose
+  call's results a `return` hands back whole (a helper closure inside a
+  `tea.Model`'s `Update`); a func-typed field, parameter or type, whose
+  functions are read where they are declared.
 
 Both forwarder checks need the two signatures identical (`types.Identical`,
 parameter names aside, the callee's as the call instantiates it, so a
@@ -101,6 +134,12 @@ argument to be the parameter in its position, the variadic one spread: a
 conversion, a constant, a reordering, or a call's results passed as the
 arguments is an adapter, not a second name. Not reported:
 
+- `func init()`: it runs itself and cannot be called instead;
+- a member of a family named in parallel, three words or more, whose
+  sibling (its name with one word swapped, `NewRedisIPLimiter` beside
+  `NewMemoryIPLimiter`) is one call that adapts its arguments: the wrapper
+  keeps the family's call sites symmetric. A sibling that only forwards
+  too does not count;
 - a call into another package (`binary.AppendVarint`), including through a
   dot import, or through a func-typed variable or field;
 - a method calling a package function, a field's method (`c.w.flush(err)`),
@@ -142,28 +181,6 @@ func (s *Server) WebTransportServer() any { return s.wt }
 func (s *Server) WebTransportServer() *webtransport.Server { return s.wt }
 ```
 
-`returns-any`, nil or one type: return a pointer, `nil` for none.
-`database/sql` sends a nil pointer as `NULL`, and `encoding/json` writes
-`null`, so a helper that existed only to produce an untyped `nil` goes away.
-
-```go
-// Before
-func nullIfEmpty(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
-}
-
-// After: callers pass a *string, nil for none.
-func nullIfEmpty(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-```
-
 `returns-any`, the parameter handed back: make the function generic, so a
 caller gets back the type it passed instead of asserting it.
 
@@ -184,6 +201,52 @@ type Executor interface{ Execute(ctx context.Context, t Task) (any, error) }
 
 // After
 type Executor interface{ Execute(ctx context.Context, t Task) (Result, error) }
+```
+
+`returns-any`, an interface method with an implementation per provider:
+make the interface generic over the result, so each implementation names
+the type it returns and its callers stop asserting it.
+
+```go
+// Before
+type Runner interface {
+	Send(prompt string, conv []any) (any, error)
+}
+
+// After
+type Runner[R any] interface {
+	Send(prompt string, conv []R) (R, error)
+}
+
+func (r *AnthropicRunner) Send(prompt string, conv []anthropic.Message) (anthropic.Message, error)
+```
+
+### `returns-any-nil`
+
+Return a pointer, `nil` for none. `database/sql` sends a nil pointer as
+`NULL`, and `encoding/json` writes `null`, so a helper that existed only to
+produce an untyped `nil` goes away. Where a caller stores the result in an
+`any` and later tests it against `nil`, test the pointer before storing it:
+a nil `*string` in an `any` is not `nil`.
+
+```go
+// Before
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+db.ExecContext(ctx, q, nullIfEmpty(name))
+
+// After: callers pass a *string, nil for none.
+func nullIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+db.ExecContext(ctx, q, nullIfEmpty(name))
 ```
 
 ### `returns-any-shape`
@@ -275,7 +338,10 @@ func newRedisRateLimiter(c *redis.Client, window time.Duration) *redisRateLimite
 
 Return the struct from the constructor, and declare
 the interface where a caller accepts it, once there is a second
-implementation.
+implementation. When the struct is unexported, export it first: an
+exported function returning an unexported type leaves callers unable to
+name what they hold. When its exported name is the interface's, the
+message says so; pick a name of its own.
 
 ```go
 // Before
@@ -283,7 +349,7 @@ type AuditLogger interface{ Log(ctx context.Context, e Event) error }
 
 func NewAuditLogger(q *db.Queries) AuditLogger { return &dbAuditLogger{q: q} }
 
-// After
+// After: dbAuditLogger exported as DBAuditLogger.
 func NewAuditLogger(q *db.Queries) *DBAuditLogger { return &DBAuditLogger{q: q} }
 ```
 
@@ -356,13 +422,26 @@ func ResolveUncached(name string) (Addr, error) { ... }
 ### `alias`
 
 Call the original and delete the second name; two names for one
-function are two things to keep in step.
+function are two things to keep in step. When the wrapper is exported and
+the original is not, callers in other packages cannot call the original:
+rename it to the exported name and delete the wrapper, as for
+`twin-wrapper`.
 
 ```go
 // Before
 func IsBlockedUser(id UserID) bool { return IsBlocked(id) }
 
 // After: callers call IsBlocked(id).
+```
+
+```go
+// Before
+func (c Config) Normalized() Config { return c.withDefaults() }
+
+func (c Config) withDefaults() Config { ... }
+
+// After: withDefaults renamed, its callers updated.
+func (c Config) Normalized() Config { ... }
 ```
 
 ## When an ignore is right
@@ -376,6 +455,9 @@ better Go shape. An ignore is right when:
   `//gosloplint:ignore steer:returns-any the plugin loader calls Snapshot by name`);
 - an exported function's result type is published API that cannot change
   in this release (say when it can);
+- `returns-any-nil` on an exported function whose callers in other
+  packages store the result in an `any` and test it against `nil`: steer
+  reads only this package's calls (name the consumer);
 - `typed-nil` on a variable some statement does set on every path in a way
   steer does not follow (through a closure, a `goto`), when restructuring
   the function would make it harder to read.
@@ -383,8 +465,10 @@ better Go shape. An ignore is right when:
 Scope: each check reads one package through its type information. The
 interfaces a method may implement are those of the package and everything it
 imports; an interface declared in a package that imports this one is not
-seen. `returns-interface` reads the package's `_test.go` files in its
-directory for fakes, by their methods' names or an embedded interface. The
+seen. To count an interface's implementations, steer also reads, from
+source, the package's `_test.go` files in its directory and, for an
+exported interface, every package of its module (once per module and
+process; `vendor`, `testdata` and nested modules are skipped). The
 recursion call graph is the package's static calls, plus, for a call
 through an interface method, every method of that name whose receiver
 implements the interface. Generated files are skipped.
@@ -392,7 +476,8 @@ implements the interface. Generated files are skipped.
 Flags:
 
 - `-steer.disable` (default empty): comma-separated checks not to run;
-  `returns-any` takes `returns-any-shape` and `returns-any-pairs` with it.
+  `returns-any` takes `returns-any-nil`, `returns-any-shape` and
+  `returns-any-pairs` with it.
 - `-steer.recursion-packages` (default empty): comma-separated import path
   patterns in which `unguarded-recursion` runs; `...` matches any string, so
   `...` is every package and `example.com/app/parse/...` a subtree.

@@ -14,9 +14,12 @@ import (
 const (
 	msgAnyBare = "%s returns %s: every caller must type-assert to use it. " +
 		"Return the concrete type, or a struct with a kind tag for a choice of types; take any only as a parameter"
+	msgAnyGeneric = "%s returns %s, and %d types implement %s here: make the interface generic over the result " +
+		"(%s[R any], with R in place of any), so each implementation names the type it returns and callers need no type assertion"
 	msgAnyTyped = "%s returns %s, but every value it returns is %s: return %s, so callers need no type assertion"
 	msgAnyNull  = "%s returns %s, but every value it returns is nil or %s: return *%s, nil for none, so callers need no type assertion; " +
-		"database/sql and encoding/json read a nil pointer as NULL and null"
+		"database/sql and encoding/json read a nil pointer as NULL and null. Where a caller stores the result in an any, " +
+		"test the pointer for nil before storing it: a nil *%s in an any is not nil"
 	msgAnyParam = "%s returns its parameter %s unchanged as any: make it generic, [T any] with %s T and a T result, " +
 		"so callers get back the type they passed"
 	msgAnyShape = "%s returns %s built under fixed keys (%s): define a struct with json tags for that shape and return it, " +
@@ -65,35 +68,114 @@ type funcBody struct {
 	body *ast.BlockStmt
 }
 
-// anyResult reports the result res at pos (of n) of the function of ft and
-// body, which holds any, by what the function returns there; with no body,
-// an interface method's, by its type alone.
-func (c *checker) anyResult(site string, res ast.Expr, ft *ast.FuncType, body *ast.BlockStmt, pos, n int) {
-	typ := types.ExprString(res)
-	if body == nil {
-		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyBare, site, typ))
+// anyResult reports the result res at pos of rc's function, which holds
+// any, by what the function returns there; with no body, an interface
+// method's, by its type alone.
+func (c *checker) anyResult(rc resultCtx, res ast.Expr, pos int) {
+	site, typ := rc.site, types.ExprString(res)
+	if rc.body == nil {
+		c.interfaceAny(rc, res, typ)
 		return
 	}
-	vals, nils, ok := funcBody{c, ft, body}.returns(pos, n)
+	vals, nils, ok := funcBody{c, rc.ft, rc.body}.returns(pos, rc.n)
 	if !ok {
 		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyBare, site, typ))
 		return
 	}
 	switch v, how := verdict(vals); how {
 	case shaped:
-		c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, site, typ, quoteKeys(v.keys)))
+		// A test builds a map for an API that takes one: a fixture, not a
+		// shape the package owns.
+		if !strings.HasSuffix(c.pass.Fset.Position(res.Pos()).Filename, "_test.go") {
+			c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, site, typ, quoteKeys(v.keys)))
+		}
 	case pairs:
 		c.report(res, AnyPairs, fmt.Sprintf(msgAnyPairs, site, typ))
 	case typed:
 		conc := types.TypeString(v.typ, c.qualifier)
-		if nils && !nilable(v.typ) {
-			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyNull, site, typ, conc, conc))
-			break
+		switch {
+		case !nils || nilable(v.typ):
+			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyTyped, site, typ, conc, conc))
+		case !c.intoAny(rc.fn):
+			// Every result landing in an any (a FieldChange.OldValue, an
+			// any parameter) needs the untyped nil: a *T there is never nil.
+			c.report(res, AnyNil, fmt.Sprintf(msgAnyNull, site, typ, conc, conc, conc))
 		}
-		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyTyped, site, typ, conc, conc))
 	case param:
 		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyParam, site, v.name, v.name))
 	}
+}
+
+// interfaceAny reports an interface method's any result res. It leaves
+// alone an any result of a method that also takes an any (a door for
+// templates or reflection, as Param(key any) (any, error) is), a
+// map[string]any (a document of keys the user writes: front matter,
+// options), and a method another package's interface fixes. With two or
+// more implementations in the package, the fix is a type parameter.
+func (c *checker) interfaceAny(rc resultCtx, res ast.Expr, typ string) {
+	t := c.pass.TypesInfo.TypeOf(res)
+	switch {
+	case emptyInterface(t) && takesAny(c.pass.TypesInfo, rc.ft), stringMapOfAny(t), c.mirrors(rc.fn):
+	case c.implementations(rc.owner) >= 2:
+		name := rc.owner.Obj().Name()
+		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyGeneric, rc.site, typ, c.implementations(rc.owner), name, name))
+	default:
+		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyBare, rc.site, typ))
+	}
+}
+
+// mirrors reports whether fn, an interface method, has the name and
+// signature of a method of another package's interface the package can
+// see, as Sys() any mirrors fs.FileInfo's: that interface fixes it.
+func (c *checker) mirrors(fn *types.Func) bool {
+	if fn == nil {
+		return false
+	}
+	for _, named := range c.interfaces() {
+		if named.Obj().Pkg() == c.pass.Pkg {
+			continue
+		}
+		for m := range named.Underlying().(*types.Interface).Methods() {
+			if m.Name() == fn.Name() && types.Identical(m.Signature(), fn.Signature()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func takesAny(info *types.Info, ft *ast.FuncType) bool {
+	return ft.Params != nil && slices.ContainsFunc(ft.Params.List, func(f *ast.Field) bool { return emptyInterface(info.TypeOf(f.Type)) })
+}
+
+func stringMapOfAny(t types.Type) bool {
+	m, ok := typeUnder(t).(*types.Map)
+	if !ok {
+		return false
+	}
+	b, ok := m.Key().Underlying().(*types.Basic)
+	return ok && b.Kind() == types.String && emptyInterface(m.Elem())
+}
+
+// implementations counts the package-level types of the package's
+// non-test files that implement named; 0 for nil.
+func (c *checker) implementations(named *types.Named) int {
+	if named == nil {
+		return 0
+	}
+	it := named.Underlying().(*types.Interface)
+	n := 0
+	scope := c.pass.Pkg.Scope()
+	for _, name := range scope.Names() {
+		tn, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok || tn.IsAlias() || c.inTestFile(tn) || types.IsInterface(tn.Type()) {
+			continue
+		}
+		if types.Implements(tn.Type(), it) || types.Implements(types.NewPointer(tn.Type()), it) {
+			n++
+		}
+	}
+	return n
 }
 
 // verdict is what vals, the non-nil values a function returns at one

@@ -146,6 +146,31 @@ func guardedCase(ok bool) error {
 	}
 }
 
+// VectorStore is implemented by vectorMap, whose Complement returns its
+// shadowing typed nil from inside a loop: reported.
+type VectorStore interface {
+	Complement(ss ...any) VectorStore
+	Len() int
+}
+
+type vectorMap struct{ sets []int }
+
+func (s *vectorMap) Len() int { return len(s.sets) }
+
+// Complement returns nil, or a typed nil when s is among ss.
+func (s *vectorMap) Complement(ss ...any) VectorStore {
+	if len(ss) == 0 {
+		return nil
+	}
+	for _, v := range ss {
+		if v == s {
+			var s *vectorMap
+			return s // want `typed-nil: vectorMap.Complement returns s as VectorStore`
+		}
+	}
+	return &vectorMap{}
+}
+
 // concrete returns *MyErr: the caller holds a pointer and sees nil as nil.
 func concrete() *MyErr {
 	var e *MyErr

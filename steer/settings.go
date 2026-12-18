@@ -15,15 +15,16 @@ const (
 	UnguardedRecursion = "unguarded-recursion"
 	TwinWrapper        = "twin-wrapper"
 	Alias              = "alias"
-	// AnyShape and AnyPairs are cases of returns-any with their own fix;
-	// disabling returns-any disables them too.
+	// AnyShape, AnyPairs and AnyNil are cases of returns-any with their
+	// own fix; disabling returns-any disables them too.
 	AnyShape = "returns-any-shape"
 	AnyPairs = "returns-any-pairs"
+	AnyNil   = "returns-any-nil"
 	TypedNil = "typed-nil"
 )
 
 // Checks is every check, in report order.
-var Checks = []string{ReturnsAny, ReturnsInterface, OneConcrete, SoleImplementation, UnguardedRecursion, TwinWrapper, Alias, AnyShape, AnyPairs, TypedNil}
+var Checks = []string{ReturnsAny, ReturnsInterface, OneConcrete, SoleImplementation, UnguardedRecursion, TwinWrapper, Alias, AnyShape, AnyPairs, AnyNil, TypedNil}
 
 // Settings configures an Analyzer built by New. The zero value runs every
 // check but unguarded-recursion, which runs only in RecursionPackages.

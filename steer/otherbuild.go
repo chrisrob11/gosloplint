@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -20,6 +21,9 @@ type declared struct {
 	methods map[string]map[string]bool
 	// embeds are the type names each struct type embeds.
 	embeds map[string][]string
+	// sets are the field names a composite literal keys or an assignment
+	// sets through a selector.
+	sets map[string]bool
 }
 
 // otherFiles is what the pass's ignored non-test files declare, read once.
@@ -60,7 +64,7 @@ func (c *checker) testFiles() *declared {
 // (not an external _test package). A file that does not parse counts for
 // what parses.
 func (c *checker) parseDecls(files []string) *declared {
-	d := &declared{funcs: map[string]bool{}, methods: map[string]map[string]bool{}, embeds: map[string][]string{}}
+	d := &declared{funcs: map[string]bool{}, methods: map[string]map[string]bool{}, embeds: map[string][]string{}, sets: map[string]bool{}}
 	fset := token.NewFileSet()
 	for _, name := range files {
 		src, err := c.pass.ReadFile(name)
@@ -74,6 +78,7 @@ func (c *checker) parseDecls(files []string) *declared {
 		if f == nil || f.Name.Name != c.pass.Pkg.Name() {
 			continue
 		}
+		d.addSets(f)
 		for _, decl := range f.Decls {
 			switch decl := decl.(type) {
 			case *ast.FuncDecl:
@@ -88,6 +93,31 @@ func (c *checker) parseDecls(files []string) *declared {
 		}
 	}
 	return d
+}
+
+// addSets records the fields f's composite literals key and its
+// assignments set through a selector.
+func (d *declared) addSets(f *ast.File) {
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.KeyValueExpr:
+			if id, ok := n.Key.(*ast.Ident); ok {
+				d.sets[id.Name] = true
+			}
+		case *ast.AssignStmt:
+			for _, l := range n.Lhs {
+				if sel, ok := l.(*ast.SelectorExpr); ok {
+					d.sets[sel.Sel.Name] = true
+				}
+			}
+		}
+		return true
+	})
+}
+
+// setsField reports whether a field of one of names is set.
+func (d *declared) setsField(names []string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return d.sets[n] })
 }
 
 func (d *declared) addFunc(name string) {
