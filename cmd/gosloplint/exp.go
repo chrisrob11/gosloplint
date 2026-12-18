@@ -77,6 +77,23 @@ func loadModule(mode packages.LoadMode, tests bool, tags string) ([]*packages.Pa
 	return pkgs, nil
 }
 
+// namedPackages is the import paths of the packages patterns name, nil
+// when there are no patterns, so that every package is wanted.
+func namedPackages(patterns []string) (map[string]bool, error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	named, err := load(packages.NeedName, false, patterns)
+	if err != nil {
+		return nil, err
+	}
+	want := map[string]bool{}
+	for _, p := range named {
+		want[p.PkgPath] = true
+	}
+	return want, nil
+}
+
 // loadErrors is an error listing the errors of pkgs and of every package
 // they import, headed by what was loaded; nil when there are none.
 func loadErrors(what string, pkgs []*packages.Package) error {

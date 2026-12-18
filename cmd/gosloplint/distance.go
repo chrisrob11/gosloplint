@@ -52,16 +52,9 @@ func runDistance(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	var want map[string]bool
-	if fs.NArg() > 0 {
-		named, err := load(packages.NeedName, false, fs.Args())
-		if err != nil {
-			return fail(err)
-		}
-		want = map[string]bool{}
-		for _, p := range named {
-			want[p.PkgPath] = true
-		}
+	want, err := namedPackages(fs.Args())
+	if err != nil {
+		return fail(err)
 	}
 	pkgs, err := loadModule(packages.NeedName|packages.NeedFiles|packages.NeedImports|packages.NeedTypes, false, *tags)
 	if err != nil {

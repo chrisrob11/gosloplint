@@ -57,10 +57,9 @@ type pairRow struct {
 	Support    int     `json:"support"`
 	Confidence float64 `json:"confidence_ab"`
 	Reverse    float64 `json:"confidence_ba"`
-	// Import is "direct" when one imports the other, "indirect" when one
-	// reaches the other through a chain of imports, "test" when only a
-	// test of one imports the other, "generates" when one is the generator
-	// named by a generated file of the other, and "" when none holds:
+	// Import is how one depends on the other: "direct" (an import),
+	// "indirect" (a chain of imports), "test" (only a test's import),
+	// "generates" (one generates files of the other), or "" for none:
 	// hidden coupling.
 	Import string `json:"import"`
 }

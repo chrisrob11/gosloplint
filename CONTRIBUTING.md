@@ -6,11 +6,13 @@ Thanks for helping with gosloplint.
 
 ```sh
 mise install     # the Go version this repo pins
-make ci          # fmt-check, lint, tests with a coverage floor, build: exactly what the ci job runs
+make ci          # fmt-check, lint, slop-check, tests with a coverage floor, build: exactly what the ci job runs
 make plugin-e2e  # builds golangci-lint with the plugin and checks its findings on example/
 ```
 
-`make ci` must pass before you push. `make plugin-e2e` needs the network (it clones
+`make ci` must pass before you push. `make slop-check` runs gosloplint on its own code, held to
+`gosloplint-baseline.json`: fix a new finding, or suppress it with a reasoned
+`//gosloplint:ignore`; rewrite the baseline (`make slop-baseline`) only to accept one. `make plugin-e2e` needs the network (it clones
 golangci-lint), so it is a separate CI job; run it when you change an analyzer's findings,
 `plugin/` or `example/`.
 

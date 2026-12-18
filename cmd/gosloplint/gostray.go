@@ -13,11 +13,10 @@ import (
 // unbuffered channel its spawner made, when some return of the spawner
 // leaves without receiving from it, so that the send blocks forever.
 //
-// It is narrow on purpose. The channel is made in the spawner, with no
-// buffer, and used nowhere but by plain sends in one goroutine started
-// outside a loop, and by receives, ranges and select cases in the
-// spawner; a channel passed, stored, closed or sent on in a loop or a
-// select is left alone.
+// It is narrow on purpose: the channel is unbuffered, made in the spawner,
+// sent on only plainly by one goroutine started outside a loop, and only
+// received from (receives, ranges, select cases) by the spawner; a channel
+// passed, stored, closed or sent on in a loop or a select is left alone.
 func goStray(units []fileUnit) []expFinding {
 	var out []expFinding
 	for _, u := range units {

@@ -70,16 +70,9 @@ func runFindings(name, usage string, args []string, stdout, stderr io.Writer, te
 // when there are none. The findings carry their package's fan-in and are
 // ordered by position.
 func findExp(tags string, tests bool, patterns []string, checks ...expCheck) ([]expFinding, error) {
-	var want map[string]bool
-	if len(patterns) > 0 {
-		named, err := load(packages.NeedName, false, patterns)
-		if err != nil {
-			return nil, err
-		}
-		want = map[string]bool{}
-		for _, p := range named {
-			want[p.PkgPath] = true
-		}
+	want, err := namedPackages(patterns)
+	if err != nil {
+		return nil, err
 	}
 	pkgs, err := loadModule(packages.LoadAllSyntax, tests, tags)
 	if err != nil {

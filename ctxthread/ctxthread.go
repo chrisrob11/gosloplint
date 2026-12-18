@@ -124,7 +124,8 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 		if err := s.Validate(); err != nil {
 			return nil, err
 		}
-		return run(pass, s)
+		run(pass, s)
+		return nil, nil
 	}
 	if withFlags {
 		a.Flags.StringVar(&s.Capability, "capability", "",
@@ -137,9 +138,9 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	return a
 }
 
-func run(pass *analysis.Pass, s *Settings) (any, error) {
+func run(pass *analysis.Pass, s *Settings) {
 	if pass.Pkg.Name() == "main" {
-		return nil, nil
+		return
 	}
 	var files []*ast.File
 	for _, f := range pass.Files {
@@ -152,7 +153,7 @@ func run(pass *analysis.Pass, s *Settings) (any, error) {
 		for _, f := range files {
 			checkCapability(pass, s, f)
 		}
-		return nil, nil
+		return
 	}
 	standins := standinVars(pass, files)
 	for _, f := range files {
@@ -170,7 +171,6 @@ func run(pass *analysis.Pass, s *Settings) (any, error) {
 			return true
 		})
 	}
-	return nil, nil
 }
 
 // standinVars returns the package-level variables initialised by

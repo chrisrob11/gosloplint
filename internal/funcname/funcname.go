@@ -32,6 +32,17 @@ func Key(fn *types.Func) string {
 // the form a finding names it by.
 func Short(fn *types.Func) string {
 	fn = fn.Origin()
+	name := Local(fn)
+	if fn.Pkg() == nil {
+		return name
+	}
+	return fn.Pkg().Name() + "." + name
+}
+
+// Local returns fn's name within its package: Func, or Type.Method with
+// the receiver's pointer dropped, or Method alone for a method of an
+// unnamed type.
+func Local(fn *types.Func) string {
 	name := fn.Name()
 	if recv := fn.Signature().Recv(); recv != nil {
 		t := types.Unalias(recv.Type())
@@ -42,8 +53,5 @@ func Short(fn *types.Func) string {
 			name = named.Obj().Name() + "." + name
 		}
 	}
-	if fn.Pkg() == nil {
-		return name
-	}
-	return fn.Pkg().Name() + "." + name
+	return name
 }
