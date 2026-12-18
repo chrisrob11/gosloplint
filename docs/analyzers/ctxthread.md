@@ -62,7 +62,9 @@ on the `context.Context` method, so an unrelated `Value` method is not.
 
 ## How to fix
 
-`background`: take the context from the caller, as the first parameter.
+### `background`
+
+Take the context from the caller, as the first parameter.
 
 ```go
 // Before
@@ -80,7 +82,9 @@ func runGitOutput(ctx context.Context, dir string, args ...string) (string, erro
 }
 ```
 
-`background-in-scope`: use the context in hand. For cleanup that must run
+### `background-in-scope`
+
+Use the context in hand. For cleanup that must run
 after the caller is cancelled (a rollback, an unlock, a detached
 goroutine), `context.WithoutCancel` keeps its values and trace and drops
 only the cancellation.
@@ -97,7 +101,9 @@ defer tx.Rollback(context.Background())
 defer tx.Rollback(context.WithoutCancel(ctx))
 ```
 
-`background-nil-fallback`: the context package says never to pass a nil
+### `background-nil-fallback`
+
+The context package says never to pass a nil
 `Context`. Drop the fallback; a caller with nothing better passes
 `context.Background()` itself, where it can be seen.
 
@@ -116,7 +122,9 @@ func withKeychainLocked(ctx context.Context, op func() error) error {
 }
 ```
 
-`background-wrapper`: one function, not two. Have callers pass their
+### `background-wrapper`
+
+One function, not two. Have callers pass their
 context to the `Context` variant and delete the other; if it is exported
 API that must stay, mark it deprecated, as `database/sql` would if it
 started today.
@@ -135,7 +143,9 @@ func (d *DB) InsertLog(level, tag, text string) (int64, error) {
 }
 ```
 
-`background-cobra`: `cmd.Context()` is the context the root command was
+### `background-cobra`
+
+`cmd.Context()` is the context the root command was
 run with. Run the root with `ExecuteContext(signal.NotifyContext(...))` and
 Ctrl-C cancels every command's work.
 
@@ -151,7 +161,9 @@ RunE: func(cmd *cobra.Command, args []string) error {
 },
 ```
 
-`background-test`: `t.Context()` (Go 1.24) is cancelled when the test
+### `background-test`
+
+`t.Context()` (Go 1.24) is cancelled when the test
 ends, so a hung migration or server stops with it.
 
 ```go
@@ -170,7 +182,9 @@ func NewIsolatedDB(t testing.TB) *DB {
 }
 ```
 
-`background-init`: `init` runs on import, with no caller to bound or
+### `background-init`
+
+`init` runs on import, with no caller to bound or
 cancel its work. Move the work to a function that takes a context, called
 from `main` or a constructor.
 
@@ -183,10 +197,14 @@ func init() {
 // After: main calls observability.InitObserver(ctx, ...) after parsing its config.
 ```
 
-`background-global`: a context made at import outlives every caller.
+### `background-global`
+
+A context made at import outlives every caller.
 Delete the variable and take the context as a parameter where it is used.
 
-`struct-field`: pass the context to each method that needs it, as the
+### `struct-field`
+
+Pass the context to each method that needs it, as the
 context package asks. A struct that starts work and stops it later keeps
 the cancel func beside the context, which this check accepts.
 
@@ -205,7 +223,9 @@ type Executor struct{ tabID string }
 func (e *Executor) Click(ctx context.Context, x, y float64) error { return e.b.Click(ctx, e.tabID, x, y) }
 ```
 
-`basic-key`: a key of a built-in type collides with any other package's
+### `basic-key`
+
+A key of a built-in type collides with any other package's
 key of the same type and value (staticcheck's SA1029). Declare an
 unexported key type.
 
@@ -219,9 +239,10 @@ type tenantKey struct{}
 ctx = context.WithValue(ctx, tenantKey{}, id)
 ```
 
-`value-outside-accessor` and `withvalue-outside-setter`: put the key, the
-type assertion and the value's type in one place, beside the key, and call
-that. A value a function needs to do its job is a parameter, not a context
+### `value-outside-accessor` and `withvalue-outside-setter`
+
+Put the key, the type assertion and the value's type in one place, beside
+the key, and call that. A value a function needs to do its job is a parameter, not a context
 value.
 
 ```go
@@ -261,7 +282,9 @@ next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
 next.ServeHTTP(w, r.WithContext(NewContext(r.Context(), u)))
 ```
 
-`exported-key`: unexport the key type, so the accessor and setter are the
+### `exported-key`
+
+Unexport the key type, so the accessor and setter are the
 only way in and out.
 
 ```go

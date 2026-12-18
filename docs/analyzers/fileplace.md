@@ -118,7 +118,9 @@ In golangci-lint they are `fileplace.disable`, `fileplace.enable`,
 
 ## How to fix
 
-`receiver`: move the method into its type's file, or, once the type's
+### `receiver`
+
+Move the method into its type's file, or, once the type's
 files pass `long-lines`, into a `<type>_<concern>.go` file. The message
 names the file whose type the method sits beside, and says that nothing in
 the method names it.
@@ -138,7 +140,9 @@ func (t *Traffic) StartSOCKS5(addr string) error { /* ... */ }
 A test file adding a method to a package type: make it a function in the
 test, `func remember(l *jepaLink, ...)`, or put it in `export_test.go`.
 
-`testname`: name the file for the source file whose code it tests,
+### `testname`
+
+Name the file for the source file whose code it tests,
 `foo_test.go` or `foo_internal_test.go`, or fold its tests into that file's
 test.
 
@@ -147,7 +151,9 @@ Before: extra_coverage_test.go, holding tests of parse.go
 After:  parse_test.go (or parse_internal_test.go)
 ```
 
-`tiny`: fold the file into the file of the type its code serves, or into
+### `tiny`
+
+Fold the file into the file of the type its code serves, or into
 its only caller's file; a file holding only the package doc becomes
 `doc.go`.
 
@@ -155,6 +161,37 @@ its only caller's file; a file holding only the package doc becomes
 Before: twice.go, 12 lines, one helper used by render.go
 After:  the helper at the end of render.go
 ```
+
+### `grabbag`
+
+Move each declaration into the file of the type it serves, or of its only
+caller, then delete the file. A name the package has no better word for
+is a sign the declarations belong to different files.
+
+```text
+Before: util.go, holding parseSort (used by query.go) and retryDelay (used by client.go)
+After:  parseSort at the end of query.go, retryDelay at the end of client.go
+```
+
+### `long`
+
+Split the file: a file per type, or a `<type>_<concern>.go` file per
+concern of a large type. Never raise `-fileplace.long-lines` to pass.
+
+```text
+Before: server.go, 2400 lines: Server, its routes, its middleware, its config
+After:  server.go (Server), server_routes.go, server_middleware.go, config.go
+```
+
+### `typefile`
+
+Move the type and its methods into the file named for it, which the
+message names.
+
+### `filename`
+
+Rename the file for the type it declares, or move each declaration to the
+file of the type it serves.
 
 ## When an ignore is right
 

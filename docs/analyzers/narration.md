@@ -107,7 +107,9 @@ Flags:
 
 ## How to fix
 
-`history`: say what the code does now and why; the story of the change
+### `history`
+
+Say what the code does now and why; the story of the change
 belongs in the commit message. A rename callers must follow keeps its
 release: `Renamed from Dump in v0.14.0` is not reported.
 
@@ -120,7 +122,9 @@ release: `Renamed from Dump in v0.14.0` is not reported.
 // A failure is logged, so the DB error is visible.
 ```
 
-`warnsign`: keep the marker on the one comment a reader must not miss, and
+### `warnsign`
+
+Keep the marker on the one comment a reader must not miss, and
 make the others plain sentences that say what goes wrong.
 
 ```go
@@ -140,7 +144,9 @@ make the others plain sentences that say what goes wrong.
 // second install here would run each hook twice.
 ```
 
-`restate`: say what the name cannot (where, when, why, what it guards), or
+### `restate`
+
+Say what the name cannot (where, when, why, what it guards), or
 delete the comment from an unexported function.
 
 ```go
@@ -151,7 +157,9 @@ delete the comment from an unexported function.
 // SetRaw stores key as given, without joining it to the prefix.
 ```
 
-`hedge`: for `for now`, name what ends it, or delete it. For the others,
+### `hedge`
+
+For `for now`, name what ends it, or delete it. For the others,
 write the code the comment promises, or say what it does and why it stops
 there.
 

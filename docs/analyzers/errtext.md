@@ -155,7 +155,9 @@ func parseSort(v string) (sortKey, error) {
 	}
 ```
 
-`fragile`: nothing carries the text. Name the condition once.
+### `fragile`
+
+Nothing carries the text. Name the condition once.
 
 ```go
 // Before: the Redis server's wording, guessed at two call sites.

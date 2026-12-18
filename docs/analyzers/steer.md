@@ -129,6 +129,8 @@ A doc comment does not exempt a forwarder.
 
 ## How to fix
 
+### `returns-any`
+
 `returns-any`, one concrete type: return it. Every caller drops its type
 assertion, and the compiler checks what it does with the value.
 
@@ -184,7 +186,9 @@ type Executor interface{ Execute(ctx context.Context, t Task) (any, error) }
 type Executor interface{ Execute(ctx context.Context, t Task) (Result, error) }
 ```
 
-`returns-any-shape`: declare the struct the keys describe, with json tags
+### `returns-any-shape`
+
+Declare the struct the keys describe, with json tags
 (`omitempty` for a key set only sometimes), and return it. Callers and the
 compiler see its fields; a typo in a key becomes a build error.
 
@@ -209,7 +213,9 @@ func buildFileSignBody(path string, expiresIn int) fileSignBody {
 }
 ```
 
-`returns-any-pairs`: one misaligned pair in a `[]any` logs `!BADKEY` at run
+### `returns-any-pairs`
+
+One misaligned pair in a `[]any` logs `!BADKEY` at run
 time, and only on the path that builds it. Return `[]slog.Attr` and log with
 `LogAttrs`, so the compiler checks each pair.
 
@@ -227,7 +233,9 @@ func auditAttrs(r *http.Request, event string) []slog.Attr {
 logger.LogAttrs(ctx, slog.LevelInfo, "auth", auditAttrs(r, "login")...)
 ```
 
-`returns-interface`: drop the interface, have its constructor return the
+### `returns-interface`
+
+Drop the interface, have its constructor return the
 struct, and let each caller that needs an abstraction declare the
 interface it needs where it accepts one. Its methods may then return their
 concrete types too.
@@ -245,7 +253,9 @@ func connect(ctx context.Context, url string) (mcpClient, error) { ... return &t
 func connect(ctx context.Context, url string) (*taskMCPClient, error) { ... }
 ```
 
-`returns-one-concrete`: return the concrete type. A caller that needs the
+### `returns-one-concrete`
+
+Return the concrete type. A caller that needs the
 interface (to accept several implementations, or a fake in a test) declares
 it where it accepts one, and `*T` satisfies it there.
 
@@ -261,7 +271,9 @@ func newRedisRateLimiter(c *redis.Client, window time.Duration) *redisRateLimite
 }
 ```
 
-`sole-implementation`: return the struct from the constructor, and declare
+### `sole-implementation`
+
+Return the struct from the constructor, and declare
 the interface where a caller accepts it, once there is a second
 implementation.
 
@@ -275,7 +287,9 @@ func NewAuditLogger(q *db.Queries) AuditLogger { return &dbAuditLogger{q: q} }
 func NewAuditLogger(q *db.Queries) *DBAuditLogger { return &DBAuditLogger{q: q} }
 ```
 
-`typed-nil`: return `nil` explicitly on the path where nothing was set, or
+### `typed-nil`
+
+Return `nil` explicitly on the path where nothing was set, or
 declare the variable with the interface's type, so its zero value is a nil
 interface.
 
@@ -306,6 +320,8 @@ func collect(in []error) error {
 }
 ```
 
+### `unguarded-recursion`
+
 `unguarded-recursion` (with `recursion-packages` set): deep enough input
 overflows the stack, which is fatal and cannot be recovered. Bound the depth
 and refuse past it.
@@ -323,7 +339,9 @@ func eval(e Expr, depth int) (Value, error) {
 }
 ```
 
-`twin-wrapper`: export the one function and delete the wrapper.
+### `twin-wrapper`
+
+Export the one function and delete the wrapper.
 
 ```go
 // Before
@@ -335,7 +353,9 @@ func resolveUncached(name string) (Addr, error) { ... }
 func ResolveUncached(name string) (Addr, error) { ... }
 ```
 
-`alias`: call the original and delete the second name; two names for one
+### `alias`
+
+Call the original and delete the second name; two names for one
 function are two things to keep in step.
 
 ```go

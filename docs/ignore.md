@@ -34,7 +34,8 @@ the later copy, so the directive goes there.
 A directive that cannot be trusted is itself reported, with the prefix
 `ignore:`, so suppressions do not rot silently:
 
-- one with no reason, which then suppresses nothing;
+- one with no reason, or with a reason that says nothing (see below),
+  which then suppresses nothing;
 - one naming no analyzer, an unknown analyzer, or a check its analyzer
   does not have;
 - one that suppresses no finding (stale): delete it. Stale is judged
@@ -73,3 +74,47 @@ Two other spellings are aliases: `//gosloplint:comment-ok
 comment leaves the function out of dupl's comparison entirely, on both
 sides of a copy. They are reported when they have no reason, but not when
 stale.
+
+## The reason
+
+The reason says why the code is right as it is, here: one of the cases the
+analyzer's doc lists under "When an ignore is right", which `gosloplint
+explain <analyzer>` prints. A reason that would fit any finding is treated
+as no reason: the directive suppresses nothing and is reported. That is a
+reason made only of phrases such as "false positive", "fp", "intentional",
+"intended", "on purpose", "by design", "not applicable", "n/a", "ok",
+"fine", "expected", "ignore", "todo", "wip", "legacy", "see above", "not a
+bug" or "known", case and punctuation aside, with at most "this is", "it",
+"the" or "here" between them. A reason with any other word passes. Of these, the first suppresses
+nothing and the second suppresses the finding:
+
+```text
+//gosloplint:ignore emptyid false positive
+//gosloplint:ignore emptyid an empty userID purges nothing, by design
+```
+
+When no listed case fits, fix the code instead; the finding's message says
+how.
+
+## Reviewing directives: `gosloplint ignores`
+
+`gosloplint ignores [packages]` lists every directive in the packages
+(default `./...`), their test files, files other platforms build, and their
+`go.mod` files, with its position, what it names and its reason, the
+`comment-ok` and `dupl-ok` aliases included, so a reviewer can read what
+was waved through in one place:
+
+```text
+$ gosloplint ignores ./...
+store/session.go:85: //gosloplint:ignore emptyid an empty userID purges nothing, by design
+store/session.go:96: //gosloplint:ignore emptyid false positive  [suppresses nothing: the reason says nothing]
+go.mod:1: //gosloplint:ignore layout:tinymodule released on its own cadence
+```
+
+A directive with no reason, a reason that says nothing, or an unknown
+analyzer or check is marked as suppressing nothing; a stale one is not,
+since only a lint run can tell. An alias whose reason says nothing is
+marked too, though the comment and dupl analyzers still honour it. With
+`-json` it prints a JSON array of objects with `file`, `line`, `kind`
+(`ignore`, `comment-ok` or `dupl-ok`), `analyzer`, `check`, `reason`,
+`honoured` and `problem`. It exits 0, and 2 on an error.

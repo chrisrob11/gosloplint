@@ -19,7 +19,7 @@ func TestTheBinaryDispatches(t *testing.T) {
 		t.Errorf("gosloplint dupl ./b = %d, %q, want 1 and the copy", code, out)
 	}
 	out, err = exec.Command(bin, "-dupl", "./b").CombinedOutput()
-	if code := exitCode(err); code != 3 || !strings.Contains(string(out), "b2.go:4:2: lines 4-16 duplicate lines 8-20 of b.go (Second)") {
+	if code := exitCode(err); code != 3 || !strings.Contains(string(out), "b2.go:4:2: dupl: lines 4-16 duplicate lines 8-20 of b.go (Second)") {
 		t.Errorf("gosloplint -dupl ./b = %d, %q, want the multichecker's 3 and the copy", code, out)
 	}
 	if out, err := exec.Command(bin, "layout").CombinedOutput(); exitCode(err) != 0 || len(out) != 0 {
@@ -48,8 +48,8 @@ func TestTheBinaryHonoursIgnore(t *testing.T) {
 	}
 	write(t, "b/b2.go", "package b\n\n//gosloplint:ignore dupl\nfunc Third(in input) (int, error) {\n"+body)
 	out, err := exec.Command(bin, "-dupl", "./b").CombinedOutput()
-	if code := exitCode(err); code != 3 || !strings.Contains(string(out), "b2.go:3:1: ignore: //gosloplint:ignore dupl needs a reason") ||
-		!strings.Contains(string(out), "b2.go:5:2: lines") {
+	if code := exitCode(err); code != 3 || !strings.Contains(string(out), "b2.go:3:1: dupl: ignore: //gosloplint:ignore dupl needs a reason") ||
+		!strings.Contains(string(out), "b2.go:5:2: dupl: lines") {
 		t.Errorf("gosloplint -dupl ./b with no reason = %d, %q, want 3, the directive and the copy", code, out)
 	}
 }

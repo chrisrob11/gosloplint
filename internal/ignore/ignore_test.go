@@ -145,15 +145,85 @@ require example.com/f v1.0.0 // indirect
 	}
 }
 
+// TestVacuous: a reason made only of phrases that fit any finding says
+// nothing; one with any other word says something.
+func TestVacuous(t *testing.T) {
+	for reason, want := range map[string]bool{
+		"false positive":                 true,
+		"FP":                             true,
+		"intentional.":                   true,
+		"this is intended":               true,
+		"by design, ok":                  true,
+		"n/a":                            true,
+		"It's fine here":                 true,
+		"false-positive; not a bug!":     true,
+		"todo":                           true,
+		"...":                            true,
+		"see above":                      true,
+		"legacy":                         true,
+		"the plugin API takes a Handler": false,
+		"an empty userID purges nothing, by design": false,
+		"intentional: the caller retries":           false,
+		"legacy wire format":                        false,
+		"ok for tests":                              false,
+	} {
+		if got := ignore.Vacuous(reason); got != want {
+			t.Errorf("Vacuous(%q) = %v, want %v", reason, got, want)
+		}
+	}
+}
+
+// TestWrapSetsTheURL: every finding a wrapped analyzer reports carries the
+// URL of its check's guidance, and a directive's own finding that of the
+// ignore doc; an analyzer gosloplint has no doc for gets none.
+func TestWrapSetsTheURL(t *testing.T) {
+	report := func(name, category string) *analysis.Analyzer {
+		return &analysis.Analyzer{Name: name, Doc: name + ": test", Run: func(pass *analysis.Pass) (any, error) {
+			pass.Report(analysis.Diagnostic{Category: category, Message: "m"})
+			return nil, nil
+		}}
+	}
+	const docs = "https://github.com/chrisrob11/gosloplint/blob/main/docs/"
+	src := "package p\n\n//gosloplint:ignore ctxthread fine\nvar a int\n"
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		a    *analysis.Analyzer
+		want []string
+	}{
+		{report("ctxthread", "struct-field"), []string{docs + "ignore.md", docs + "analyzers/ctxthread.md#struct-field"}},
+		{report("testsleep", ""), []string{docs + "analyzers/testsleep.md#how-to-fix"}},
+		{report("fake", ""), []string{""}},
+	} {
+		w := ignore.Wrap([]*analysis.Analyzer{tc.a}, map[string][]string{"ctxthread": {"struct-field"}, "testsleep": nil, "fake": nil}, nil)[0]
+		var got []string
+		pass := &analysis.Pass{Fset: fset, Files: []*ast.File{f}, Report: func(d analysis.Diagnostic) { got = append(got, d.URL) }}
+		if _, err := w.Run(pass); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(got, " ") != strings.Join(tc.want, " ") {
+			t.Errorf("%s: URLs %q, want %q", tc.a.Name, got, tc.want)
+		}
+		if tc.a.Name == "ctxthread" && w.URL != docs+"analyzers/ctxthread.md#how-to-fix" {
+			t.Errorf("ctxthread's URL = %q, want its How to fix", w.URL)
+		}
+	}
+}
+
 func TestProblemAndStale(t *testing.T) {
 	fset := token.NewFileSet()
-	src := "package p\n\n//gosloplint:ignore fake:one why\n//gosloplint:ignore fake:nine why\n//gosloplint:ignore fake:one\n//gosloplint:ignore nope why\n//gosloplint:ignore\nvar a int\n"
+	src := "package p\n\n//gosloplint:ignore fake:one why\n//gosloplint:ignore fake:nine why\n//gosloplint:ignore fake:one\n//gosloplint:ignore nope why\n//gosloplint:ignore\n//gosloplint:ignore fake:one by design\nvar a int\n"
 	f, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dirs := ignore.Parse(fset, f)
-	for i, want := range []string{"", `has no check "nine"`, "needs a reason", `unknown analyzer "nope"`, "names no analyzer"} {
+	for i, want := range []string{"", `has no check "nine"`, "needs a reason", `unknown analyzer "nope"`, "names no analyzer",
+		`"by design" is no reason, it would fit any finding: name why this code is right as it is, one of the cases ` +
+			"`gosloplint explain fake:one` lists"} {
 		if got := ignore.Problem(dirs[i], known); want == "" && got != "" || !strings.Contains(got, want) {
 			t.Errorf("Problem(directive %d) = %q, want %q", i, got, want)
 		}

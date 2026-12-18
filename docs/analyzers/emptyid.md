@@ -89,7 +89,9 @@ func (h *Handlers) enforceTabLease(tabID, owner string) error {
 }
 ```
 
-`fail-open`: deny, or return an error beside the bool.
+### `fail-open`
+
+Deny, or return an error beside the bool.
 
 ```go
 // Before: a login with no key is never rate limited.
@@ -111,7 +113,9 @@ func (l *AttemptLimiter) Allow(key string) (bool, time.Duration) {
 }
 ```
 
-`no-op`: return an error if callers can act on it; log it if they cannot;
+### `no-op`
+
+Return an error if callers can act on it; log it if they cannot;
 or, when an empty ID is a caller's bug, validate it where the ID is read and
 drop the guard, so the bug shows instead of vanishing.
 
