@@ -10,5 +10,5 @@ import (
 
 func TestAnalyzer(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), xtestimport.Analyzer,
-		"leftover", "imported", "dotimport", "blankimport", "onlyxtest", "internaltest", "tagged")
+		"leftover", "imported", "dotimport", "blankimport", "onlyxtest", "internaltest", "tagged", "cycle")
 }
