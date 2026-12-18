@@ -35,6 +35,22 @@ func TestEveryCheckHasItsOwnSection(t *testing.T) {
 	}
 }
 
+// TestEveryAnalyzerHasGuidance: each analyzer's doc says how to fix its
+// findings and when an ignore is right, the two sections explain prints.
+func TestEveryAnalyzerHasGuidance(t *testing.T) {
+	ts, err := topics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range gosloplint.Analyzers() {
+		for _, heading := range []string{fixHeading, ignoreHeading} {
+			if ts[a.Name].doc.section(heading) == nil {
+				t.Errorf("docs/analyzers/%s.md has no %q section", a.Name, heading)
+			}
+		}
+	}
+}
+
 func TestURL(t *testing.T) {
 	for _, tc := range []struct{ analyzer, check, want string }{
 		{"ctxthread", "struct-field", "docs/analyzers/ctxthread.md#struct-field"},
@@ -42,7 +58,8 @@ func TestURL(t *testing.T) {
 		{"ctxthread", "", "docs/analyzers/ctxthread.md#how-to-fix"},
 		{"errtext", "dup", "docs/analyzers/errtext.md#dup-one-sentinel-message-in-two-packages"},
 		{"dupl", "cross", "docs/dupl-command.md"},
-		{"decodeindex", "", "docs/analyzers/decodeindex.md"},
+		{"decodeindex", "", "docs/analyzers/decodeindex.md#how-to-fix"},
+		{"exp", "", "docs/exp-command.md"},
 		{"layout", "tinymodule", "docs/layout-command.md#tinymodule-a-module-with-no-reason-to-be-versioned-apart"},
 		{"emptyid", Ignore, "docs/ignore.md"},
 	} {
@@ -89,13 +106,13 @@ func TestExplainACheck(t *testing.T) {
 }
 
 // TestExplainElsewhere: dupl:cross is documented with gosloplint dupl, an
-// ignore finding with the directive, and an analyzer with no How to fix
+// ignore finding with the directive, and a command with no How to fix
 // section prints its whole doc.
 func TestExplainElsewhere(t *testing.T) {
 	for target, want := range map[string]string{
 		"dupl:cross":     "dupl:cross: Copies across packages: `gosloplint dupl`\n" + Base + "docs/dupl-command.md\n\nEvery analyzer",
 		"emptyid:ignore": "emptyid:ignore: Suppressing one finding: `//gosloplint:ignore`\n" + Base + "docs/ignore.md\n",
-		"decodeindex":    "decodeindex: report tup[i] on a decoded value whose guard exits silently\n" + Base + "docs/analyzers/decodeindex.md\n\nReports",
+		"exp":            "exp: Experimental checks: `gosloplint exp`\n" + Base + "docs/exp-command.md\n\n`gosloplint exp`",
 	} {
 		var b strings.Builder
 		if err := Explain(&b, target); err != nil {

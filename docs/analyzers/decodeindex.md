@@ -48,3 +48,45 @@ Flags:
   name matches any function or method of that name; a qualified one,
   `pkg/path.Func` or `pkg/path.Type.Method`, only that one.
   In golangci-lint it is the `decodeindex.decoders` setting.
+
+## How to fix
+
+Make the guard loud. A value that does not decode means the layout and the
+reader disagree, which is a bug to surface, not a row to skip. Return an
+error that names the key and the layout the reader expects, or log it if the
+loop must go on.
+
+```go
+// Before: after a key layout change, every key is skipped and the caller
+// sees an empty, successful result.
+for _, k := range keys {
+	tup, err := space.Unpack(k)
+	if err != nil || len(tup) < 2 {
+		continue
+	}
+	users = append(users, tup[0].(string))
+}
+
+// After
+for _, k := range keys {
+	tup, err := space.Unpack(k)
+	if err != nil || len(tup) < 2 {
+		return nil, fmt.Errorf("key %x: want (user, time): %w", k, err)
+	}
+	users = append(users, tup[0].(string))
+}
+```
+
+When one bad value must not stop the rest (a scan over data written by
+older versions), log it before `continue`, so a layout change shows up as a
+burst of log lines rather than as missing data.
+
+## When an ignore is right
+
+"False positive" alone is not a reason: say why skipping a value that does
+not decode is correct here. The few that hold:
+
+- The range deliberately holds keys of several layouts, and the guard picks
+  out the one this loop reads (say which layouts share the range).
+- A caller you do not control fixes the result as a bool or a count with no
+  way to carry an error, and a log is already written further up.

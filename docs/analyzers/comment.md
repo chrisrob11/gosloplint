@@ -159,6 +159,9 @@ exempts nothing. It covers `length` and `body`.
 //gosloplint:comment-ok the grammar is the spec this parser follows
 ```
 
+A reason that would fit any comment ("intentional", "ok", "by design")
+exempts nothing and is reported, as a missing one is.
+
 The general [`//gosloplint:ignore`](../ignore.md) works too, naming the
 check (`comment:length`, `comment:body`, `comment:density`). It is reported
 when stale.

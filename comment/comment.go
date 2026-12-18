@@ -43,6 +43,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/chrisrob11/gosloplint/internal/listflag"
+	"github.com/chrisrob11/gosloplint/internal/reason"
 )
 
 // Escape is the directive that exempts one comment block. A reason must
@@ -114,13 +115,12 @@ func length(pass *analysis.Pass, f *ast.File, s Settings) {
 	for _, cg := range f.Comments {
 		exempt := false
 		for _, c := range cg.List {
-			reason, ok := escapeReason(c.Text)
+			why, ok := escapeReason(c.Text)
 			switch {
 			case !ok:
-			case reason == "":
+			case why == "" || reason.Vacuous(why):
 				if s.enabled(Length) {
-					pass.Report(analysis.Diagnostic{Pos: c.Pos(), Category: Length, Message: fmt.Sprintf(
-						"%s: %s needs a reason after it, saying why this block needs the room", Length, Escape)})
+					pass.Report(analysis.Diagnostic{Pos: c.Pos(), Category: Length, Message: Length + ": " + escapeProblem(why)})
 				}
 			default:
 				exempt = true
@@ -177,6 +177,15 @@ func funcBodies(f *ast.File) []*ast.BlockStmt {
 		return true
 	})
 	return out
+}
+
+// escapeProblem is what is wrong with an escape whose reason, why, is
+// missing or would fit any comment: either way it exempts nothing.
+func escapeProblem(why string) string {
+	if why == "" {
+		return Escape + " needs a reason after it, saying why this block needs the room"
+	}
+	return fmt.Sprintf("%s %q is no reason, it would fit any comment: say why this block needs the room, or cut it; until then it exempts nothing", Escape, why)
 }
 
 // escapeReason reports whether text is the escape directive, and the reason

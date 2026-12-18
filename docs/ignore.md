@@ -72,8 +72,10 @@ Two other spellings are aliases: `//gosloplint:comment-ok
 <reason>` inside a comment block exempts that block from comment's
 `length` check, and `//gosloplint:dupl-ok <reason>` in a function's doc
 comment leaves the function out of dupl's comparison entirely, on both
-sides of a copy. They are reported when they have no reason, but not when
-stale.
+sides of a copy; emptyskip's `//emptyskip:ok <reason>` above a skip keeps a
+test whose behaviour cannot be tested. A missing reason, or one that says
+nothing (see below), exempts nothing: comment and emptyskip report it, and
+dupl reports the copy. They are not reported when stale.
 
 ## The reason
 
@@ -101,7 +103,7 @@ how.
 `gosloplint ignores [packages]` lists every directive in the packages
 (default `./...`), their test files, files other platforms build, and their
 `go.mod` files, with its position, what it names and its reason, the
-`comment-ok` and `dupl-ok` aliases included, so a reviewer can read what
+`comment-ok`, `dupl-ok` and `emptyskip:ok` aliases included, so a reviewer can read what
 was waved through in one place:
 
 ```text
@@ -113,8 +115,7 @@ go.mod:1: //gosloplint:ignore layout:tinymodule released on its own cadence
 
 A directive with no reason, a reason that says nothing, or an unknown
 analyzer or check is marked as suppressing nothing; a stale one is not,
-since only a lint run can tell. An alias whose reason says nothing is
-marked too, though the comment and dupl analyzers still honour it. With
-`-json` it prints a JSON array of objects with `file`, `line`, `kind`
-(`ignore`, `comment-ok` or `dupl-ok`), `analyzer`, `check`, `reason`,
-`honoured` and `problem`. It exits 0, and 2 on an error.
+since only a lint run can tell. With `-json` it prints a JSON array of
+objects with `file`, `line`, `kind` (the directive without its slashes:
+`gosloplint:ignore`, `gosloplint:comment-ok`, `gosloplint:dupl-ok` or
+`emptyskip:ok`), `analyzer`, `check`, `reason`, `honoured` and `problem`. It exits 0, and 2 on an error.

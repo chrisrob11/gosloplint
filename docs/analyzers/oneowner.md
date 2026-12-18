@@ -49,3 +49,56 @@ Flags:
   `type=example.com/app/errs.Code owners=internal/errs/...;ints=1007,1020 subject=code owners=internal/store/...`.
   In golangci-lint it is the `oneowner.rules` setting, a list of
   `{type, ints, subject, owners}`.
+
+## How to fix
+
+Move the decision into the owner package, as a function that answers the
+question, and call it. A new value is then handled in one place.
+
+### A switch or comparison on the owner's type
+
+```go
+// Before, in internal/api: api decides what a code means.
+switch e.Code {
+case errs.Conflict, errs.Timeout:
+	return retry()
+}
+
+// After, in internal/errs
+func Retryable(c Code) bool { return c == Conflict || c == Timeout }
+
+// and in internal/api
+if errs.Retryable(e.Code) {
+	return retry()
+}
+```
+
+### A comparison on raw codes
+
+Ask the owner package to name what the number means, and call that.
+
+```go
+// Before, in internal/api
+if code == 1020 {
+	return conflict()
+}
+
+// After
+if store.IsConflict(code) {
+	return conflict()
+}
+```
+
+## When an ignore is right
+
+"False positive" alone is not a reason: say why this package must decide.
+The few that hold:
+
+- The code translates the owner's values to another system's, one to one
+  (an HTTP status for each code), and a table is not possible; better still,
+  put the table in the owner.
+- A tool or adapter that must decide by value and cannot import the owner
+  without a cycle (say which cycle).
+
+If a whole package seems to need it, ask whoever owns the configuration
+whether it belongs among the rule's owners; do not widen it yourself.

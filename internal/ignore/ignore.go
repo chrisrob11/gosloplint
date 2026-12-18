@@ -7,7 +7,7 @@
 // its own line and the line below; in a declaration's doc comment, the
 // whole declaration with its doc. Wrap applies it around each analyzer's
 // Run, and reports a directive that cannot be trusted: one with no reason or
-// a reason that says nothing (Vacuous), an unknown analyzer or check, or one
+// a reason that says nothing (reason.Vacuous), an unknown analyzer or check, or one
 // that suppresses nothing. It also points each finding at its guidance, the
 // URL of its section of the analyzer's doc. ParseMod reads the same
 // directives from a go.mod file.
@@ -20,12 +20,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"unicode"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/chrisrob11/gosloplint/internal/guide"
+	"github.com/chrisrob11/gosloplint/internal/reason"
 )
 
 // Prefix starts a directive line.
@@ -161,51 +161,7 @@ func docSpans(fset *token.FileSet, f *ast.File) map[*ast.CommentGroup][2]int {
 // Reasoned reports whether d gives a reason that says something, the
 // condition for it to suppress anything.
 func (d *Directive) Reasoned() bool {
-	return d.Reason != "" && !Vacuous(d.Reason)
-}
-
-// vacuous are the phrases that, alone or together, make a reason that
-// would fit any finding, and the fillers between them ("this is", "here").
-var vacuous = phrases(
-	"false positive", "false positives", "fp", "intentional", "intentionally", "intended", "deliberate",
-	"deliberately", "on purpose", "by design", "as designed", "not applicable", "n/a", "ok", "okay", "fine",
-	"expected", "ignore", "ignored", "todo", "wip", "legacy", "see above", "not a bug", "known", "known issue",
-	"this", "is", "it", "it's", "its", "a", "the", "here", "just",
-)
-
-// phrases splits each phrase into the words Vacuous compares.
-func phrases(list ...string) [][]string {
-	out := make([][]string, len(list))
-	for i, p := range list {
-		out[i] = words(p)
-	}
-	return out
-}
-
-// words are the runs of letters and digits of s, lower-cased.
-func words(s string) []string {
-	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-}
-
-// Vacuous reports whether reason says nothing about the code it sits on:
-// it is made only of phrases such as "false positive", "intentional", "by
-// design", "ok" or "todo", with punctuation and fillers ("this is", "here")
-// between them. A reason with any other word says something.
-func Vacuous(reason string) bool {
-	w := words(reason)
-	for len(w) > 0 {
-		n := 0
-		for _, p := range vacuous {
-			if len(p) > n && len(p) <= len(w) && slices.Equal(w[:len(p)], p) {
-				n = len(p)
-			}
-		}
-		if n == 0 {
-			return false
-		}
-		w = w[n:]
-	}
-	return true
+	return d.Reason != "" && !reason.Vacuous(d.Reason)
 }
 
 // Covers reports whether d, well formed, suppresses a finding of check at
@@ -323,7 +279,7 @@ func problem(d *Directive, analyzer string, first bool, known map[string][]strin
 	case d.Reason == "":
 		return fmt.Sprintf("%s %s needs a reason after it, saying why the finding is wrong here; without one it suppresses nothing",
 			Prefix, d.target())
-	case Vacuous(d.Reason):
+	case reason.Vacuous(d.Reason):
 		return fmt.Sprintf("%s %s: %q is no reason, it would fit any finding: name why this code is right as it is, "+
 			"one of the cases `gosloplint explain %s` lists under \"When an ignore is right\", or fix the code; until then it suppresses nothing",
 			Prefix, d.target(), d.Reason, d.target())

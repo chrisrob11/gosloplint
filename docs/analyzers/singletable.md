@@ -25,3 +25,30 @@ ranged; an empty literal; a map or array literal; a loop in a helper that is
 not a `Test` function.
 
 Flags: none.
+
+## How to fix
+
+Write the one case directly: drop the struct type, the literal and the
+loop, and keep the call and its assertion. Add a table back when a second
+case arrives.
+
+```go
+// Before
+cases := []struct{ in, want string }{{"a", "A"}}
+for _, c := range cases {
+	t.Run(c.in, func(t *testing.T) { assert.Equal(t, c.want, Upper(c.in)) })
+}
+
+// After
+assert.Equal(t, "A", Upper("a"))
+```
+
+If the subtest's name matters for running it alone, keep one `t.Run` with a
+literal name around the call.
+
+## When an ignore is right
+
+"False positive" alone is not a reason, and "more cases will come" is not
+one either: add the table when they do. A table that is appended to,
+passed on or used again is already not reported, so there is rarely a case
+left; write the test directly.

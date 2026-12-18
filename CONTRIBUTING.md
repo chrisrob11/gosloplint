@@ -28,6 +28,9 @@ Analyzer in its own top-level package named for it (`emptyskip/`, `vocab/`, ...)
    wraps each analyzer's run (`internal/ignore`); an analyzer of several checks sets each
    finding's `Category` to its check and lists its checks in `Checks()` in `gosloplint.go`, so a
    directive can name one.
+   Every message names a concrete fix, the code to write instead ("use t.Context(), which is
+   cancelled when the test ends", not "pass a context"); a check whose cases need different fixes
+   splits them into categories, each with its own message.
 2. **Tests.** Use `analysistest` against `testdata/src/<pkg>`, with a `// want` comment on every
    line that should be reported, and cases for what must not be.
 3. **Registration.** Add it to `Analyzers()` in `gosloplint.go`, and to the plugin in `plugin/`
@@ -35,9 +38,17 @@ Analyzer in its own top-level package named for it (`emptyskip/`, `vocab/`, ...)
 4. **Docs and the example.** Add a page `docs/analyzers/<name>.md`, with its flags and their
    golangci-lint settings, a row in the README's analyzer table, its settings in the snippet in
    `docs/golangci-lint.md`, and a case in `example/` with its finding in `example/want.txt`.
+   The page needs a `## How to fix` section, with a `` ### `<check>` `` subsection and
+   before/after code for each check in `Checks()`, and a `## When an ignore is right` section
+   listing the few legitimate reasons ("false positive" alone is not one). `gosloplint explain`
+   prints these sections and each finding's URL points into them; `internal/guide`'s
+   `TestEveryAnalyzerHasGuidance` and `TestEveryCheckHasItsOwnSection` fail without them.
 
-A false positive is worse than a missed finding: a linter people learn to ignore catches nothing.
-Prefer a narrower check that is always right.
+The analyzers are guardrails that agents and people hit and fix. A finding is right when there is
+a good reason to tell the author "this is not a great idea", even if the code works, and its
+message says why and what to write instead. It is wrong when the flagged code is good, idiomatic
+Go (the standard library does it, or an API dictates it): then the fix makes the code worse, so
+narrow the check to stop reporting it. Never turn a check off or raise a limit to quiet it.
 
 ## Commits
 

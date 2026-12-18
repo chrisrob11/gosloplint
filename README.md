@@ -137,7 +137,7 @@ gosloplint explain ctxthread:struct-field  # one check
 
 Each finding also carries the URL of that section of its doc, which gopls
 shows beside it. `gosloplint ignores ./...` lists every
-`//gosloplint:ignore`, `//gosloplint:comment-ok` and `//gosloplint:dupl-ok`
+`//gosloplint:ignore`, `//gosloplint:comment-ok`, `//gosloplint:dupl-ok` and `//emptyskip:ok`
 with its position and reason, marking those that suppress nothing, so a
 reviewer can see what was waved through (`-json` for tooling).
 

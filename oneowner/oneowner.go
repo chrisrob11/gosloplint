@@ -243,7 +243,7 @@ func checkSwitch(pass *analysis.Pass, r Rule, sw *ast.SwitchStmt) {
 	for _, cl := range sw.Body.List {
 		for _, e := range cl.(*ast.CaseClause).List {
 			if what, ok := decides(pass, r, sw.Tag, e); ok {
-				pass.Reportf(sw.Pos(), "a switch on %s decides what %s means outside its owner (%s): ask the owner package instead",
+				pass.Reportf(sw.Pos(), "a switch on %s decides what %s means outside its owner (%s): ask the owner package instead, calling a function there that answers the question (add one if none does)",
 					types.ExprString(sw.Tag), what, strings.Join(r.Owners, ", "))
 				return
 			}
@@ -257,7 +257,7 @@ func checkCompare(pass *analysis.Pass, r Rule, b *ast.BinaryExpr) {
 	}
 	for _, pair := range [2][2]ast.Expr{{b.X, b.Y}, {b.Y, b.X}} {
 		if what, ok := decides(pass, r, pair[0], pair[1]); ok {
-			pass.Reportf(b.Pos(), "%s decides what %s means outside its owner (%s): ask the owner package instead",
+			pass.Reportf(b.Pos(), "%s decides what %s means outside its owner (%s): ask the owner package instead, calling a function there that answers the question (add one if none does)",
 				types.ExprString(b), what, strings.Join(r.Owners, ", "))
 			return
 		}

@@ -37,6 +37,12 @@ func TestBareMarker(t *testing.T) {
 	t.Skip("later") // want `TestBareMarker: //emptyskip:ok needs a reason`
 }
 
+// A reason that would fit any test is no reason.
+func TestVacuousMarker(t *testing.T) {
+	//emptyskip:ok - TODO
+	t.Skip("later") // want `TestVacuousMarker: //emptyskip:ok "TODO" is no reason, it would fit any test`
+}
+
 // Not reported: a skip with real statements behind it is pending work.
 func TestKnownOpenBug(t *testing.T) {
 	t.Skip("open bug: CHECK violation reports the wrong code")

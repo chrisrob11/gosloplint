@@ -39,6 +39,10 @@ func TestAnEscapeWithoutAReasonIsReportedAndExemptsNothing(t *testing.T) {
 			"and cut what restates the name or signature, narrates the body step by step, recounts history or shows an obvious example; " +
 			"move reference detail to the package doc or a doc page and link it, or exempt the block with //gosloplint:comment-ok <reason>",
 		"length: //gosloplint:comment-ok needs a reason after it, saying why this block needs the room",
+		"length: func comment is 9 lines, limit 8: keep the why and the contract (what a caller must know: units, defaults, nil, errors, concurrency) " +
+			"and cut what restates the name or signature, narrates the body step by step, recounts history or shows an obvious example; " +
+			"move reference detail to the package doc or a doc page and link it, or exempt the block with //gosloplint:comment-ok <reason>",
+		`length: //gosloplint:comment-ok "intentional" is no reason, it would fit any comment: say why this block needs the room, or cut it; until then it exempts nothing`,
 	}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -70,8 +74,8 @@ func TestLimitsAreSettings(t *testing.T) {
 	if len(got) != 0 {
 		t.Errorf("inline limit 10: %q, want none", got)
 	}
-	if got := diagnostics(t, a, "noreason"); len(got) != 1 {
-		t.Errorf("func limit 9: %q, want only the missing reason", got)
+	if got := diagnostics(t, a, "noreason"); len(got) != 2 {
+		t.Errorf("func limit 9: %q, want only the missing and the vacuous reason", got)
 	}
 }
 

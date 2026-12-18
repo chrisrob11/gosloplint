@@ -264,16 +264,16 @@ func (c *checker) check(call *ast.CallExpr) {
 	where := types.ExprString(call.Fun)
 	for _, p := range required {
 		if !slices.Contains(keys, p) {
-			c.pass.Reportf(call.Pos(), "%s passes no field %q for its template's placeholder: it renders with a hole", where, p)
+			c.pass.Reportf(call.Pos(), "%s passes no field %q for its template's placeholder: it renders with a hole. Pass a field keyed %q", where, p, p)
 		}
 	}
 	seen := map[string]bool{}
 	for _, k := range keys {
 		switch {
 		case seen[k]:
-			c.pass.Reportf(call.Pos(), "%s passes field %q twice", where, k)
+			c.pass.Reportf(call.Pos(), "%s passes field %q twice: drop one", where, k)
 		case !slices.Contains(required, k) && !slices.Contains(optional, k):
-			c.pass.Reportf(call.Pos(), "%s passes field %q, which its template %q has no placeholder for", where, k, tmpl)
+			c.pass.Reportf(call.Pos(), "%s passes field %q, which its template %q has no placeholder for: drop it, or fix its key to the placeholder it fills", where, k, tmpl)
 		}
 		seen[k] = true
 	}

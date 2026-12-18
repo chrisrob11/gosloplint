@@ -113,7 +113,7 @@ func TestVocabWordsReachTheAnalyzer(t *testing.T) {
 		t.Errorf("no words: findings = %q, want none", got)
 	}
 	got := findings(t, map[string]any{"vocab": map[string]any{"words": []any{"legacy client"}}}, "vocab")
-	want := []string{`declares LegacyClient, which contains the banned word "legacy client"`}
+	want := []string{`declares LegacyClient, which contains the banned word "legacy client": write it without that word`}
 	if !slices.Equal(got, want) {
 		t.Errorf("words set: findings = %q, want %q", got, want)
 	}

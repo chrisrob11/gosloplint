@@ -145,34 +145,6 @@ require example.com/f v1.0.0 // indirect
 	}
 }
 
-// TestVacuous: a reason made only of phrases that fit any finding says
-// nothing; one with any other word says something.
-func TestVacuous(t *testing.T) {
-	for reason, want := range map[string]bool{
-		"false positive":                 true,
-		"FP":                             true,
-		"intentional.":                   true,
-		"this is intended":               true,
-		"by design, ok":                  true,
-		"n/a":                            true,
-		"It's fine here":                 true,
-		"false-positive; not a bug!":     true,
-		"todo":                           true,
-		"...":                            true,
-		"see above":                      true,
-		"legacy":                         true,
-		"the plugin API takes a Handler": false,
-		"an empty userID purges nothing, by design": false,
-		"intentional: the caller retries":           false,
-		"legacy wire format":                        false,
-		"ok for tests":                              false,
-	} {
-		if got := ignore.Vacuous(reason); got != want {
-			t.Errorf("Vacuous(%q) = %v, want %v", reason, got, want)
-		}
-	}
-}
-
 // TestWrapSetsTheURL: every finding a wrapped analyzer reports carries the
 // URL of its check's guidance, and a directive's own finding that of the
 // ignore doc; an analyzer gosloplint has no doc for gets none.

@@ -32,3 +32,43 @@ t.Skip("unreachable")
 ```
 
 Flags: none.
+
+## How to fix
+
+Write the test, or delete it. A skipped test with no body is a promise in
+the test count that nothing keeps; track the missing test in an issue
+instead.
+
+```go
+// Before: green in every run, testing nothing.
+func TestUploadResumes(t *testing.T) {
+	t.Skip("needs a live server")
+}
+
+// After: a fake stands in for the server, so the test runs everywhere.
+func TestUploadResumes(t *testing.T) {
+	srv := httptest.NewServer(resumableUpload(t))
+	defer srv.Close()
+	// ... upload, cut the connection, resume, check the bytes
+}
+```
+
+When the test needs something only some environments have, keep the body
+and gate it: `if testing.Short() { t.Skip(...) }`, or a skip when an
+environment variable is unset, ahead of the real test. A skip with the test
+behind it is not reported.
+
+## When an ignore is right
+
+"False positive" alone is not a reason. The one case that holds is a
+behaviour that genuinely cannot be tested, such as a branch the input
+grammar cannot reach, kept as a named placeholder. Say why on the line above
+the skip, with the analyzer's own marker:
+
+```go
+//emptyskip:ok this grammar shape cannot be built from source text
+t.Skip("unreachable")
+```
+
+A marker with no reason, or with one that would fit any test ("todo",
+"intentional", "by design"), exempts nothing and is reported.
