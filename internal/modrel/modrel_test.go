@@ -76,3 +76,32 @@ func TestModulePath(t *testing.T) {
 		t.Errorf("no files: ModulePath = %q, want \"\"", got)
 	}
 }
+
+func TestOwns(t *testing.T) {
+	p := pass(t, t.TempDir(), "driver.org/d/x_test", "x_test")
+	p.Module = &analysis.Module{Path: "driver.org/d"}
+	gopath := pass(t, t.TempDir(), "a/b", "b")
+	for _, tc := range []struct {
+		pass *analysis.Pass
+		pkg  string
+		want bool
+	}{
+		{p, "driver.org/d/x", true},
+		{p, "driver.org/d/internal/y", true},
+		{p, "driver.org/d/x_test", true},
+		{p, "driver.org/dx", false},
+		{p, "encoding/json", false},
+		{gopath, "a/c", true},
+		{gopath, "a", true},
+		{gopath, "encoding/json", false},
+		{pass(t, t.TempDir(), "example.com/org/repo/x", "x"), "example.com/org/repo", true},
+		{pass(t, t.TempDir(), "example.com/org/repo/x", "x"), "example.com/org/other", false},
+	} {
+		if got := modrel.Owns(tc.pass, types.NewPackage(tc.pkg, "p")); got != tc.want {
+			t.Errorf("Owns(%s, %s) = %v, want %v", modrel.PkgPath(tc.pass), tc.pkg, got, tc.want)
+		}
+	}
+	if modrel.Owns(p, nil) {
+		t.Error("Owns(nil) = true, want false: a builtin belongs to no module")
+	}
+}

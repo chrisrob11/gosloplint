@@ -1,16 +1,13 @@
 // Package testhelper defines an Analyzer that reports must* test helpers
-// which hide an error from the call site.
+// which hide an error of the code under test.
 //
-// A helper that wraps the code under test and calls t.Fatal on its error
-// moves the check away from the line that can fail, so the failure names the
-// helper rather than the call. Check an error where the call is made: return
-// (T, error) from the helper, or write an assertion helper with no result.
-//
-// Reported: a function in a _test.go file whose name starts with must or
-// Must, that takes a *testing.T, *testing.B or testing.TB, returns at least
-// one result and no error, and calls Fatal, Fatalf or FailNow on a testing
-// value, even inside a nested closure. Setup fixtures such as openDB(t) are
-// left alone: they build the world around the code under test.
+// Reported: a must/Must function in a _test.go file that takes a *testing.T,
+// *testing.B or testing.TB, returns values but no error, calls Fatal, Fatalf
+// or FailNow on a testing value, and calls a function of its own module,
+// outside the test files, that returns an error: no test that uses it can
+// assert that function's error cases. Helpers over the standard library or
+// another module (mustJSON over json.Marshal) build fixtures and are left
+// alone.
 package testhelper
 
 import (
@@ -19,14 +16,17 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
 
+	"github.com/chrisrob11/gosloplint/internal/modrel"
 	"github.com/chrisrob11/gosloplint/internal/testapi"
 )
 
-// Analyzer reports must* test helpers that fail the test on a hidden error.
+// Analyzer reports must* test helpers that fail the test on an error of the
+// code under test.
 var Analyzer = &analysis.Analyzer{
 	Name: "testhelper",
-	Doc:  "testhelper: report must* test helpers that hide an error from the call site\n\nReports a must/Must function in a _test.go file that takes a *testing.T, *testing.B or testing.TB, returns values but no error, and calls t.Fatal, t.Fatalf or t.FailNow. Return (T, error) and check it at the call site instead.",
+	Doc:  "testhelper: report must* test helpers that hide an error of the code under test\n\nReports a must/Must function in a _test.go file that takes a *testing.T, *testing.B or testing.TB, returns values but no error, calls t.Fatal, t.Fatalf or t.FailNow, and wraps a function of its own module that returns an error. Return (T, error) and check it in the test, or call the function directly with require.NoError.",
 	URL:  "https://github.com/chrisrob11/gosloplint#testhelper",
 	Run:  run,
 }
@@ -49,7 +49,12 @@ func run(pass *analysis.Pass) (any, error) {
 			if !takesTesting(sig.Params()) || !returnsNonError(sig.Results()) || !callsFatal(pass, fn.Body) {
 				continue
 			}
-			pass.Reportf(fn.Name.Pos(), "%s fails the test on an error it hides: return (T, error) and check it at the call site", fn.Name.Name)
+			wrapped := ownErrorCall(pass, fn.Body)
+			if wrapped == nil {
+				continue
+			}
+			pass.Reportf(fn.Name.Pos(), "%s fails the test on the error of %s, so no test can assert %s's error cases: return (T, error) and check it in the test, or call %s directly with require.NoError",
+				fn.Name.Name, wrapped.Name(), wrapped.Name(), wrapped.Name())
 		}
 	}
 	return nil, nil
@@ -76,16 +81,42 @@ func takesTesting(params *types.Tuple) bool {
 // returnsNonError reports whether there is at least one result and none is
 // an error.
 func returnsNonError(results *types.Tuple) bool {
-	if results.Len() == 0 {
-		return false
-	}
+	return results.Len() > 0 && !returnsError(results)
+}
+
+// ownErrorCall returns the first function body calls that returns an error
+// and is code under test: declared in this module, outside its test files.
+// A call through a func value names no function and is passed over.
+func ownErrorCall(pass *analysis.Pass, body *ast.BlockStmt) *types.Func {
+	var found *types.Func
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || found != nil {
+			return found == nil
+		}
+		fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+		if ok && returnsError(fn.Signature().Results()) && modrel.Owns(pass, fn.Pkg()) && !inTestFile(pass, fn) {
+			found = fn
+		}
+		return found == nil
+	})
+	return found
+}
+
+// inTestFile reports whether fn is declared in a _test.go file of this
+// package: a test helper, not code under test.
+func inTestFile(pass *analysis.Pass, fn *types.Func) bool {
+	return fn.Pkg() == pass.Pkg && strings.HasSuffix(pass.Fset.Position(fn.Pos()).Filename, "_test.go")
+}
+
+func returnsError(results *types.Tuple) bool {
 	errType := types.Universe.Lookup("error").Type()
 	for r := range results.Variables() {
 		if types.Identical(r.Type(), errType) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // callsFatal reports whether body calls Fatal, Fatalf or FailNow on a value
