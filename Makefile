@@ -13,7 +13,13 @@ COVER_FLOOR ?= 93
 GORELEASER_VERSION ?= v2.17.0
 GORELEASER ?= GOTOOLCHAIN=local go run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
 
-.PHONY: build test cover cover-check lint fmt fmt-check ci install plugin-e2e release-check release-snapshot
+# SLOP_BASELINE holds gosloplint's own findings that `make slop-check` accepts: the comment
+# densities of four analyzer packages and the stalereplace example/go.mod keeps on purpose (it is
+# example/want-layout.txt's fixture). Rewrite it with `make slop-baseline` only when a finding is
+# accepted, never to pass.
+SLOP_BASELINE ?= gosloplint-baseline.json
+
+.PHONY: build test cover cover-check lint fmt fmt-check ci install plugin-e2e release-check release-snapshot slop-check slop-baseline
 
 build:
 	go build -o bin/gosloplint ./cmd/gosloplint
@@ -39,6 +45,19 @@ cover-check: cover
 lint:
 	$(GOLANGCI_LINT) run ./...
 
+# slop-check runs gosloplint on itself, held to $(SLOP_BASELINE): its analyzers and the commands
+# whose findings gosloplint baseline records (dupl, errtext and layout).
+slop-check:
+	go build -o bin/gosloplint ./cmd/gosloplint
+	bin/gosloplint -baseline $(SLOP_BASELINE) ./...
+	bin/gosloplint dupl -baseline $(SLOP_BASELINE) ./...
+	bin/gosloplint errtext -baseline $(SLOP_BASELINE) ./...
+	bin/gosloplint layout -baseline $(SLOP_BASELINE)
+
+slop-baseline:
+	go build -o bin/gosloplint ./cmd/gosloplint
+	bin/gosloplint baseline -o $(SLOP_BASELINE) ./...
+
 fmt:
 	$(GOLANGCI_LINT) fmt ./...
 
@@ -46,7 +65,7 @@ fmt-check:
 	@out=$$($(GOLANGCI_LINT) fmt --diff ./...); if [ -n "$$out" ]; then echo "$$out"; echo "run: make fmt"; exit 1; fi
 
 # ci is exactly what the GitHub Actions ci job runs; run it before pushing.
-ci: fmt-check lint cover-check build
+ci: fmt-check lint slop-check cover-check build
 
 # plugin-e2e builds golangci-lint with the plugin compiled in (bin/custom-gcl,
 # from example/.custom-gcl.yml) and checks its findings on example/ against

@@ -1,0 +1,17 @@
+{
+  "example.com/slop": {
+    "layout:stalereplace": 1
+  },
+  "github.com/chrisrob11/gosloplint/ctxthread": {
+    "comment": 1
+  },
+  "github.com/chrisrob11/gosloplint/errorigin": {
+    "comment": 1
+  },
+  "github.com/chrisrob11/gosloplint/loopwait": {
+    "comment": 1
+  },
+  "github.com/chrisrob11/gosloplint/only": {
+    "comment": 1
+  }
+}

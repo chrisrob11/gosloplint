@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
 
+	"github.com/chrisrob11/gosloplint/internal/funcname"
 	"github.com/chrisrob11/gosloplint/internal/pkgpattern"
 	"github.com/chrisrob11/gosloplint/internal/testapi"
 )
@@ -256,16 +257,7 @@ func (c *checker) isAssertFunc(fn *types.Func) bool {
 	if strings.HasPrefix(path, "github.com/stretchr/testify/") {
 		return true
 	}
-	name := fn.Name()
-	if recv := fn.Signature().Recv(); recv != nil {
-		t := types.Unalias(recv.Type())
-		if p, ok := t.(*types.Pointer); ok {
-			t = types.Unalias(p.Elem())
-		}
-		if named, ok := t.(*types.Named); ok {
-			name = named.Obj().Name() + "." + name
-		}
-	}
+	name := funcname.Local(fn)
 	for _, e := range c.s.AssertFuncs {
 		if pkgpattern.Match(e, path) {
 			return true

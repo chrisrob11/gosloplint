@@ -129,16 +129,9 @@ func runStructure(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	var want map[string]bool
-	if fs.NArg() > 0 {
-		named, err := load(packages.NeedName, false, fs.Args())
-		if err != nil {
-			return fail(err)
-		}
-		want = map[string]bool{}
-		for _, p := range named {
-			want[p.PkgPath] = true
-		}
+	want, err := namedPackages(fs.Args())
+	if err != nil {
+		return fail(err)
 	}
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo
 	pkgs, err := loadModule(mode, false, *tags)
