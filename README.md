@@ -85,12 +85,12 @@ linters:
 | [comment](docs/analyzers/comment.md) | comment blocks over a per-kind line limit, and packages past a comment-density ceiling |
 | [ctxthread](docs/analyzers/ctxthread.md) | a `context.Context` made from nothing (naming the ctx, `cmd.Context()` or `t.Context()` to use), stored in a struct, or read and set outside a small accessor or with a basic-typed key; or, configured, another capability (a transaction) opened again where one was received |
 | [decodeindex](docs/analyzers/decodeindex.md) | `tup[i]` on a decoded value whose guard exits silently, so a layout change skips every value |
-| [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside |
+| [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside, but not the lists of one function |
 | [emptyid](docs/analyzers/emptyid.md) | a guard on an empty ID that turns it into success: a nil error, a permission granted (fail open), or a call that silently does nothing |
 | [emptyskip](docs/analyzers/emptyskip.md) | a test or subtest whose whole body is a skip |
 | [errorigin](docs/analyzers/errorigin.md) | opt-in: an error originated (`errors.New`, `fmt.Errorf` without `%w`, a new error type) outside the packages allowed to |
 | [errtemplate](docs/analyzers/errtemplate.md) | opt-in: fields passed to a templated error constructor that do not match its template's placeholders |
-| [errtext](docs/analyzers/errtext.md) | deciding on an error by its message text (`strings.Contains(err.Error(), "...")`, `==`, a switch) where `errors.Is` or `errors.As` belongs; with `gosloplint errtext`, one sentinel message declared in two packages |
+| [errtext](docs/analyzers/errtext.md) | deciding on an error by its message text (`strings.Contains(err.Error(), "...")`, `==`, a switch), naming the sentinel to match with `errors.Is` (yours, an import's, or the standard library's `syscall.ECONNREFUSED`) or the producer in your module to give one; a text nothing carries (`fragile`) belongs in one named helper; with `gosloplint errtext`, one sentinel message declared in two packages |
 | [fileplace](docs/analyzers/fileplace.md) | code in the wrong file, and file names and sizes that say nothing about what a file holds |
 | [layout](docs/layout-command.md) | a command, `gosloplint layout`, not an analyzer: a package only one package of another module imports, a module of one package or a few lines versioned apart, a `go.mod` replace the go command ignores |
 | [loopwait](docs/analyzers/loopwait.md) | a future created and waited on in the same loop iteration (N+1), directly or through a helper |
