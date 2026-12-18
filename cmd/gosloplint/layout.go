@@ -14,9 +14,12 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/mod/modfile"
 	modpath "golang.org/x/mod/module"
@@ -51,7 +54,7 @@ directories):
 	oneimporter   a package whose only importer is one package of another module
 	tinymodule    a module of one package, or of fewer than -min-lines lines,
 	              versioned apart from its neighbours for no dependency of its own
-	stalereplace  a replace of a module the module neither requires nor imports
+	stalereplace  a replace of a module outside the module's module graph
 
 -consumers names the modules of the apps using the scanned ones: their imports
 count as importers, and nothing of theirs is reported. The packages named
@@ -199,32 +202,21 @@ func findLayout(cfg layoutConfig, patterns []string) ([]layoutFinding, error) {
 		}
 	}
 	run := &layoutRun{fset: token.NewFileSet(), used: map[*ignore.Directive]bool{}}
-	var mods []*layoutModule
-	var all []*packages.Package
-	for _, gomod := range scanned {
-		m, pkgs, err := run.load(gomod, false)
-		if err != nil {
-			return nil, err
-		}
-		mods, all = append(mods, m), append(all, pkgs...)
-	}
-	for _, gomod := range consumers {
-		if slices.Contains(scanned, gomod) {
-			continue
-		}
-		m, pkgs, err := run.load(gomod, true)
-		if err != nil {
-			return nil, err
-		}
-		mods, all = append(mods, m), append(all, pkgs...)
+	mods, all, err := run.loadAll(scanned, consumers)
+	if err != nil {
+		return nil, err
 	}
 	match, err := newLayoutMatcher(wd, patterns, mods)
 	if err != nil {
 		return nil, err
 	}
+	stale, err := run.staleReplaces(mods, match)
+	if err != nil {
+		return nil, err
+	}
 	found := run.oneImporters(importgraph.New(all), mods, match, cfg.sameModule)
 	found = append(found, run.tinyModules(mods, match, cfg.minLines)...)
-	found = append(found, run.staleReplaces(mods, match)...)
+	found = append(found, stale...)
 	found = append(found, run.directiveProblems(mods, match)...)
 	slices.SortStableFunc(found, func(a, b layoutFinding) int {
 		return cmp.Or(strings.Compare(a.pos.Filename, b.pos.Filename), cmp.Compare(a.pos.Line, b.pos.Line), cmp.Compare(a.pos.Column, b.pos.Column))
@@ -279,9 +271,50 @@ func resolve(dir string) (string, error) {
 	return filepath.EvalSymlinks(abs)
 }
 
+// loadAll loads the scanned modules, then the consumers not scanned too, a
+// few at a time, as load does: the modules in that order and every package
+// loaded. The first error, in that order, is the error.
+func (r *layoutRun) loadAll(scanned, consumers []string) ([]*layoutModule, []*packages.Package, error) {
+	type job struct {
+		gomod    string
+		consumer bool
+		mod      *layoutModule
+		pkgs     []*packages.Package
+		err      error
+	}
+	var jobs []*job
+	for _, gomod := range scanned {
+		jobs = append(jobs, &job{gomod: gomod})
+	}
+	for _, gomod := range consumers {
+		if !slices.Contains(scanned, gomod) {
+			jobs = append(jobs, &job{gomod: gomod, consumer: true})
+		}
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for _, j := range jobs {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			j.mod, j.pkgs, j.err = r.load(j.gomod, j.consumer)
+		})
+	}
+	wg.Wait()
+	var mods []*layoutModule
+	var all []*packages.Package
+	for _, j := range jobs {
+		if j.err != nil {
+			return nil, nil, j.err
+		}
+		mods, all = append(mods, j.mod), append(all, j.pkgs...)
+	}
+	return mods, all, nil
+}
+
 // load reads the module of gomod and loads its packages with their tests,
 // reading their files unless consumer is set. Any package that fails to
-// load is an error.
+// load is an error. Loads of different modules may run at once.
 func (r *layoutRun) load(gomod string, consumer bool) (*layoutModule, []*packages.Package, error) {
 	data, err := os.ReadFile(gomod)
 	if err != nil {
@@ -307,14 +340,8 @@ func (r *layoutRun) load(gomod string, consumer bool) (*layoutModule, []*package
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", m.dir, err)
 	}
-	var errs []string
-	packages.Visit(pkgs, nil, func(p *packages.Package) {
-		for _, e := range p.Errors {
-			errs = append(errs, e.Error())
-		}
-	})
-	if len(errs) > 0 {
-		return nil, nil, fmt.Errorf("loading the packages of %s:\n\t%s", m.dir, strings.Join(errs, "\n\t"))
+	if err := loadErrors("the packages of "+m.dir, pkgs); err != nil {
+		return nil, nil, err
 	}
 	for _, p := range pkgs {
 		if strings.HasSuffix(p.ID, ".test") {
@@ -344,9 +371,11 @@ func (r *layoutRun) load(gomod string, consumer bool) (*layoutModule, []*package
 // package doc comment, else of the first file.
 func (r *layoutRun) readFiles(p *layoutPackage, files []string) error {
 	files = slices.Sorted(slices.Values(files))
+	if len(files) > 0 {
+		p.dir = filepath.Dir(files[0])
+	}
 	var withDoc, first token.Pos
 	for _, name := range files {
-		p.dir = filepath.Dir(name)
 		src, err := os.ReadFile(name)
 		if err != nil {
 			return err
@@ -382,20 +411,46 @@ func (r *layoutRun) readFiles(p *layoutPackage, files []string) error {
 
 // layoutMatcher reports whether a pattern names a package or a module.
 type layoutMatcher struct {
-	wd       string
-	patterns []string
+	patterns []layoutPattern
+}
+
+// layoutPattern is one pattern of a layoutMatcher: an import path pattern
+// in path, or else a directory in dir, absolute with its symlinks
+// resolved, with below set when it ends in /... for those below it too.
+type layoutPattern struct {
+	path, dir string
+	below     bool
 }
 
 // newLayoutMatcher is the matcher of patterns, relative to wd; an error
 // when patterns match no package or module of the scanned modules in mods.
+// A pattern starting with . or / is a directory, ending in /... for those
+// below it too; any other is an import path pattern.
 func newLayoutMatcher(wd string, patterns []string, mods []*layoutModule) (layoutMatcher, error) {
+	var m layoutMatcher
+	if len(patterns) == 0 {
+		return m, nil
+	}
 	resolved, err := resolve(wd)
 	if err != nil {
 		return layoutMatcher{}, err
 	}
-	m := layoutMatcher{wd: resolved, patterns: patterns}
-	if len(patterns) == 0 {
-		return m, nil
+	for _, p := range patterns {
+		if !strings.HasPrefix(p, ".") && !filepath.IsAbs(p) {
+			m.patterns = append(m.patterns, layoutPattern{path: p})
+			continue
+		}
+		base, below := strings.CutSuffix(filepath.ToSlash(p), "/...")
+		if base == "..." {
+			base, below = ".", true
+		}
+		if !filepath.IsAbs(base) {
+			base = filepath.Join(resolved, base)
+		}
+		if target, err := filepath.EvalSymlinks(base); err == nil {
+			base = target
+		}
+		m.patterns = append(m.patterns, layoutPattern{dir: base, below: below})
 	}
 	for _, mod := range mods {
 		if mod.consumer {
@@ -414,31 +469,20 @@ func newLayoutMatcher(wd string, patterns []string, mods []*layoutModule) (layou
 }
 
 // matches reports whether a pattern names the package or module at dir
-// with the import or module path path. A pattern starting with . or / is a
-// directory, ending in /... for those below it too; any other is an import
-// path pattern.
+// with the import or module path path; every one does when there are no
+// patterns.
 func (m layoutMatcher) matches(dir, path string) bool {
 	if len(m.patterns) == 0 {
 		return true
 	}
 	for _, p := range m.patterns {
-		if !strings.HasPrefix(p, ".") && !filepath.IsAbs(p) {
-			if pkgpattern.Match(p, path) {
+		if p.dir == "" {
+			if pkgpattern.Match(p.path, path) {
 				return true
 			}
 			continue
 		}
-		base, below := strings.CutSuffix(filepath.ToSlash(p), "/...")
-		if base == "..." {
-			base, below = ".", true
-		}
-		if !filepath.IsAbs(base) {
-			base = filepath.Join(m.wd, base)
-		}
-		if resolved, err := filepath.EvalSymlinks(base); err == nil {
-			base = resolved
-		}
-		if dir == base || below && strings.HasPrefix(dir, base+string(filepath.Separator)) {
+		if dir == p.dir || p.below && strings.HasPrefix(dir, p.dir+string(filepath.Separator)) {
 			return true
 		}
 	}
@@ -450,7 +494,7 @@ func (m layoutMatcher) matches(dir, path string) bool {
 // from its code or its tests, when that package is of another scanned
 // module, or of its own with sameModule set. An importer of a consumer
 // counts, but a package only a consumer imports is an entry point, not
-// reported.
+// reported. A package only tests import is told to move into them.
 func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, match layoutMatcher, sameModule bool) []layoutFinding {
 	byPath := map[string]*layoutPackage{}
 	for _, m := range mods {
@@ -467,7 +511,8 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 			if p.files == 0 || p.name == "main" || isInternal(p.path) || !match.matches(p.dir, p.path) {
 				continue
 			}
-			importers := slices.Compact(slices.Sorted(slices.Values(append(g.Importers(p.path), g.TestImporters(p.path)...))))
+			code := g.Importers(p.path)
+			importers := slices.Compact(slices.Sorted(slices.Values(append(code, g.TestImporters(p.path)...))))
 			if len(importers) != 1 {
 				continue
 			}
@@ -475,15 +520,25 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 			if q == nil || q.mod.consumer || q.mod == m && !sameModule || r.docIgnores(p, oneImporterCheck) {
 				continue
 			}
-			msg := fmt.Sprintf("%s is imported only by %s: fold it into that package, or move it below it as internal/", p.path, q.path)
-			if q.mod != m {
-				msg = fmt.Sprintf("%s is imported only by %s, of module %s: fold it into that package, or move it below it as internal/, so module %s stops releasing a package only another module uses",
-					p.path, q.path, q.mod.path, m.path)
-			}
-			out = append(out, layoutFinding{owner: p.path, check: oneImporterCheck, msg: msg, pos: p.clause})
+			out = append(out, layoutFinding{owner: p.path, check: oneImporterCheck, msg: oneImporterMessage(p, q, len(code) == 0), pos: p.clause})
 		}
 	}
 	return out
+}
+
+// oneImporterMessage is the oneimporter message for p, whose only importer
+// is q, or only q's tests when testOnly is set: code only tests use
+// belongs in their _test.go files, not in q's build.
+func oneImporterMessage(p, q *layoutPackage, testOnly bool) string {
+	by, fix, user := q.path, "fold it into that package, or move it below it as internal/", "another module uses"
+	if testOnly {
+		by, fix, user = "the tests of "+q.path, "move it into that package's _test.go files, or below it as internal/", "another module's tests use"
+	}
+	if q.mod == p.mod {
+		return fmt.Sprintf("%s is imported only by %s: %s", p.path, by, fix)
+	}
+	return fmt.Sprintf("%s is imported only by %s, of module %s: %s, so module %s stops releasing a package only %s",
+		p.path, by, q.mod.path, fix, p.mod.path, user)
 }
 
 // isInternal reports whether path has an internal element, so only its
@@ -648,11 +703,14 @@ func (m *layoutModule) pos(line *modfile.Line) token.Pos {
 }
 
 // staleReplaces is the stalereplace findings: each replace of a scanned
-// module's go.mod whose module the go.mod does not require and no package
-// of the module, nor its tests nor a tool directive, imports, so the go
-// command ignores it. A go.mod before go 1.17 is left alone: its require
-// list may omit modules its imports need.
-func (r *layoutRun) staleReplaces(mods []*layoutModule, match layoutMatcher) []layoutFinding {
+// module's go.mod of a module outside its module graph, so the go command
+// ignores it. A replace of a module the go.mod requires, or that a package
+// of the module, its tests or a tool directive imports, is in the graph;
+// only for the others is the graph listed, by go list -m all, as a module
+// a dependency requires is in it too though the go.mod need not require
+// it. A go.mod before go 1.17 is left alone: its require list may omit
+// modules its imports need.
+func (r *layoutRun) staleReplaces(mods []*layoutModule, match layoutMatcher) ([]layoutFinding, error) {
 	var out []layoutFinding
 	for _, m := range mods {
 		f := m.file
@@ -667,9 +725,19 @@ func (r *layoutRun) staleReplaces(mods []*layoutModule, match layoutMatcher) []l
 		for _, t := range f.Tool {
 			imports = append(imports, t.Path)
 		}
+		var graph map[string]bool
 		for _, rep := range f.Replace {
 			old := rep.Old.Path
 			if old == m.path || used[old] || slices.ContainsFunc(imports, func(path string) bool { _, ok := modrel.Dir(old, path); return ok }) {
+				continue
+			}
+			if graph == nil {
+				var err error
+				if graph, err = moduleGraph(m.dir); err != nil {
+					return nil, err
+				}
+			}
+			if graph[old] {
 				continue
 			}
 			pos := m.pos(rep.Syntax)
@@ -677,21 +745,45 @@ func (r *layoutRun) staleReplaces(mods []*layoutModule, match layoutMatcher) []l
 				continue
 			}
 			out = append(out, layoutFinding{owner: m.path, check: staleReplaceCheck, pos: r.fset.Position(pos),
-				msg: fmt.Sprintf("replace of %s, which the module neither requires nor imports, so the go command ignores it: delete it", old)})
+				msg: fmt.Sprintf("replace of %s, which is not in the module graph, so the go command ignores it: delete it", old)})
 		}
 	}
-	return out
+	return out, nil
+}
+
+// moduleGraph is the paths of the modules in the module graph of the
+// module at dir, as go list -m all lists them. -mod=readonly lets it list
+// a module with a vendor directory, which go list -m all refuses.
+func moduleGraph(dir string) (map[string]bool, error) {
+	cmd := exec.Command("go", "list", "-mod=readonly", "-m", "-f", "{{.Path}}", "all")
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing the module graph of %s: %w\n%s", dir, err, strings.TrimSpace(stderr.String()))
+	}
+	graph := map[string]bool{}
+	for _, path := range strings.Fields(string(out)) {
+		graph[path] = true
+	}
+	return graph, nil
 }
 
 // directiveProblems is a finding of the check ignore for each layout
 // directive of a package or module reported on that cannot be trusted: no
-// reason, an unknown check, or one that suppressed nothing.
+// reason, an unknown check, one above a package clause but outside the
+// package doc comment, or one that suppressed nothing.
 func (r *layoutRun) directiveProblems(mods []*layoutModule, match layoutMatcher) []layoutFinding {
 	known := gosloplint.Checks()
 	var out []layoutFinding
-	judge := func(owner string, dirs []*ignore.Directive) {
+	// inDoc is nil for a go.mod's directives, which have no doc comment.
+	judge := func(owner string, dirs []*ignore.Directive, inDoc map[*ignore.Directive]bool) {
 		for _, d := range dirs {
 			msg := ignore.Problem(d, known)
+			if msg == "" && inDoc != nil && !inDoc[d] {
+				msg = ignore.Misplaced(d, "into the package doc comment, with no blank line between it and the package clause")
+			}
 			if msg == "" && !r.used[d] {
 				msg = ignore.Stale(d)
 			}
@@ -705,11 +797,11 @@ func (r *layoutRun) directiveProblems(mods []*layoutModule, match layoutMatcher)
 			continue
 		}
 		if match.matches(m.dir, m.path) {
-			judge(m.path, m.dirs)
+			judge(m.path, m.dirs, nil)
 		}
 		for _, p := range m.pkgs {
 			if p.dir != "" && match.matches(p.dir, p.path) {
-				judge(p.path, p.dirs)
+				judge(p.path, p.dirs, p.inDoc)
 			}
 		}
 	}

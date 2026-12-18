@@ -172,8 +172,8 @@ gosloplint layout -consumers ../apps      # count the apps' imports too
 - `tinymodule`: a module of one package, or under `-min-lines` (1000)
   lines, that isolates no dependency: make it a package of a neighbouring
   module;
-- `stalereplace`: a `replace` of a module the `go.mod` neither requires
-  nor imports, which the go command ignores.
+- `stalereplace`: a `replace` of a module outside the module graph, which
+  the go command ignores.
 
 `-consumers` names the modules of the apps using a library, whose imports
 count as importers. It exits 1 on findings, 0 when clean and 2 on an

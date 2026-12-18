@@ -13,7 +13,7 @@ import (
 )
 
 // authGoMod is the go.mod of the auth module of layoutTree: it requires kit
-// and replaces it and gone, which it neither requires nor imports.
+// and replaces it and gone, which is not in its module graph.
 const authGoMod = `module github.com/acme/kit/auth
 
 go 1.22
@@ -87,7 +87,7 @@ func layoutCmd(args ...string) (int, string, string) {
 }
 
 const (
-	staleGone = "auth/go.mod:9:1: stalereplace: replace of github.com/acme/gone, which the module neither requires nor imports, so the go command ignores it: delete it\n"
+	staleGone = "auth/go.mod:9:1: stalereplace: replace of github.com/acme/gone, which is not in the module graph, so the go command ignores it: delete it\n"
 	tinyPair  = "pair/go.mod:1:1: tinymodule: module github.com/acme/kit/pair is 2 packages of 2 lines in all, under -min-lines 30, and requires no module its neighbours do not: make it a package of module github.com/acme/kit rather than versioning and releasing it apart\n"
 	oneEntry  = "entry/entry.go:1:1: oneimporter: github.com/acme/kit/entry is imported only by github.com/acme/app, of module github.com/acme/app: fold it into that package, or move it below it as internal/, so module github.com/acme/kit stops releasing a package only another module uses\n"
 	tinyTiny  = "tiny/go.mod:1:1: tinymodule: module github.com/acme/kit/tiny is one package of 3 lines and requires no module its neighbours do not: make it a package of module github.com/acme/kit rather than versioning and releasing it apart\n"
@@ -190,13 +190,50 @@ func TestLayoutHonoursDirectives(t *testing.T) {
 }
 
 // TestLayoutReadsOnlyPackageDocs: a directive above the package clause but
-// apart from its doc comment covers nothing, and is stale.
+// apart from its doc comment covers nothing, and is reported as misplaced.
 func TestLayoutReadsOnlyPackageDocs(t *testing.T) {
 	layoutTree(t)
 	write(t, "verify/aa.go", "//gosloplint:ignore layout:oneimporter a header, not a doc\n\npackage verify\n")
-	want := "verify/aa.go:1:1: ignore: //gosloplint:ignore layout:oneimporter suppresses no layout finding: delete it\n" + oneVerify
+	want := "verify/aa.go:1:1: ignore: //gosloplint:ignore layout:oneimporter covers nothing here: move it into the package doc comment, with no blank line between it and the package clause\n" + oneVerify
 	if code, out, _ := layoutCmd("-min-lines", "30", "./verify"); code != 1 || out != want {
 		t.Errorf("a directive outside the doc = %d, %q, want\n%s", code, out, want)
+	}
+}
+
+// TestLayoutTestOnlyImporter: a package only another package's tests
+// import is told to move into those tests, not into the package's build.
+func TestLayoutTestOnlyImporter(t *testing.T) {
+	layoutTree(t)
+	write(t, "fixture/fixture.go", "package fixture\n\nvar X = 1\n")
+	write(t, "auth/auth_test.go", "package auth_test\n\nimport \"github.com/acme/kit/fixture\"\n\nvar _ = fixture.X\n")
+	want := "fixture/fixture.go:1:1: oneimporter: github.com/acme/kit/fixture is imported only by the tests of github.com/acme/kit/auth, of module github.com/acme/kit/auth: move it into that package's _test.go files, or below it as internal/, so module github.com/acme/kit stops releasing a package only another module's tests use\n"
+	if code, out, _ := layoutCmd("-min-lines", "30", "./fixture"); code != 1 || out != want {
+		t.Errorf("fixture, imported only by auth's tests = %d, %q, want\n%s", code, out, want)
+	}
+	write(t, "auth/auth_test.go", "package auth_test\n")
+	write(t, "solo/solo_test.go", "package solo\n\nimport \"github.com/acme/kit/fixture\"\n\nvar _ = fixture.X\n")
+	want = "fixture/fixture.go:1:1: oneimporter: github.com/acme/kit/fixture is imported only by the tests of github.com/acme/kit/solo: move it into that package's _test.go files, or below it as internal/\n"
+	if code, out, _ := layoutCmd("-same-module", "./fixture"); code != 1 || out != want {
+		t.Errorf("fixture, imported only by solo's tests = %d, %q, want\n%s", code, out, want)
+	}
+}
+
+// TestLayoutReplaceInTheGraph: a replace of a module a dependency requires
+// is in the module graph, and not stale, though the go.mod does not
+// require it; one of a module a dependency of that one requires, pruned
+// from the graph, is stale.
+func TestLayoutReplaceInTheGraph(t *testing.T) {
+	layoutTree(t)
+	write(t, "../dep/go.mod", "module github.com/other/dep\n\ngo 1.22\n\nrequire github.com/other/leaf v1.0.0\n")
+	write(t, "../dep/dep.go", "package dep\n")
+	write(t, "../leaf/go.mod", "module github.com/other/leaf\n\ngo 1.22\n\nrequire github.com/other/deep v1.0.0\n")
+	write(t, "../leaf/leaf.go", "package leaf\n")
+	write(t, "../user/go.mod", "module github.com/acme/user\n\ngo 1.22\n\nrequire github.com/other/dep v1.0.0\n\nreplace github.com/other/dep => ../dep\n\nreplace github.com/other/leaf => ../leaf\n\nreplace github.com/other/deep => ../deep\n")
+	write(t, "../user/user.go", "package user\n\nimport _ \"github.com/other/dep\"\n")
+	want := "go.mod:11:1: stalereplace: replace of github.com/other/deep, which is not in the module graph, so the go command ignores it: delete it\n"
+	t.Chdir("../user")
+	if code, out, errOut := layoutCmd(); code != 1 || out != want {
+		t.Errorf("layout in user = %d, %q (stderr %q), want leaf's replace kept and deep's reported:\n%s", code, out, errOut, want)
 	}
 }
 

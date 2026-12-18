@@ -71,16 +71,25 @@ func loadModule(mode packages.LoadMode, tests bool, tags string) ([]*packages.Pa
 	if err != nil {
 		return nil, err
 	}
+	if err := loadErrors("packages", pkgs); err != nil {
+		return nil, err
+	}
+	return pkgs, nil
+}
+
+// loadErrors is an error listing the errors of pkgs and of every package
+// they import, headed by what was loaded; nil when there are none.
+func loadErrors(what string, pkgs []*packages.Package) error {
 	var errs []string
 	packages.Visit(pkgs, nil, func(p *packages.Package) {
 		for _, e := range p.Errors {
 			errs = append(errs, e.Error())
 		}
 	})
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("loading packages:\n\t%s", strings.Join(errs, "\n\t"))
+	if len(errs) == 0 {
+		return nil
 	}
-	return pkgs, nil
+	return fmt.Errorf("loading %s:\n\t%s", what, strings.Join(errs, "\n\t"))
 }
 
 // moduleRoot is the directory of the go.mod at or above the working

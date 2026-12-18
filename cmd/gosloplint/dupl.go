@@ -136,14 +136,8 @@ func load(mode packages.LoadMode, tests bool, patterns []string) ([]*packages.Pa
 	if err != nil {
 		return nil, err
 	}
-	var errs []string
-	packages.Visit(all, nil, func(p *packages.Package) {
-		for _, e := range p.Errors {
-			errs = append(errs, e.Error())
-		}
-	})
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("loading packages:\n\t%s", strings.Join(errs, "\n\t"))
+	if err := loadErrors("packages", all); err != nil {
+		return nil, err
 	}
 	var out []*packages.Package
 	for _, p := range all {
