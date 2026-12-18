@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -50,6 +51,30 @@ func TestClonesAcrossFilesNameGenericReceivers(t *testing.T) {
 	want := "lines 4-12 duplicate lines 4-12 of a.go (pair.get): move the shared statements into one function both call"
 	if msg := c.Message("a.go"); msg != want {
 		t.Errorf("Message = %q, want %q", msg, want)
+	}
+}
+
+// TestEachCopyIsReportedOnce: four copies make three clones, each against
+// the earliest copy, or the earliest of its own group when one is set.
+func TestEachCopyIsReportedOnce(t *testing.T) {
+	fset := token.NewFileSet()
+	d := clone.NewDetector(fset, clone.Config{MinNodes: 40})
+	for _, name := range []string{"a/a.go", "b/b.go", "b/c.go", "c/d.go"} {
+		d.Add(parse(t, fset, name, "package p\n\nfunc f(in input) int {"+body))
+	}
+	pairs := func(cs []clone.Clone) []string {
+		var out []string
+		for _, c := range cs {
+			out = append(out, c.A.File+">"+c.B.File)
+		}
+		return out
+	}
+	if got, want := pairs(d.Clones()), []string{"a/a.go>b/b.go", "a/a.go>b/c.go", "a/a.go>c/d.go"}; !slices.Equal(got, want) {
+		t.Errorf("Clones = %v, want each copy against the earliest: %v", got, want)
+	}
+	d.GroupBy(path.Dir)
+	if got, want := pairs(d.Clones()), []string{"a/a.go>b/b.go", "b/b.go>b/c.go", "a/a.go>c/d.go"}; !slices.Equal(got, want) {
+		t.Errorf("Clones grouped by directory = %v, want b/c.go against b/b.go: %v", got, want)
 	}
 }
 

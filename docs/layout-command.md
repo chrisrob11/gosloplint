@@ -17,11 +17,20 @@ gosloplint layout -modules sdk/go -min-lines 2000
 It reads every module whose `go.mod` is at or below the working directory,
 or below the `-modules` directories, skipping the directories the go
 command skips in `./...` (`testdata`, `vendor`, names starting with `.` or
-`_`) and `node_modules`. With no `go.mod` there, it reads the module holding
-the working directory. It loads each module's packages with their tests,
-prints each finding as `file:line:col: check: message`, with paths relative
-to the working directory, and exits 1 on findings, 0 when clean and 2 on an
-error. A package that fails to load is an error.
+`_`) and `node_modules`, and any `go.mod` with no `module` line (an empty
+one keeps its directory out of the module above it). With no `go.mod`
+there, it reads the module holding the working directory. It loads each
+module's packages with their tests, prints each finding as
+`file:line:col: check: message`, with paths relative to the working
+directory, and exits 1 on findings, 0 when clean and 2 on an error.
+
+A module whose packages fail to load is left out with a warning on stderr,
+so one broken module does not stop the run; when no scanned module loads,
+that is an error. It could import packages of the modules its `go.mod`
+requires, so `oneimporter` holds those modules' packages back rather than
+count importers it cannot see; one whose `go.mod` cannot be read, or is
+before go 1.17, holds back every package. A module that holds the skipped
+one's directory is not reported as a `tinymodule`, as if it had loaded.
 
 ## Flags
 

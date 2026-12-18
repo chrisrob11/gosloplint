@@ -110,6 +110,7 @@ func duplicates(pkgs []*packages.Package, cfg clone.Config) []duplicate {
 			dirs = append(dirs, ignore.Parse(fset, f)...)
 		}
 	}
+	d.GroupBy(func(file string) string { return pkgOf[file] })
 	var out []duplicate
 	for _, c := range d.Clones() {
 		check := ""

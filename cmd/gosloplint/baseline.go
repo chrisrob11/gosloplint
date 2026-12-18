@@ -88,7 +88,7 @@ func runBaseline(analyzers []*analysis.Analyzer, args []string, stdout, stderr i
 	for pkg, n := range dups {
 		counts.Add(pkg, errtextDupKey, n)
 	}
-	layoutFound, err := findLayout(layoutCfg, fs.Args())
+	layoutFound, err := findLayout(layoutCfg, fs.Args(), func(w string) { _, _ = fmt.Fprintf(stderr, "gosloplint baseline: layout: %s\n", w) })
 	if err != nil {
 		return fail(err)
 	}

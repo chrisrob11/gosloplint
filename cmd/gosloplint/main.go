@@ -28,6 +28,12 @@ import (
 
 func main() {
 	analyzers := ignore.Wrap(gosloplint.Analyzers(), gosloplint.Checks(), gosloplint.Elsewhere())
+	if !vetTool(os.Args[1:]) {
+		if err := checkToolchain("."); err != nil {
+			fmt.Fprintf(os.Stderr, "gosloplint: %v\n", err)
+			os.Exit(2)
+		}
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "dupl":
