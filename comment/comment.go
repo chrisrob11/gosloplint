@@ -119,7 +119,8 @@ func length(pass *analysis.Pass, f *ast.File, s Settings) {
 			case !ok:
 			case reason == "":
 				if s.enabled(Length) {
-					pass.Reportf(c.Pos(), "%s: %s needs a reason after it, saying why this block needs the room", Length, Escape)
+					pass.Report(analysis.Diagnostic{Pos: c.Pos(), Category: Length, Message: fmt.Sprintf(
+						"%s: %s needs a reason after it, saying why this block needs the room", Length, Escape)})
 				}
 			default:
 				exempt = true
@@ -141,8 +142,9 @@ func length(pass *analysis.Pass, f *ast.File, s Settings) {
 					"move the lines it explains into a function whose name and doc comment carry it, and cut what narrates the next lines, "+
 					"or exempt the block with %s <reason>", Body, n, limit, Escape)})
 		case !inBody && s.enabled(Length):
-			pass.Reportf(cg.Pos(), "%s: %s comment is %d lines, limit %d: %s, or exempt the block with %s <reason>",
-				Length, kind, n, limit, fixFor(kind), Escape)
+			pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: Length, Message: fmt.Sprintf(
+				"%s: %s comment is %d lines, limit %d: %s, or exempt the block with %s <reason>",
+				Length, kind, n, limit, fixFor(kind), Escape)})
 		}
 	}
 }

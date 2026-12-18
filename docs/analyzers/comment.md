@@ -35,9 +35,11 @@ Checks:
   comment lines, preferring a file that declares something over a `doc.go`,
   and the message names that file.
 
-`body` findings carry the category `body` (`comment:body` in a baseline and
-an ignore directive). `length` and `density` findings carry none, so a
-baseline holds them under `comment`, as it did before `body` existed.
+Each finding carries its check as its category (`comment:length`,
+`comment:body`, `comment:density`), which a baseline key and an ignore
+directive name. Before v0.11.0 `length` and `density` carried none, so a
+baseline that held them under `comment` needs rewriting with
+`gosloplint baseline`.
 
 Go directive lines (`//go:generate`, `//nolint:x`, the escape itself) are
 not prose and are not counted, nor is the blank `//` gofmt puts before a
@@ -151,6 +153,6 @@ exempts nothing. It covers `length` and `body`.
 //gosloplint:comment-ok the grammar is the spec this parser follows
 ```
 
-The general [`//gosloplint:ignore`](../ignore.md) works too:
-`comment:body` for a body block, and `comment` with no check for a `length`
-or `density` finding, which carry no category. It is reported when stale.
+The general [`//gosloplint:ignore`](../ignore.md) works too, naming the
+check (`comment:length`, `comment:body`, `comment:density`). It is reported
+when stale.

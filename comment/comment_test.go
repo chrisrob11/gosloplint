@@ -99,14 +99,13 @@ func TestBodyIsItsOwnCheck(t *testing.T) {
 	}
 }
 
-func TestOnlyBodyFindingsHaveACategory(t *testing.T) {
+// TestEveryFindingHasItsCheckAsCategory: the category is what a baseline
+// key and an ignore directive (comment:length) name.
+func TestEveryFindingHasItsCheckAsCategory(t *testing.T) {
 	var rec recorder
 	for _, r := range analysistest.Run(&rec, analysistest.TestData(), comment.Analyzer, "kinds", "dense") {
 		for _, d := range r.Diagnostics {
-			want := ""
-			if strings.HasPrefix(d.Message, comment.Body+": ") {
-				want = comment.Body
-			}
+			want, _, _ := strings.Cut(d.Message, ": ")
 			if d.Category != want {
 				t.Errorf("%q: category %q, want %q", d.Message, d.Category, want)
 			}
