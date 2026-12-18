@@ -1,6 +1,6 @@
 coverage_test.go:1:1: fileplace: testname: coverage_test.go names no source file in its directory: name it for the file whose code it tests (foo_test.go, foo_internal_test.go), or fold its tests into that file's test (gosloplint)
-helpers.go:1:1: fileplace: tiny: helpers.go is 4 lines and declares no type: fold it into the file of the type its code serves, or its only caller's file (gosloplint)
 helpers.go:1:1: fileplace: grabbag: helpers.go has a grab-bag name: move each declaration into the file of the type it serves, then delete the file (gosloplint)
+helpers.go:1:1: fileplace: tiny: helpers.go is 4 lines and declares no type: fold it into the file of the type its code serves, or its only caller's file (gosloplint)
 layering.go:19:21: decodeindex: tup[0] indexes what Unpack decoded, but the guard on line 16 exits silently (continue): after a layout change every value fails it and is skipped without a sign. Return an error or log from the guard (gosloplint)
 layering.go:27:7: loopwait: tr.Get(k).MustGet() creates a future and waits on it in the same loop iteration: one round trip per item. Issue every read before the loop and wait on them after it (gosloplint)
 layering.go:32:21: only: store.ClearAll may be referenced only from store/... (//gosloplint:only), not from example.com/slop (gosloplint)
