@@ -1,5 +1,5 @@
-// Package fixture plants every form the return checks report, and the forms
-// they must leave alone.
+// Package fixture plants every form the interface checks report, and the
+// forms they must leave alone.
 package fixture
 
 import (
@@ -25,29 +25,24 @@ type Circle struct{}
 // Area implements Shape.
 func (*Circle) Area() int { return 2 }
 
-// Any says any and Shape in its doc; only its result counts.
-func Any() any { return 1 } // want `returns-any: Any returns any: every caller must type-assert`
-
-func Empty() interface{} { return nil } // want `returns-any: Empty returns interface\{\}`
-
-func AnySlice() []any { return nil } // want `returns-any: AnySlice returns \[\]any`
-
-func AnyMap() map[string]any { return nil } // want `returns-any: AnyMap returns map\[string\]any`
-
-func Pick(b bool) Shape { // want `returns-interface: Pick returns Shape, an interface type: accept interfaces, return structs`
+// Pick is a factory of two concrete types, as image.Decode is: the
+// interface is the only type both fit.
+func Pick(b bool) Shape {
 	if b {
 		return Square{}
 	}
 	return &Circle{}
 }
 
-func Always() Shape { // want `returns-interface: Always` `returns-one-concrete: Always returns the interface Shape, but every return statement returns \*Circle: return \*Circle\.`
+func Always() Shape { // want `returns-one-concrete: Always returns the interface Shape, but every return statement returns \*Circle: return \*Circle\.`
 	return &Circle{}
 }
 
-func Shapes() []Shape { return nil } // want `returns-interface: Shapes returns \[\]Shape, which holds an interface`
+// A slice of an interface is what a caller holding []Shape needs: []*Circle
+// does not convert to it.
+func Shapes() []Shape { return []Shape{&Circle{}} }
 
-func Grid() [][2]Shape { return nil } // want `returns-interface: Grid`
+func Grid() [][2]Shape { return nil }
 
 // The standard library's interfaces are its currency: io.Reader is not
 // reported, unless one concrete type is all it hides.
@@ -57,65 +52,62 @@ type rd struct{}
 
 func (rd) Read([]byte) (int, error) { return 0, nil }
 
-func StdOne() io.Reader { return rd{} } // want `returns-one-concrete: StdOne returns the interface io.Reader, but every return statement returns rd: return rd\.`
+func stdOne() io.Reader { return rd{} } // want `returns-one-concrete: stdOne returns the interface io.Reader, but every return statement returns rd: return rd\.`
+
+// StdOne is exported and hides its unexported type behind another
+// package's interface, as hash/crc32.New does.
+func StdOne() io.Reader { return rd{} }
 
 // A sealed interface is a sum type: only its package implements it.
 func OtherSealed() other.Sealed { return nil }
 
 func SI() sort.Interface { return nil }
 
-func Literal() interface{ Area() int } { return nil } // want `returns-interface: Literal`
+func Literal() interface{ Area() int } { return nil }
 
 func Err() error { return nil }
 
 func Concrete() *Circle { return &Circle{} }
 
-func Other() other.Node { return other.NewLeaf() } // want `returns-interface: Other` `returns-one-concrete: Other .* return \*other.Leaf\.`
+func Other() other.Node { return other.NewLeaf() } // want `returns-one-concrete: Other .* return \*other.Leaf\.`
 
-func OtherAlias() other.Alias { return nil } // want `returns-interface: OtherAlias`
+func OtherAlias() other.Alias { return nil }
 
-func OtherDefined() other.Defined { return nil } // want `returns-interface: OtherDefined`
+func OtherDefined() other.Defined { return nil }
 
 func OtherErr() other.Err { return nil }
 
 func OtherList() other.Shapes { return nil }
 
-// Holder holds a func-typed field.
+// A func type's result is fixed by the functions it holds, each read where
+// it is declared.
 type Holder struct {
-	Make func() Shape // want `returns-interface: Holder.Make returns Shape`
+	Make func() Shape
 }
 
 // Maker is a named func type.
-type Maker func() Shape // want `returns-interface: Maker returns Shape`
+type Maker func() Shape
 
-// Factory forces its implementations to return an interface.
+// Factory's methods return an interface, as an interface's must.
 type Factory interface {
-	Build() Shape // want `returns-interface: Factory.Build returns Shape`
+	Build() Shape
 }
 
-func Callback(fn func() Shape) { _ = fn } // want `returns-interface: Callback.fn returns Shape`
+func Callback(fn func() Shape) { _ = fn }
 
 func Closure() {
-	_ = func() Shape { return Square{} } // want `returns-interface: Closure.func` `returns-one-concrete: Closure.func .* return Square\.`
+	_ = func() Shape { return Square{} } // want `returns-one-concrete: Closure.func .* return Square\.`
 }
 
-func Curried() func() Shape { return nil } // want `returns-interface: Curried.result0`
+func Curried() func() Shape { return nil }
 
-func Col(func() Shape, int) func() Shape { return nil } // want `returns-interface: Col.param0` `returns-interface: Col.result0`
+var vA, vB = func() Shape { return Square{} }, func() Shape { return &Circle{} } // want `returns-one-concrete: vA.func .* return Square\.` `returns-one-concrete: vB.func .* return \*Circle\.`
 
-var vA, vB = func() Shape { return Square{} }, func() Shape { return &Circle{} } // want `returns-interface: vA.func` `returns-one-concrete: vA.func .* return Square\.` `returns-interface: vB.func` `returns-one-concrete: vB.func .* return \*Circle\.`
+func Ch() chan Shape { return nil }
 
-func Ch() chan Shape { return nil } // want `returns-interface: Ch`
+func PtrI() *Shape { return nil }
 
-func ChAny() <-chan any { return nil } // want `returns-any: ChAny`
-
-func PtrAny() *any { return nil } // want `returns-any: PtrAny`
-
-func PtrI() *Shape { return nil } // want `returns-interface: PtrI`
-
-func Seq() iter.Seq[Shape] { return nil } // want `returns-interface: Seq`
-
-func Seq2() iter.Seq2[int, any] { return nil } // want `returns-any: Seq2`
+func Seq() iter.Seq[Shape] { return nil }
 
 func SeqInt() iter.Seq[int] { return nil }
 
@@ -130,33 +122,35 @@ type Box[T any] struct{ v T }
 // Value returns the element.
 func (b Box[T]) Value() T { return b.v }
 
-func NilOnly() Shape { return nil } // want `returns-interface: NilOnly`
+func NilOnly() Shape { return nil }
 
-func Mixed() (Shape, error) { return Square{}, nil } // want `returns-interface: Mixed` `returns-one-concrete: Mixed .* return Square\.`
+func Mixed() (Shape, error) { return Square{}, nil } // want `returns-one-concrete: Mixed .* return Square\.`
 
-func Conv() Shape { return Square(Square{}) } // want `returns-interface: Conv` `returns-one-concrete: Conv .* return Square\.`
+func Conv() Shape { return Square(Square{}) } // want `returns-one-concrete: Conv .* return Square\.`
 
-func FromNew() Shape { return new(Circle) } // want `returns-interface: FromNew` `returns-one-concrete: FromNew .* return \*Circle\.`
+func FromNew() Shape { return new(Circle) } // want `returns-one-concrete: FromNew .* return \*Circle\.`
 
-func ViaCall() Shape { return makeSquare() } // want `returns-interface: ViaCall` `returns-one-concrete: ViaCall .* return Square\.`
+func ViaCall() Shape { return makeSquare() } // want `returns-one-concrete: ViaCall .* return Square\.`
 
 func makeSquare() Square { return Square{} }
 
-func ViaVar() Shape { // want `returns-interface: ViaVar` `returns-one-concrete: ViaVar .* return \*Circle\.`
+func ViaVar() Shape { // want `returns-one-concrete: ViaVar .* return \*Circle\.`
 	c := &Circle{}
 	return c
 }
 
-func Passed(s Shape) Shape { return s } // want `returns-interface: Passed`
+// Passed returns what it was given: a pass-through, as a getter or a
+// registry lookup is.
+func Passed(s Shape) Shape { return s }
 
-func Bare() (s Shape) { // want `returns-interface: Bare`
+func Bare() (s Shape) {
 	s = Square{}
 	return
 }
 
-func Both() (Shape, Shape) { return Square{}, Square{} } // want `returns-interface: Both` `returns-interface: Both`
+func Both() (Shape, Shape) { return Square{}, Square{} }
 
-func Tuple() (Shape, error) { return pair() } // want `returns-interface: Tuple`
+func Tuple() (Shape, error) { return pair() }
 
 func pair() (*Circle, error) { return nil, nil }
 
@@ -167,9 +161,60 @@ type memStore struct{}
 
 func (*memStore) Get() int { return 0 }
 
-func NewStore() Store { return &memStore{} } // want `returns-interface: NewStore` `returns-one-concrete: NewStore` `sole-implementation: NewStore returns the interface Store, which only \*memStore implements in this package: return \*memStore`
+func NewStore() Store { return &memStore{} } // want `sole-implementation: NewStore returns the interface Store, which only \*memStore implements in this package: return \*memStore`
 
-func NewShape() Shape { return Square{} } // want `returns-interface: NewShape` `returns-one-concrete: NewShape .* return Square\.`
+func NewShape() Shape { return Square{} } // want `returns-one-concrete: NewShape .* return Square\.`
+
+// unexportedShape hides an unexported type behind Shape, which has other
+// implementations: returning the unexported type from an exported function
+// would be worse.
+type unexportedShape struct{}
+
+func (unexportedShape) Area() int { return 3 }
+
+func NewUnexported() Shape { return unexportedShape{} }
+
+// Handler and HandlerFunc are http.Handler's shape: Wrap adapts a func.
+type Handler interface{ Serve() }
+
+// HandlerFunc adapts a func to Handler.
+type HandlerFunc func()
+
+// Serve calls f.
+func (f HandlerFunc) Serve() { f() }
+
+func Wrap(next Handler) Handler { return HandlerFunc(func() { next.Serve() }) }
+
+// CodedError is an error with more to say: returned as error is.
+type CodedError interface {
+	error
+	Code() int
+}
+
+type codedErr struct{}
+
+func (*codedErr) Error() string { return "" }
+func (*codedErr) Code() int     { return 1 }
+
+func NewCoded() CodedError { return &codedErr{} }
+
+// conn is a package interface whose one implementation is all it hides.
+type conn interface { // want `returns-interface: interface conn has one implementation in this package, \*tcpConn, so its methods returning interfaces \(Peer\) hide one type: return \*tcpConn`
+	Peer() Shape
+}
+
+type tcpConn struct{}
+
+func (*tcpConn) Peer() Shape { return Square{} }
+
+// dialer has a fake in fixture_test.go: a seam for tests.
+type dialer interface {
+	Dial() Shape
+}
+
+type netDialer struct{}
+
+func (netDialer) Dial() Shape { return Square{} }
 
 // Walk recurses, but no recursion package names fixture.
 func Walk(n int) int {

@@ -99,7 +99,7 @@ linters:
 | [only](docs/analyzers/only.md) | a reference to a symbol from outside the directories its `//gosloplint:only` directive allows, and a `//gosloplint:confine` type in a signature outside its directories |
 | [selfassert](docs/analyzers/selfassert.md) | a test assertion that compares a value to itself, so it passes whatever the code does |
 | [singletable](docs/analyzers/singletable.md) | a test that loops over a table of one case |
-| [steer](docs/analyzers/steer.md) | results typed `any` or an interface, an interface with one implementation, recursion with no depth bound, a second name for one function |
+| [steer](docs/analyzers/steer.md) | results typed `any` or an interface that hide a better type, a typed nil returned as an interface, an interface with one implementation, recursion with no depth bound, a second name for one function |
 | [testhelper](docs/analyzers/testhelper.md) | a `must*` test helper that hides an error of the package under test, so no test can assert its error cases |
 | [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file outside synctest and deadline polls, pointing to `synctest`, a channel or `Eventually` |
 | [vocab](docs/analyzers/vocab.md) | identifiers, and with `scope` string literals and comments, that contain a banned word, or a retired word with its replacement |

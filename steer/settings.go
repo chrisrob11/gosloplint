@@ -15,10 +15,15 @@ const (
 	UnguardedRecursion = "unguarded-recursion"
 	TwinWrapper        = "twin-wrapper"
 	Alias              = "alias"
+	// AnyShape and AnyPairs are cases of returns-any with their own fix;
+	// disabling returns-any disables them too.
+	AnyShape = "returns-any-shape"
+	AnyPairs = "returns-any-pairs"
+	TypedNil = "typed-nil"
 )
 
 // Checks is every check, in report order.
-var Checks = []string{ReturnsAny, ReturnsInterface, OneConcrete, SoleImplementation, UnguardedRecursion, TwinWrapper, Alias}
+var Checks = []string{ReturnsAny, ReturnsInterface, OneConcrete, SoleImplementation, UnguardedRecursion, TwinWrapper, Alias, AnyShape, AnyPairs, TypedNil}
 
 // Settings configures an Analyzer built by New. The zero value runs every
 // check but unguarded-recursion, which runs only in RecursionPackages.
@@ -50,4 +55,8 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-func (s Settings) enabled(check string) bool { return !slices.Contains(s.Disable, check) }
+// enabled reports whether check runs: neither it nor the check it is a
+// case of (returns-any for returns-any-shape) is disabled.
+func (s Settings) enabled(check string) bool {
+	return !slices.ContainsFunc(s.Disable, func(d string) bool { return check == d || strings.HasPrefix(check, d+"-") })
+}

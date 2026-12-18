@@ -31,10 +31,11 @@ type money int
 
 func (m money) Value() (driver.Value, error) { return int64(m), nil }
 
-// Source is this package's own contract: it is reported, and so is each
-// implementation, which says the interface fixes it.
+// Source is this package's own contract, and the interface fixes each
+// implementation's signature: neither is reported. Its methods returning
+// an interface are what an interface's methods do.
 type Source interface {
-	Open() Reader // want `returns-interface: Source.Open`
+	Open() Reader
 }
 
 // Reader is a package interface.
@@ -46,13 +47,13 @@ func (file) Read() int { return 0 }
 
 type disk struct{}
 
-func (disk) Open() Reader { return file{} } // want `returns-interface: disk.Open returns Reader, an interface type: .*; the interface Source fixes this signature, so change it there first` `returns-one-concrete: disk.Open .*; the interface Source fixes`
+func (disk) Open() Reader { return file{} }
 
 // loose has a Pop method returning any, but implements no interface with
 // one, so it is reported.
 type loose struct{}
 
-func (loose) Pop() any { return nil } // want `returns-any: loose.Pop`
+func (loose) Pop() any { return 1 } // want `returns-any: loose.Pop`
 
 // run, and the literals below, take their type from hooks.Hook and
 // hooks.Register: hooks fixes the signature, so none is reported.
@@ -67,9 +68,9 @@ func register() {
 }
 
 // own is called, never passed, so its signature is its own.
-func own() any { return nil } // want `returns-any: own`
+func own() any { return "own" } // want `returns-any: own`
 
 var _ = own()
 
 // The literal is called where it stands, so its type is its own.
-var _ = func() any { return nil }() // want `returns-any: _.func`
+var _ = func() any { return 1 }() // want `returns-any: _.func`
