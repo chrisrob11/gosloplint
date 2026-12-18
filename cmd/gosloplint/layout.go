@@ -57,7 +57,8 @@ directories):
 	stalereplace  a replace of a module outside the module's module graph
 
 -consumers names the modules of the apps using the scanned ones: their imports
-count as importers, and nothing of theirs is reported. The packages named
+count as importers, and nothing of theirs is reported. An ignore directive the
+run without -consumers needs is not reported stale with them. The packages named
 (default all) limit what is reported, as directories (./x/...) or import paths
 (example.com/m/...); every module is still read for importers. With -baseline,
 a package or module is held to its layout:<check> counts. It exits 1 on
@@ -169,18 +170,32 @@ type layoutPackage struct {
 type layoutRun struct {
 	fset *token.FileSet
 	used map[*ignore.Directive]bool
-	// held is the paths of the modules whose packages oneimporter holds
-	// back, as a module that failed to load may import them; holdAll holds
-	// back every package. skippedDirs is the directories of those modules.
-	held        map[string]bool
-	holdAll     bool
-	skippedDirs []string
+	// held is what oneimporter holds back as the scanned modules that
+	// failed to load may import it, and consumerHeld what it holds back for
+	// the consumers that failed, which a run without -consumers would not.
+	// skippedDirs is the directories of the scanned modules that failed.
+	held, consumerHeld holds
+	skippedDirs        []string
 }
 
-// skippedModule is a module that failed to load, left out of the run.
+// holds is the modules whose packages oneimporter holds back: those of
+// paths, or every module when all is set.
+type holds struct {
+	all   bool
+	paths map[string]bool
+}
+
+// of reports whether h holds back the packages of the module path.
+func (h holds) of(path string) bool {
+	return h.all || h.paths[path]
+}
+
+// skippedModule is a module that failed to load, left out of the run;
+// consumer is set for a module of -consumers.
 type skippedModule struct {
-	gomod string
-	err   error
+	gomod    string
+	err      error
+	consumer bool
 }
 
 // findLayout reads the modules cfg names and reports the packages and
@@ -215,7 +230,8 @@ func findLayout(cfg layoutConfig, patterns []string, warn func(string)) ([]layou
 			return nil, err
 		}
 	}
-	run := &layoutRun{fset: token.NewFileSet(), used: map[*ignore.Directive]bool{}, held: map[string]bool{}}
+	run := &layoutRun{fset: token.NewFileSet(), used: map[*ignore.Directive]bool{},
+		held: holds{paths: map[string]bool{}}, consumerHeld: holds{paths: map[string]bool{}}}
 	mods, all, skipped, err := run.loadAll(scanned, consumers)
 	if err != nil {
 		return nil, err
@@ -295,17 +311,24 @@ func moduleless(gomod string) bool {
 // holdBack records what the skipped module s may import, the modules its
 // go.mod requires, so oneimporter holds their packages back, and returns
 // the warning for s. A go.mod that cannot be read, or one before go 1.17
-// whose requirements may be incomplete, holds back every package.
+// whose requirements may be incomplete, holds back every package. A
+// skipped consumer's holds are kept apart, and its directory is not one
+// tinymodule counts, as a consumer that loads counts for neither.
 func (r *layoutRun) holdBack(s skippedModule) string {
-	r.skippedDirs = append(r.skippedDirs, filepath.Dir(s.gomod))
+	h := &r.held
+	if s.consumer {
+		h = &r.consumerHeld
+	} else {
+		r.skippedDirs = append(r.skippedDirs, filepath.Dir(s.gomod))
+	}
 	held := "every package, as its requirements cannot be read"
 	if reqs, ok := requirements(s.gomod); !ok {
-		r.holdAll = true
+		h.all = true
 	} else if len(reqs) == 0 {
 		held = "nothing, as it requires no module"
 	} else {
 		for _, p := range reqs {
-			r.held[p] = true
+			h.paths[p] = true
 		}
 		held = "the packages of the modules it requires: " + strings.Join(reqs, ", ")
 	}
@@ -404,7 +427,7 @@ func (r *layoutRun) loadAll(scanned, consumers []string) ([]*layoutModule, []*pa
 			if first == nil {
 				first = j.err
 			}
-			skipped = append(skipped, skippedModule{j.gomod, j.err})
+			skipped = append(skipped, skippedModule{gomod: j.gomod, err: j.err, consumer: j.consumer})
 			continue
 		}
 		loaded = loaded || !j.consumer
@@ -594,11 +617,11 @@ func (m layoutMatcher) matches(dir, path string) bool {
 }
 
 // oneImporters is the oneimporter findings: each package of a scanned
-// module, neither main nor internal, that exactly one package imports,
-// from its code or its tests, when that package is of another scanned
-// module, or of its own with sameModule set. An importer of a consumer
-// counts, but a package only a consumer imports is an entry point, not
-// reported. A package only tests import is told to move into them.
+// module, neither main nor internal, that one package imports, from its
+// code or tests, of another scanned module (or its own, with sameModule).
+// A consumer's importer counts; a package only a consumer imports is an
+// entry point. A directive is used when the run without consumers would
+// report the package, so -consumers never makes one stale.
 func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, match layoutMatcher, sameModule bool) []layoutFinding {
 	byPath := map[string]*layoutPackage{}
 	for _, m := range mods {
@@ -608,7 +631,7 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 	}
 	var out []layoutFinding
 	for _, m := range mods {
-		if m.consumer || r.holdAll || r.held[m.path] {
+		if m.consumer || r.held.of(m.path) {
 			continue
 		}
 		for _, p := range m.pkgs {
@@ -617,11 +640,18 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 			}
 			code := g.Importers(p.path)
 			importers := slices.Compact(slices.Sorted(slices.Values(append(code, g.TestImporters(p.path)...))))
-			if len(importers) != 1 {
+			scanned := slices.DeleteFunc(slices.Clone(importers), func(path string) bool {
+				q := byPath[path]
+				return q != nil && q.mod.consumer
+			})
+			if len(scanned) != 1 {
 				continue
 			}
-			q := byPath[importers[0]]
-			if q == nil || q.mod.consumer || q.mod == m && !sameModule || r.docIgnores(p, oneImporterCheck) {
+			q := byPath[scanned[0]]
+			if q == nil || q.mod == m && !sameModule || r.docIgnores(p, oneImporterCheck) {
+				continue
+			}
+			if len(importers) != 1 || r.consumerHeld.of(m.path) {
 				continue
 			}
 			out = append(out, layoutFinding{owner: p.path, check: oneImporterCheck, msg: oneImporterMessage(p, q, len(code) == 0), pos: p.clause})
