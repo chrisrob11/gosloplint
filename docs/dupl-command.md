@@ -21,8 +21,9 @@ by the dupl analyzer. The package patterns default to `./...`. It compares
 code as the analyzer does, so what the analyzer leaves out (lists of one
 function, runs of bare calls spelled differently, copies that differ in too
 much for one function, forks of the standard library, and generated files) it
-leaves out too. Like the analyzer it reads types, so the packages must
-compile.
+leaves out too. Like the analyzer it reads types: a package that does not
+compile, or imports one that does not, is named and left out, the copies in
+the others are still reported, and the exit code is 2.
 
 Each copy is reported once, against the earliest copy before it in its own
 package, else the earliest copy anywhere, so a copy within a package is

@@ -24,7 +24,9 @@ const duplUsage = `usage: gosloplint dupl [flags] [packages]
 Reports copied statement runs across all the packages named (default ./...),
 the copies the per-package dupl analyzer cannot see. With -baseline, a
 package's copies are held to its dupl:cross count, and those within it to
-its dupl count (dupl:test between two of its test files). It exits 1 on findings, 0 when clean and 2 on an error.
+its dupl count (dupl:test between two of its test files). A package that
+does not compile is named and left out. It exits 1 on findings, 0 when clean
+and 2 on an error, such as a package left out.
 Flags:
 `
 
@@ -48,9 +50,9 @@ func runDupl(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
-	pkgs, err := load(packages.NeedName|packages.NeedFiles|packages.NeedSyntax|packages.NeedTypes|packages.NeedTypesInfo, cfg.Tests, fs.Args())
-	if err != nil {
-		return fail(err)
+	pkgs, broken := loadSound(packages.NeedName|packages.NeedFiles|packages.NeedSyntax|packages.NeedTypes|packages.NeedTypesInfo, cfg.Tests, fs.Args())
+	if len(pkgs) == 0 {
+		return fail(broken)
 	}
 	found := duplicates(pkgs, cfg)
 	notes, shown := make([]string, len(found)), make([]bool, len(found))
@@ -78,7 +80,10 @@ func runDupl(args []string, stdout, stderr io.Writer) int {
 	if _, err := io.WriteString(stdout, b.String()); err != nil {
 		return fail(err)
 	}
-	if reported > 0 {
+	switch {
+	case broken != nil:
+		return fail(fmt.Errorf("copies in packages that do not compile are not reported: %w", broken))
+	case reported > 0:
 		return 1
 	}
 	return 0
@@ -194,6 +199,17 @@ func home(graph map[string]map[string]bool, c clone.Clone, a, b string) string {
 // set, leaving out each test binary's generated main package. Any package
 // that fails to load is an error.
 func load(mode packages.LoadMode, tests bool, patterns []string) ([]*packages.Package, error) {
+	pkgs, err := loadSound(mode, tests, patterns)
+	if err != nil {
+		return nil, err
+	}
+	return pkgs, nil
+}
+
+// loadSound is load, but a package that fails to load does not take the
+// others with it: it returns those that load and whose imports do, beside
+// the error.
+func loadSound(mode packages.LoadMode, tests bool, patterns []string) ([]*packages.Package, error) {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
@@ -201,14 +217,15 @@ func load(mode packages.LoadMode, tests bool, patterns []string) ([]*packages.Pa
 	if err != nil {
 		return nil, err
 	}
-	if err := loadErrors("packages", all); err != nil {
-		return nil, err
-	}
+	broken := loadErrors("packages", all)
 	var out []*packages.Package
 	for _, p := range all {
-		if !strings.HasSuffix(p.ID, ".test") {
+		if !strings.HasSuffix(p.ID, ".test") && loadErrors("", []*packages.Package{p}) == nil {
 			out = append(out, p)
 		}
+	}
+	if broken != nil {
+		return out, broken
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no packages match %s", strings.Join(patterns, " "))

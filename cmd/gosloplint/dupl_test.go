@@ -108,6 +108,21 @@ func TestDuplLeavesForksOfTheStandardLibraryOut(t *testing.T) {
 	}
 }
 
+// An edit that breaks one package must not hide the copies in the others.
+func TestDuplReportsThePackagesThatCompile(t *testing.T) {
+	module(t)
+	write(t, "d/d.go", "package d\n\nfunc Bad() { undefinedThing() }\n")
+	code, out, errOut := duplCmd("./...")
+	if code != 2 || !strings.Contains(out, "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go") {
+		t.Errorf("dupl with a broken package = %d, %q, want 2 and the copy in b", code, out)
+	}
+	for _, want := range []string{"not reported", "d/d.go:3:14", "undefinedThing"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("dupl with a broken package wrote %q on stderr, want %q in it", errOut, want)
+		}
+	}
+}
+
 func TestDuplIsCleanWithoutACopy(t *testing.T) {
 	module(t)
 	if code, out, errOut := duplCmd("./a", "./c"); code != 0 || out != "" {
