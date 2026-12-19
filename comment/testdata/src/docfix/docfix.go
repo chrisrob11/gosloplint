@@ -151,7 +151,7 @@ type options struct {
 	// +kubebuilder:validation:MaxLength=63
 	Class string
 
-	// owners hold what they hold by the server's configuration, not by a // want `field: field comment is 5 lines, limit 4: say what the field holds, its unit, what its zero value means and the rule a writer of it must keep`
+	// owners hold what they hold by the server's configuration, not by a // want `field: field comment is 5 lines, limit 4: say what the field holds, its unit, what its zero value means, and the rule a writer must keep or the case a reader gets wrong`
 	// row, so they cannot be revoked.
 	// line 3
 	// line 4
@@ -165,3 +165,91 @@ type options struct {
 	// line 5
 	layout string
 }
+
+type setting struct {
+	// Profile selects the profile of an order. From caddy: its docs site // want `field: field comment is 5 lines, limit 4: say what the field holds, .*; where a generator prints this comment as the field's reference \(config docs, an API schema\), keep on the field all that its user needs, and if that is over the limit, exempt it, naming the generator, or exempt`
+	// prints this comment.
+	// line 3
+	// line 4
+	// line 5
+	Profile string `json:"profile"`
+
+	// Scratch is true when the directory is ours. Callers check it, for // want `field: field comment is 5 lines, limit 4: say what the field holds, its unit, what its zero value means, and the rule a writer must keep or the case a reader gets wrong; move how the code uses it`
+	// example the collector. From multica: no file sets it, so it has no
+	// configuration docs to move.
+	// line 4
+	// line 5
+	Scratch bool
+}
+
+// bottled says whether the tool has a build for this machine. From magpie: a // want `length: value comment is 9 lines, limit 8: trim it to the contract: what it returns; cut what restates`
+// variable that holds a function has a function's contract.
+// line 3
+// line 4
+// line 5
+// line 6
+// line 7
+// line 8
+// line 9
+var bottled = func(name string) bool { return name != "" }
+
+// Handler answers one row. // want `length: type comment is 11 lines, limit 10: say when a function of this type is called, what it is given and what it must return, and what a nil one means`
+// line 2
+// line 3
+// line 4
+// line 5
+// line 6
+// line 7
+// line 8
+// line 9
+// line 10
+// line 11
+type Handler func(row int) error
+
+// waitForLimit queries the limit and sleeps. From gh-aw: the function this // want `length: func comment is 9 lines, limit 8: it is the doc of waitForLimit, which has none: move it there, and give resolveLimit a doc of its own, or exempt`
+// doc is of sits below the one it is on.
+// line 3
+// line 4
+// line 5
+// line 6
+// line 7
+// line 8
+// line 9
+func resolveLimit(n int) int { return n }
+
+func waitForLimit(n int) int { return resolveLimit(n) }
+
+// settle settles the judgment another deferred. From multica: its doc and // want `length: func comment is 9 lines, limit 8: it holds two declarations' docs: the one from line \d+ on is settle's, which has none: move it there, and keep here what starts at line \d+, on announce`
+// the next one's ran together.
+// announce re-announces a task.
+// line 4
+// line 5
+// line 6
+// line 7
+// line 8
+// line 9
+func announce(n int) int { return n }
+
+func settle(n int) int { return announce(n) }
+
+// ApplyAll applies every row. // want `length: func comment is 9 lines, limit 8: trim it to the contract: its errors; .*; what one error means goes to that error's doc, and a list here names them: the lines that open an item are not counted, or exempt`
+// It fails with ErrTaken for a name in use, *RangeError for a row out of
+// range and ErrCycle for an edge that closes a loop.
+// line 4
+// line 5
+// line 6
+// line 7
+// line 8
+// line 9
+func ApplyAll(rows ...int) error { return nil }
+
+// Show prints rows. // want `length: func comment is 9 lines, limit 8: .*; its 6 parameters, where you can change every caller, fit a struct whose fields carry their own docs, or exempt`
+// line 2
+// line 3
+// line 4
+// line 5
+// line 6
+// line 7
+// line 8
+// line 9
+func Show(rows []int, header, deps, cut bool, sort string, gated int) {}

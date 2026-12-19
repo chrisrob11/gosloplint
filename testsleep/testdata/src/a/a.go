@@ -5,3 +5,21 @@ import "time"
 
 // Wait sleeps in production code.
 func Wait() { time.Sleep(time.Millisecond) }
+
+// Sweeper deletes; Before runs before each delete.
+type Sweeper struct{ Before func() }
+
+// Sweep deletes all.
+func (s *Sweeper) Sweep() { s.Before() }
+
+// OnSync calls f with each state.
+func OnSync(f func(state string)) { f("a") }
+
+// readNow is a seam for tests.
+var readNow = func() {}
+
+// Grant is a lease a server gives.
+func Grant(seconds int64) (*Lease, error) { return &Lease{TTL: seconds}, nil }
+
+// Lease is a lease.
+type Lease struct{ TTL int64 }

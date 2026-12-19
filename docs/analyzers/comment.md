@@ -35,13 +35,20 @@ Checks:
   opens an item of a list of two or more, a line of a code block (indented,
   as godoc reads one), a line with no word in it, such as a drawing's, and
   generator input (`// @Summary` as swaggo reads, `// +optional` and
-  `// +kubebuilder:...`). The first four are free only up to the limit
-  again, so no block is ever over twice its limit. The message gives both
-  counts: `14 lines (11 counted: ...)`.
+  `// +kubebuilder:...`). The line of a drawing may have words in it: a
+  timeline (`Chunk 1: [-------]`), a box, a scale of numbers. The first four
+  are free only up to the limit again, so no block is ever over twice its
+  limit, but for one that is a syntax or a drawing with next to no prose, at
+  most half the limit: up to 20 lines of it are free (the directive syntax
+  an `UnmarshalCaddyfile` documents). An example in Go is not one, as an
+  example can be cut, and neither is a list with sentences set as code is.
+  The message gives both counts: `14 lines (11 counted: ...)`.
 
 - `field`: a struct field's doc over the `field` limit. The fix follows
   what the doc is: one shared by several fields, the encoding of a bitmask,
-  an API schema's description, a value a user configures, or a rule.
+  an API schema's description, a value a user configures, or a rule. For a
+  field with a struct tag it also says what to do where a generator prints
+  the comment as the field's reference: keep it on the field, and exempt it.
 
 - `inline`: an `inline` block over its limit, outside any function body.
 
@@ -49,12 +56,15 @@ Checks:
   over the `inline` limit, above a block of code that makes a function: six
   statements or more before the next blank line or comment, nested ones
   counted, that can move as they stand. The message names the lines, what
-  the function takes and gives back, and the type it is a method of. Lines
-  can not move, and the block is `body-why`, when they share more than four
+  the function takes and gives back, and the type it is a method of. The
+  lines end where the comment's subject does: a comment above two `if`s that
+  uses only names of the first explains the first. Lines can not move, and the block is `body-why`, when they share more than four
   values in or two out with the code around them, or hold a `defer` (it
   would run at the new function's end), a `break`, `continue` or `goto` out
   of them, a `return` from the middle of the function other than an error's,
-  or a type or constant only this function sees. A long why on a `case` or
+  or a type or constant only this function sees. Lines that change the fields
+  of a receiver passed by value go into a method of its pointer, as a value's
+  method would change a copy and lose them. A long why on a `case` or
   `select` clause, above a single statement that holds at most one of its
   own (a `return`, an assignment, a guard such as `if !ok { return }`) or
   closing a block is not reported. Disabling `body` disables the three
@@ -82,10 +92,17 @@ Checks:
   they check; documenting a closure, which is already a function; above one
   statement, a call with the `if` that checks it or its `defer`, an
   assignment and the `return` of what it set, or a guard (an `if` with no
-  `else` whose body ends in a `return` or a branch); or above lines too few,
-  or too tied to the code around them, to be a function. It is trimmed to
+  `else` whose body ends in a `return` or a branch); above lines too few,
+  or too tied to the code around them, to be a function; or above a setup
+  when it names what the lines past the blank line do: more of it than of
+  what the setup does, or what it opens with, where they read two values of
+  the setup. It is trimmed to
   its why, and where the lines open with a call of a function of the module,
-  the message names that function's doc for what is true of every call.
+  the message names that function's doc for what is true of every call. A
+  block of seven lines or more is about more than the lines below it: the
+  message names the constant they use, whose doc is the place for why it has
+  its value, or the function, whose doc is the place for a method it follows
+  from start to end.
 
 - `body-history`: a long block in a body that recounts history: "the
   previous code", "the old implementation", "it used to", "this fixes the
@@ -112,8 +129,10 @@ Checks:
   read nothing an earlier one made become a table of `t.Run` subtests; the
   others are one sequence and lose only their numbers, and the message says
   what ties them. A variable a later step sets again before reading it
-  (`rec = checkout(...)`), or one set up before the first step, ties
-  nothing. Disabling `narrates` disables it too.
+  (`rec = checkout(...)`), or one set up before the first step that the steps
+  only read, ties nothing; one that an earlier step gave to a call made for
+  what it does (`Apply(ctx, snapshot, patch)`, which returns an error alone)
+  ties the steps that use it. Disabling `narrates` disables it too.
 
 - `density`: a package whose comments inside function bodies are more than
   20% of those comments and its code lines, in its non-test, non-generated
@@ -199,6 +218,26 @@ call that callers copy. If it still does not fit, move the detail to the
 package doc or a doc page and link to it. Shorten an exported identifier's
 doc; never delete it.
 
+When every line left is contract, set the rules out as a list, a line to a
+rule: the lines that open an item are not counted, so a list of eight rules
+fits beside eight lines of prose. What one error means goes to that error's
+doc, and the list names them. The docs of a long parameter list go to the
+fields of a struct, where every caller can be changed. A variable that holds
+a function has a function's contract.
+
+```go
+// Before: 12 lines of prose, every sentence a rule.
+
+// After
+// ListAllowed splits namespaces into those the caller may list and the rest.
+//
+//   - nil namespaces asks for the whole cluster; an empty slice for nothing.
+//   - budget is shared by every call of one request.
+//   - cached and check must be safe for concurrent use.
+//   - a namespace neither answers for is in unchecked.
+func ListAllowed(namespaces []string, budget *atomic.Int32, cached, check func(string) (bool, bool)) (allowed, denied, unchecked []string)
+```
+
 ```go
 // Before: 11 lines.
 // Load loads the row with the given id from the store. It takes an id,
@@ -251,11 +290,13 @@ var flagAliases = map[string]string{
 When a type or function is put between a doc and its declaration, the doc
 lands on the wrong one, above or below that one's own. The message names the
 line each starts at: move the one that opens with another declaration's name
-to that declaration.
+to that declaration. When the whole doc is another's (it opens with the name
+of a function that has no doc), move all of it, and write this one its own.
 
 A `file` comment is attached to no declaration: make what matters the doc
-comment of the declaration it explains, or the package doc, and cut the
-rest. A section comment between a type's members keeps what the group
+comment of the declaration it explains, or the package doc, move reference
+detail (a file format, how another program behaves) to a doc page it links,
+and cut the rest. A section comment between a type's members keeps what the group
 shares (a contract, an invariant) and moves the rest to the type's doc or
 to the members it is about.
 
@@ -303,8 +344,13 @@ Other fields need another cut, and the message says which:
   `kubectl explain` show, so it stays on the field with its markers; say what
   to set and the default, and move how the controller acts on it to the
   controller;
-- any other: keep the rule a writer of the field must keep, and move how the
-  code uses it to that code.
+- one a generator prints as the field's reference, as Caddy's site does with
+  its modules' JSON fields: moved to the type or a page, it is lost there.
+  Keep on the field all that its user needs, and where that is over the
+  limit, exempt it and name the generator;
+- any other: keep the rule a writer of the field must keep and the case a
+  reader gets wrong (when it is false, and why), and move how the code uses it
+  to that code.
 
 ```go
 // Before
@@ -354,11 +400,15 @@ Move the lines the message names into a function whose name and doc comment
 carry the explanation, and cut whatever narrates what the lines do. The
 message lists the variables the lines share with the rest: those the new
 function takes, and those it gives back. `&x` in the list is a variable
-whose address the lines take: pass a pointer to it.
+whose address the lines take: pass a pointer to it. When the lines return an
+error, the caller must return too (`if err := s.f(); err != nil { return err
+}`); when they end the function, return the new one's call (`return s.f()`).
+A method of `*T` named where this one is on `T` is on purpose: call it on the
+receiver, and the copy this method returns holds the change.
 
 ```go
-// Before: "move lines 4-13 into a method of *Store taking keep, freed and
-// returning freed, an error".
+// Before: "move lines 7-15 into a method of *Store taking keep, freed and
+// returning freed, an error, and return here when that error is not nil".
 func (s *Store) Sweep(keep map[string]bool) (int, error) {
 	freed := 0
 	// The slow deletion happens after all retires, outside the lock, so
@@ -428,7 +478,9 @@ func cachePermissions(j *job) error {
 There is nothing to extract: trim the comment to the why of the lines it
 sits on, the constraint or invariant they keep, and cut what narrates them.
 What is true of every call of a function, and not of this one alone, goes to
-that function's doc. A subtest's name already says what it checks: cut what
+that function's doc. A comment above a setup often explains the lines past the
+blank line as well, and stays where it is; one about those lines alone goes
+above them. A subtest's name already says what it checks: cut what
 the name says, or move it into the name. A comment on a closure is its doc:
 keep what it does and the constraint it keeps.
 
@@ -532,8 +584,8 @@ each states a rule the test checks: make them a table of `t.Run` subtests,
 or one `t.Run` each, named for its rule, so a failure names the rule that
 broke. State that no declaration shows (a server both steps call, a pending
 request) can still tie two steps: keep those two in one subtest. When a
-later step reads what an earlier one made, one checks nothing on its own, or
-one changes the test's environment (`t.Setenv`, `t.Cleanup`, `t.Chdir`, all
+later step reads what an earlier one made or may have changed, one checks
+nothing on its own, or one changes the test's environment (`t.Setenv`, `t.Cleanup`, `t.Chdir`, all
 undone when a subtest ends), the steps are one sequence: the message says
 which, and to drop the numbers and keep it as one, saying why where the
 order matters, since subtests would break what the later steps prove.

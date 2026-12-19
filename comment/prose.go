@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -23,10 +24,17 @@ func (s size) String() string {
 	return fmt.Sprintf("%d lines (%d counted: blank lines, list openings, code and drawings are not)", s.lines, s.counted)
 }
 
+// maxAside is the most lines of code and drawings left out of the count of a
+// block that holds little else.
+const maxAside = 20
+
 // sizeOf measures cg against limit. A directive, a generator's annotation or
 // marker, and the blank // gofmt puts before a directive are no lines at
 // all. What is not prose (see aside) is not counted, up to limit lines of it:
-// past that it counts, so no block is ever over twice its limit.
+// past that it counts, so no block is ever over twice its limit; but for a
+// drawing or a syntax, a timeline or a directive's grammar, with next to no
+// prose (half of limit at most, none set as code is), of which maxAside lines are left out. An
+// example in Go is not one: an example can be cut.
 func sizeOf(fset *token.FileSet, cg *ast.CommentGroup, limit int) size {
 	lines := textLines(fset, cg)
 	items := 0
@@ -35,6 +43,7 @@ func sizeOf(fset *token.FileSet, cg *ast.CommentGroup, limit int) size {
 			items++
 		}
 	}
+	var shown []string
 	asides, item := 0, false
 	for i, l := range lines {
 		blank := strings.TrimSpace(l) == ""
@@ -50,7 +59,11 @@ func sizeOf(fset *token.FileSet, cg *ast.CommentGroup, limit int) size {
 		}
 		if blank && i > 0 && i < len(lines)-1 || !blank && aside(l, item) {
 			asides++
+			shown = append(shown, l)
 		}
+	}
+	if prose := len(lines) - len(shown); prose <= limit/2 && !slices.ContainsFunc(shown, indentedProse.MatchString) && !parsesAsGo(shown) {
+		limit = maxAside
 	}
 	return size{len(lines), len(lines) - min(asides, limit)}
 }
@@ -60,8 +73,17 @@ func sizeOf(fset *token.FileSet, cg *ast.CommentGroup, limit int) size {
 // own further lines are prose), or one with no word in it, as a drawing's
 // are.
 func aside(l string, item bool) bool {
-	return !item && (strings.HasPrefix(l, "\t") || strings.HasPrefix(l, " ")) || !hasWord.MatchString(l)
+	return !item && (strings.HasPrefix(l, "\t") || strings.HasPrefix(l, " ")) || !hasWord.MatchString(l) || drawn.MatchString(l)
 }
+
+// drawn matches a labelled line of a drawing: one with a bar of four dashes
+// or more (Chunk 1: [-------]) or a box character in it, or a scale, three
+// numbers or more set apart by runs of spaces (ts  0   10   20).
+var drawn = regexp.MustCompile(`[-=]{4,}|[\x{2500}-\x{257F}]|(?:\s{2,}\d+){3}`)
+
+// indentedProse matches a sentence set as code is, six plain words in a row:
+// the meaning of a value in a list laid out by hand, not a line of a syntax.
+var indentedProse = regexp.MustCompile(`(?:\b[a-z']+,? +){5}[a-z']+`)
 
 // listItem matches a line opening a list item: a dash, a star or a bullet,
 // or a number with a dot or a parenthesis, and text. One alone is no list but

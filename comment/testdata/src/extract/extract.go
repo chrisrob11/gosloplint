@@ -21,7 +21,7 @@ func (s *store) Sweep(keep map[string]bool, limit int) (int, error) {
 	s.mu.Lock()
 	s.mu.Unlock()
 
-	// The slow deletion happens after all retires, outside the lock, so // want `body: comment in a function body is 4 lines, limit 3: a long explanation above a block of code says the block wants a name: move lines 28-39 into a method of \*store taking keep, freed, limit and returning freed, an error, whose name and doc comment carry the why, and cut what narrates the lines, or exempt`
+	// The slow deletion happens after all retires, outside the lock, so // want `body: comment in a function body is 4 lines, limit 3: a long explanation above a block of code says the block wants a name: move lines 28-39 into a method of \*store taking keep, freed, limit and returning freed, an error, and return here when that error is not nil, whose name and doc comment carry the why, and cut what narrates the lines, or exempt`
 	// hits never wait on it. A crash before it finishes leaves debris for
 	// the sweeper, as does a removal failure here: those bytes are not
 	// counted freed.
@@ -132,6 +132,190 @@ func Local(rows []int) int {
 	}
 
 	return len(out)
+}
+
+type settings struct {
+	warmAt, coolAt   string
+	warmAts, coolAts []string
+	at               int
+}
+
+func clocks(ats []string) []string { return ats }
+
+// Normal is settings as they are kept. From magpie's settings: the receiver
+// is a copy, so the lines that change it go into a pointer's method, or the
+// times they clean would be lost.
+func (s settings) Normal() settings {
+	if s.at == 0 {
+		s.at = 360
+	}
+	if s.warmAt == "off" {
+		s.warmAt = ""
+	}
+	if s.coolAt == "off" {
+		s.coolAt = ""
+	}
+	// the times of day: the one an older version kept, when the list // want `body: .* move lines 162-174 into a method of \*settings, and call it here \(a pointer's method: the lines change s, and a method of settings would change a copy\), whose name`
+	// isn't there (an empty one sent on purpose stays empty), each as
+	// 06:00 whichever way it came, earliest first, once; and the first
+	// kept as the one for that older version
+	for _, w := range []struct {
+		at  *string
+		ats *[]string
+	}{{&s.warmAt, &s.warmAts}, {&s.coolAt, &s.coolAts}} {
+		if *w.ats == nil && *w.at != "" {
+			*w.ats = []string{*w.at}
+		}
+		*w.ats = clocks(*w.ats)
+		*w.at = ""
+		if len(*w.ats) > 0 {
+			*w.at = (*w.ats)[0]
+		}
+	}
+	// the check-in's time of day
+	s.at++
+	return s
+}
+
+type tracker struct{ byKey map[string]*settings }
+
+func (tr *tracker) external(id string) bool             { return id != "" }
+func (tr *tracker) matchKey(id string) string           { return id }
+func (tr *tracker) lookup(id string) (*settings, error) { return tr.byKey[id], nil }
+
+// Resolve looks a row up. From beads' tracker engine: the comment explains
+// the first if, whose returns are not an error's alone, so the lookup after
+// it is not moved with it.
+func (tr *tracker) Resolve(id string) (*settings, error) {
+	if row := tr.byKey[id]; row != nil {
+		return row, nil
+	}
+	// Tracker refs come in URL variants (with and without the title // want `body-why: comment in a function body is 4 lines, limit 3: it sits above one statement, where there is nothing to extract: trim it to the why of that statement`
+	// slug); match on the same key the index above was built with, which
+	// the tracker qualifies, as the ids repeat across projects, and the
+	// plain one is tried above.
+	if tr.external(id) {
+		if key := tr.matchKey(id); key != "" {
+			if row := tr.byKey[key]; row != nil {
+				return row, nil
+			}
+		}
+	}
+	if len(id) > 8 {
+		row, err := tr.lookup(id)
+		if err != nil {
+			return nil, nil
+		}
+		return row, err
+	}
+	return nil, nil
+}
+
+// Whole ends in the lines the comment is about, so a function they move into
+// returns what this one does, every result of it.
+func (tr *tracker) Whole(id string) (*settings, error) {
+	if id == "" {
+		return nil, errors.New("no id")
+	}
+	if len(id) > 64 {
+		return nil, errors.New("long id")
+	}
+	if !tr.external(id) {
+		return nil, errors.New("not external")
+	}
+	// A lookup by the key the tracker made, then by the id: the row may // want `body: .* move lines \d+-\d+ into a method of \*tracker taking id and returning what this one does \(\*settings, error\), and return its call here, whose name`
+	// have been kept under either, as the key was added later, and a row
+	// found by neither is one the caller has not imported, which is no
+	// error to the caller.
+	key := tr.matchKey(id)
+	if row := tr.byKey[key]; row != nil {
+		return row, nil
+	}
+	row, err := tr.lookup(id)
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+type frame struct{ kind, app, tenant, observed string }
+
+func legacy(kind string) frame  { return frame{kind: kind} }
+func restore(f frame) frame     { return f }
+func onWire(f frame) frame      { return f }
+func diverged(a, b frame) error { return nil }
+
+// Compares holds a comment above a setup. From larkcli: it explains the
+// comparison past the blank line, so the setup is not what wants its name.
+func Compares(kind string) error {
+	if kind == "" {
+		return nil
+	}
+
+	// Compare against what a current bus puts on the wire, its observed // want `body-why: comment in a function body is 4 lines, limit 3: it names what the lines past the blank line do too, so a function of those under it alone may not be what it describes: trim it to the why, the constraint or invariant the lines keep, and cut what narrates them; if it is about the further lines alone, move it above them`
+	// clock and tenant included, not against another such frame with two
+	// fields filled in, which would agree trivially on the one field the
+	// two formats cannot agree on.
+	old := legacy(kind)
+	old.kind = kind
+	restored := restore(old)
+	if restored.kind == "" {
+		return errors.New("no kind")
+	}
+
+	current := legacy(kind)
+	current.tenant = "t"
+	current.observed = "2023-11-14"
+	return diverged(restored, onWire(current))
+}
+
+// CompareOne is the same with one word of the comment past the blank line,
+// and two values of the setup read there.
+func CompareOne(kind string) error {
+	if kind == "" {
+		return nil
+	}
+
+	// Compare against what a current bus actually puts on the wire, not // want `body-why: comment in a function body is 4 lines, limit 3: it names what the lines past the blank line do too, so a function of those under it alone may not be what it describes: trim`
+	// against another legacy frame with two fields filled in, which would
+	// agree trivially on the one field the two formats cannot agree on, the
+	// clock of its observation.
+	payload := kind + "payload"
+	old := legacy(payload)
+	old.kind = kind
+	restored := restore(old)
+	if restored.kind == "" {
+		return errors.New("no kind")
+	}
+
+	current := legacy(payload)
+	current.tenant = "t"
+	return diverged(restored, onWire(current))
+}
+
+// rowsFirstMax is the most rows read first.
+const rowsFirstMax = 100
+
+// Count holds a comparison of two plans above the line that picks one. From
+// beads: the constant's doc is the place for why it is 100.
+func (s *store) Count(limit int, first bool) int {
+	n := len(s.rows)
+	s.mu.Lock()
+	s.mu.Unlock()
+
+	// A bounded read goes rows-first, up to a ceiling, because the two // want `body-why: comment in a function body is 9 lines, .*; why rowsFirstMax has its value goes to rowsFirstMax's doc comment, and the measurements behind it to a doc page that links`
+	// forms scale differently. Rows-first costs about 0.3 ms per row it
+	// reads, whatever the store's size; the other form costs the same at
+	// any bound, and that cost grows with the tables.
+	// So the crossover moves with the store: it sat near 100 rows on a
+	// store of 1k, near 200 at 5k, and past 1,500 at 46k. A page of 51
+	// won or tied at every size measured.
+	// The ceiling is one batch, which keeps the first three pages of a
+	// listing rows-first.
+	if first && limit <= rowsFirstMax {
+		return limit
+	}
+	return n
 }
 
 // Closure documents a function literal, which is a function already.

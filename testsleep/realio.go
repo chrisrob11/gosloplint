@@ -32,10 +32,10 @@ func bubble(pass *analysis.Pass, stack []ast.Node, action string) string {
 
 // mayBubble reports whether the test the sleep atop stack sits in could run
 // inside synctest.Test as far as the test files show: the Go version has
-// it, and neither the test nor a test helper it calls uses a real socket,
-// process or database.
+// it, the file is no integration test, and neither the test nor a test
+// helper it calls uses a real socket, process or database.
 func mayBubble(pass *analysis.Pass, stack []ast.Node) bool {
-	if !hasSynctest(pass, stack[len(stack)-1].Pos()) {
+	if !hasSynctest(pass, stack[len(stack)-1].Pos()) || endToEnd(pass, stack[0].(*ast.File)) {
 		return false
 	}
 	helpers := map[types.Object]*ast.FuncDecl{}

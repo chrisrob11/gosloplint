@@ -38,7 +38,7 @@ func isAdmin(r *http.Request) bool {
 // A read in business code spreads the key and its type assertion.
 func audit(ctx context.Context, log func(string)) {
 	log("audit")
-	if u, ok := ctx.Value(userKey{}).(*User); ok { // want `value-outside-accessor: ctx.Value\(userKey\{\}\) outside an accessor spreads the key and its type assertion: add a small func beside the key's declaration`
+	if u, ok := ctx.Value(userKey{}).(*User); ok { // want `value-outside-accessor: ctx.Value\(userKey\{\}\) outside an accessor spreads the key and its type assertion: call FromContext, the accessor this package already has for it`
 		log(u.Name)
 	}
 }
@@ -93,7 +93,7 @@ func tenant(ctx context.Context) string {
 
 // TraceKey is exported, so any package can bypass the setter and accessor.
 // It is reported once, at its declaration, not at each accessor and setter.
-type TraceKey struct{} // want `exported-key: TraceKey is an exported context key type, so any package can read or overwrite its value: make an exported setter and accessor \(WithX, XFromContext\) the only way in, move any use in another package to them, then unexport the key type`
+type TraceKey struct{} // want `exported-key: TraceKey is an exported context key type, so any package can read or overwrite its value: make WithTrace and TraceFrom, which already set and read it, the only way in, and move any use of the key in another package to them \(export them if one needs them\)\. Other modules can import this package, so mark the type Deprecated:, pointing at the two, and unexport it only when you know no code outside this module uses it`
 
 // WithTrace stores a trace id.
 func WithTrace(ctx context.Context, id string) context.Context {
@@ -117,7 +117,7 @@ func serverOf(r *http.Request) *http.Server {
 // package.
 func logServer(r *http.Request, log func(string)) {
 	log("serving")
-	if s, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok { // want `value-outside-accessor: r.Context\(\).Value\(http.ServerContextKey\) outside an accessor .* add a small func in this package`
+	if s, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok { // want `value-outside-accessor: r.Context\(\).Value\(http.ServerContextKey\) outside an accessor .* call serverOf, the accessor this package already has for it`
 		log(s.Addr)
 	}
 }

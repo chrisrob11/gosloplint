@@ -275,3 +275,30 @@ func TestATestFileIsFoldedOnlyWhereItCompiles(t *testing.T) {
 func TestACommandsSmallFiles(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "smallcmd")
 }
+
+// TestNoNameIsOfferedTwice: from gh-aw's pkg/parser, where two test files
+// were told to take one name, so that the second rename overwrote the first
+// file's tests; and an external test file is offered a name its package's
+// own test files are not.
+func TestNoNameIsOfferedTwice(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "foldonce")
+}
+
+// TestATestFileNamedInItsTestsWords: from gh-aw's schema_<topic>_test.go
+// files, whose names hold the words of their tests in another order.
+func TestATestFileNamedInItsTestsWords(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{Disable: []string{"tiny"}}), "schema")
+}
+
+// TestASmallFileKeptApart: from magpie's internal/usage, whose cache is
+// keyed by the source files it embeds, and pentagi's vt, a file per kind of
+// sequence.
+func TestASmallFileKeptApart(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "usage", "vt")
+}
+
+// TestAGrabBagIsNotMovedIntoAFullFile: from open-code-review, whose agent.go
+// is past the limit that util.go's functions were told to move into.
+func TestAGrabBagIsNotMovedIntoAFullFile(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{LongLines: 50}), "fullagent")
+}

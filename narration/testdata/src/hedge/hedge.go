@@ -99,3 +99,10 @@ func Order() {}
 func Probe() {}
 
 var _ = alertsOf
+
+// From hugo: the doubt is about a choice, which no test settles.
+func readLocal(log func(string)) {
+	// Modules may have Git data when the project has none, so don't fail.
+	// I'm not sure we should even warn, but let's do that. // want `uncertain: "I'm not sure" doubts a choice, which no test settles: say what the code does, why, and what would change it`
+	log("no local Git log")
+}

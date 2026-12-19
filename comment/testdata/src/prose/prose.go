@@ -60,3 +60,48 @@ func Step(rows []int) int {
 	n += m
 	return n
 }
+
+// Syntax:
+//
+//	trust_pool http [<endpoints...>] {
+//	    endpoints  <endpoints...>
+//	    tls        <tls_config>
+//	}
+//
+// tls_config:
+//
+//	ca <ca_module>
+//	insecure_skip_verify
+//	handshake_timeout <duration>
+//	server_name <name>
+//	renegotiation <never|once|freely>
+//
+// The module follows the syntax of the one it names.
+//
+// From caddy: a doc that is a syntax, with next to no prose, is not counted.
+func unmarshal() {}
+
+var timelines = []int{
+	// From prometheus: a timeline is a drawing.
+	// ts (in minutes)         0       10       20       30       40
+	// Query Interval          [-----------------------------------]
+	// Chunk 0:                                  [--------] (5 samples)
+	// Chunk 1: Current Head                          [-------] (2 samples)
+	// Chunk 1 (mmapped)                     [--------------] (5 samples)
+	// Output Graphically                        [-------]  (8 samples)
+	1,
+}
+
+type drift struct {
+	// kind says what is off: // want `field: field comment is 10 lines \(\d counted: .*\), limit 4`
+	//   "unwired"  the model is ours but the config no longer sends it
+	//              through the gateway at all;
+	//   "outside"  the config is right, but something beyond it that
+	//              setting it again cannot change takes the requests;
+	//   "replaced" a model we set was replaced by the agent's own;
+	//   "bypassed" the config is right, yet the agent was used since
+	//              and nothing of it reached the gateway;
+	//   "proxied"  the config is right, but the agent sends its requests
+	//              through a proxy that does not pass them on.
+	kind string
+}

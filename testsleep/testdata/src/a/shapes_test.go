@@ -158,7 +158,7 @@ func upload(string) {}
 // code only lets the clock tick between two steps.
 func TestQueueOrder(t *testing.T) {
 	upload("expired")
-	time.Sleep(time.Millisecond) // want `timestamp: a time.Sleep of a few milliseconds only lets the clock tick between two steps, so the test depends on the clock's resolution .*: set the times the code compares explicitly \(a timestamp field, a now func the test controls, os.Chtimes for a file\), also for a TTL that must run out; if it waits for something to happen, wait on that instead`
+	time.Sleep(time.Millisecond) // want `timestamp: a time.Sleep of a few milliseconds only lets the clock tick between two steps, so the test depends on the clock's resolution .*: set the times the code compares explicitly \(a timestamp field, a now func the test controls, os.Chtimes for a file\), also for a TTL that must run out; when the code stamps its own times and takes none, loop until time.Now\(\), cut to the precision it keeps, is after the last one, .*; if it waits for something to happen, wait on that instead`
 	upload("fresh")
 	time.Sleep(5 * time.Millisecond) // want `timestamp: a time.Sleep of a few milliseconds`
 	upload("fresher")

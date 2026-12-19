@@ -5,7 +5,7 @@ package exportedkey
 import "context"
 
 // SceneKey lets embedders set a scene.
-const SceneKey = "scene" // want `basic-key: SceneKey is a context key of type string, which collides with any other package's key of that type and value \(SA1029\): give it a named key type \(type CtxKey string\) and keep it exported so other packages can still use it, or unexport it behind an exported setter and accessor`
+const SceneKey = "scene" // want `basic-key: SceneKey is a context key of type string, which collides with any other package's key of that type and value \(SA1029\): give it a named key type \(type CtxKey string\) and keep it exported, as other modules can import this package and use it`
 
 // Scene reads the scene.
 func Scene(ctx context.Context) string {

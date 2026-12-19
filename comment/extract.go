@@ -27,22 +27,30 @@ type extraction struct {
 	from, to int
 	in, out  []string
 	recv     string
-	fails    bool // a return in the block hands back an error
+	copied   string // the receiver, when the block changes a copy of it
+	fails    bool   // a return in the block hands back an error
+	results  string // fn's results, when the block ends fn by returning them
 }
 
 // String is the instruction: which lines to move, and the function's shape.
 func (e extraction) String() string {
 	what := "a function"
-	if e.recv != "" {
+	switch {
+	case e.copied != "":
+		what = "a method of *" + e.recv
+	case e.recv != "":
 		what = "a method of " + e.recv
 	}
 	var shape []string
 	if len(e.in) > 0 {
 		shape = append(shape, "taking "+strings.Join(e.in, ", "))
 	}
-	out := e.out
-	if e.fails {
-		out = append(slices.Clone(out), "an error")
+	out, after := e.out, ""
+	switch {
+	case e.results != "":
+		out, after = []string{"what this one does (" + e.results + ")"}, ", and return its call here"
+	case e.fails:
+		out, after = append(slices.Clone(out), "an error"), ", and return here when that error is not nil"
 	}
 	if len(out) > 0 {
 		shape = append(shape, "returning "+strings.Join(out, ", "))
@@ -50,7 +58,13 @@ func (e extraction) String() string {
 	if len(shape) > 0 {
 		what += " " + strings.Join(shape, " and ")
 	}
-	return fmt.Sprintf("move lines %d-%d into %s", e.from, e.to, what)
+	if e.copied != "" {
+		if after == "" {
+			after = ", and call it here"
+		}
+		after += " (a pointer's method: the lines change " + e.copied + ", and a method of " + e.recv + " would change a copy)"
+	}
+	return fmt.Sprintf("move lines %d-%d into %s%s", e.from, e.to, what, after)
 }
 
 // extract is the function the statements of block could move into as they
@@ -75,7 +89,11 @@ func extract(pass *analysis.Pass, fn ast.Node, block []ast.Stmt, ends bool) (ext
 		return extraction{}, false
 	}
 	line := func(p token.Pos) int { return pass.Fset.Position(p).Line }
-	return extraction{from: line(start), to: line(end), in: sh.in, out: sh.out, recv: sh.recv, fails: fails(pass, block)}, true
+	e := extraction{from: line(start), to: line(end), in: sh.in, out: sh.out, recv: sh.recv, copied: sh.copied, fails: fails(pass, block)}
+	if ends {
+		e.results = sh.resultTypes()
+	}
+	return e, true
 }
 
 // leaves reports whether control leaves block other than past its end or,
@@ -182,6 +200,7 @@ type shared struct {
 	start, end token.Pos
 	in, out    []string
 	recv       string // the receiver's type, when the lines use it
+	copied     string // the receiver's name, when it is a value they change
 	local      bool   // the lines name a type or constant only fn sees
 	// whole are the variables an assignment in the lines sets whole, as p = q
 	// does and p.n = 1 does not; true where it runs whatever the lines do.
@@ -257,6 +276,9 @@ func (s *shared) take(id *ast.Ident, how string) {
 		return
 	}
 	obj := s.pass.TypesInfo.Uses[id]
+	if v, ok := obj.(*types.Var); ok && how == "&" {
+		s.change(v)
+	}
 	if obj == nil || !s.inFn(obj) || obj.Pos() >= s.start && obj.Pos() < s.end {
 		return
 	}
@@ -277,7 +299,13 @@ func (s *shared) set(id *ast.Ident) {
 		return
 	}
 	v, ok := s.pass.TypesInfo.ObjectOf(id).(*types.Var)
-	if !ok || v.IsField() || !s.inFn(v) || s.isRecv(v) {
+	if !ok || v.IsField() || !s.inFn(v) {
+		return
+	}
+	if s.isRecv(v) {
+		_, whole := s.whole[id]
+		s.local = s.local || whole && carries(v.Type()) // it would be set in the new function alone
+		s.change(v)
 		return
 	}
 	if _, whole := s.whole[id]; carries(v.Type()) && !whole {
@@ -285,6 +313,14 @@ func (s *shared) set(id *ast.Ident) {
 	}
 	if s.readOutside(v) {
 		s.out = append(s.out, id.Name)
+	}
+}
+
+// change notes that the lines may change v: when it is the receiver, and a
+// value, they change fn's own copy of it.
+func (s *shared) change(v *types.Var) {
+	if s.isRecv(v) && !carries(v.Type()) {
+		s.copied = v.Name()
 	}
 }
 

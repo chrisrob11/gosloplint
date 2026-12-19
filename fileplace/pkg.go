@@ -57,6 +57,9 @@ type pkg struct {
 	// testsOf are the norm'd stems of the directory's _test.go files,
 	// without _test and any GOOS/GOARCH suffix.
 	testsOf map[string]bool
+	// testFiles are the same stems, as spelled.
+	testFiles []string
+	offers    offers
 	// sourceNames are the stems of the directory's non-test .go files, as
 	// spelled, without any GOOS/GOARCH suffix.
 	sourceNames []string
@@ -111,7 +114,9 @@ func newPkg(pass *analysis.Pass, s Settings) *pkg {
 			switch {
 			case e.IsDir() || !strings.HasSuffix(n, ".go"):
 			case strings.HasSuffix(n, "_test.go"):
-				p.testsOf[norm(dropPlatform(strings.TrimSuffix(n, "_test.go")))] = true
+				stem := dropPlatform(strings.TrimSuffix(n, "_test.go"))
+				p.testsOf[norm(stem)] = true
+				p.testFiles = append(p.testFiles, stem)
 			default:
 				base := strings.TrimSuffix(n, ".go")
 				stem := dropPlatform(base)
@@ -253,8 +258,8 @@ func (p *pkg) receiver() {
 				msg += ", in " + m.f.name + ", the file of " + owner + "; neither its name nor its signature names a type or a word of " + m.f.name
 			}
 			fix := "move it into " + home
-			if caller := p.callerFile(m.decl, m.f); caller != "" && caller != home && !m.f.test {
-				fix = "move it into " + caller + ", the one file that calls it"
+			if caller := p.callerFile(m.decl, m.f); caller != nil && caller.name != home && !m.f.test {
+				fix = "move it into " + caller.name + ", the one file that calls it"
 			}
 			switch {
 			case testAdds:
@@ -445,24 +450,24 @@ func (p *pkg) interfaces() []types.Type {
 	return p.ifaceMemo
 }
 
-// callerFile is the name of the one non-test file of the package, other
-// than f, whose code calls m, when all of m's callers sit in it; "" when
+// callerFile is the one non-test file of the package, other
+// than f, whose code calls m, when all of m's callers sit in it; nil when
 // there is none or more than one.
-func (p *pkg) callerFile(m *ast.FuncDecl, f *file) string {
+func (p *pkg) callerFile(m *ast.FuncDecl, f *file) *file {
 	obj := p.pass.TypesInfo.Defs[m.Name]
 	if obj == nil {
-		return ""
+		return nil
 	}
 	in := p.users()[obj]
 	if len(in) != 1 {
-		return ""
+		return nil
 	}
 	for g := range in {
 		if g != f {
-			return g.name
+			return g
 		}
 	}
-	return ""
+	return nil
 }
 
 // users maps each object the package's non-test files use to the files
@@ -556,7 +561,7 @@ func (p *pkg) testName() {
 		}) {
 			continue
 		}
-		if p.ownTest(f.stem) || f.namedForItsTests() {
+		if p.ownTest(f.stem) || f.namedForItsTests() || p.namedByWords(f) {
 			continue
 		}
 		p.report(TestName, f, nil, f.name+" names no source file in its directory: "+p.testHome(f))
@@ -840,7 +845,7 @@ func (p *pkg) fileName() {
 			continue
 		}
 		p.report(FileName, f, nil, f.name+" is named for nothing it declares: rename it for the type it declares, "+
-			"or move each declaration to the file of the type it serves")
+			"or move each declaration to the file of the type it serves"+p.embedNote(f))
 	}
 }
 
@@ -902,7 +907,7 @@ func (p *pkg) grabBag() {
 		} else {
 			fix = p.grabBagFix(f)
 		}
-		p.report(GrabBag, f, nil, f.name+" has a grab-bag name: "+fix)
+		p.report(GrabBag, f, nil, f.name+" has a grab-bag name: "+fix+p.embedNote(f))
 	}
 }
 
@@ -936,7 +941,7 @@ func (p *pkg) freeName(f *file, concern string) string {
 	if f.test {
 		name = concern + "_test.go"
 	}
-	if p.isGrabBag(concern) || !p.free(name) {
+	if p.isGrabBag(concern) || !p.free(name) || p.embedded(f.name) || !p.offers.take(f, name) {
 		return ""
 	}
 	return name
@@ -1189,8 +1194,8 @@ func (p *pkg) tiny() {
 	}
 	for _, f := range p.files {
 		if code <= 1 || f.test || f.exempt() || f.lines >= p.s.tinyLines() || f.bytes > p.s.tinyLines()*bytesPerLine ||
-			f.declaresType() || f.stem == "testing" || f.declaresMain() || f.forTools() || f.embedsNamesake() || p.concern(f) || f.platform() || p.platformBases[f.base] || f.onlyBlankImports() || f.onlyInit() ||
-			p.declaresCommand(f) || p.testsOf[norm(f.stem)] || f.oneDecl() && p.family(f) || p.suffixFamily(f) || p.sharedConsts(f) || p.item(f) ||
+			f.declaresType() || f.forTests() || f.saysWhyApart() || p.embedded(f.name) || f.declaresMain() || f.forTools() || f.embedsNamesake() || p.concern(f) || f.platform() || p.platformBases[f.base] || f.onlyBlankImports() || f.onlyInit() ||
+			p.declaresCommand(f) || p.testsOf[norm(f.stem)] || f.oneDecl() && p.family(f) || p.suffixFamily(f) || p.sharedConsts(f) || p.item(f) || p.methodItem(f) ||
 			p.sharedByVariants(f) || p.siblingRegistration(f) {
 			continue
 		}

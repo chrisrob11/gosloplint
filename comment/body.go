@@ -225,6 +225,8 @@ func (b body) opening(cg *ast.CommentGroup, l stmtList, next []ast.Stmt) (fix, b
 // (see extract), else to trim the comment, saying why there is nothing to
 // extract and where else a part of it could go.
 func (b body) above(cg *ast.CommentGroup, l stmtList, next []ast.Stmt) fix {
+	all := next
+	next, beyond := b.subject(cg, l, next)
 	steps := units(next)
 	alone := len(steps) == 1 || guard(next[0]) || aboutFirstStep(cg, steps)
 	if alone {
@@ -237,12 +239,21 @@ func (b body) above(cg *ast.CommentGroup, l stmtList, next []ast.Stmt) fix {
 				"and cut what the names say"}
 		}
 	}
+	further := fix{BodyWhy, "it names what the lines past the blank line do too, so a function of those under it alone may not be what it describes: " +
+		"trim it to the why, the constraint or invariant the lines keep, and cut what narrates them; " +
+		"if it is about the further lines alone, move it above them"}
+	if beyond == most {
+		return further
+	}
 	fn := b.holding(cg)
 	_, owns := b.owned[l.open]
 	owns = owns || b.literal(l)
 	ends := owns && next[len(next)-1] == l.list[len(l.list)-1]
 	whole := ends && setup(l, next)
 	if e, ok := extract(b.pass, fn, next, ends); ok && !whole && (!alone || len(steps) == 1 && !guard(next[0])) {
+		if beyond == start && len(e.out) >= 2 {
+			return further
+		}
 		return fix{Body, "a long explanation above a block of code says the block wants a name: " + e.String() +
 			", whose name and doc comment carry the why, and cut what narrates the lines"}
 	}
@@ -252,13 +263,8 @@ func (b body) above(cg *ast.CommentGroup, l stmtList, next []ast.Stmt) fix {
 		msg = "it sits above one statement, where there is nothing to extract: trim it to the why of that statement, " +
 			"the constraint or invariant it keeps, and cut what narrates it"
 	}
-	if callee := b.callee(steps[0]); callee != "" {
-		return fix{BodyWhy, msg + "; what is true of every call of " + callee + " goes to " + callee + "'s doc comment"}
-	}
-	if d, ok := fn.(*ast.FuncDecl); ok && ends && owns && l.open == d.Body.Lbrace {
-		return fix{BodyWhy, msg + "; what a caller of " + d.Name.Name + " needs goes to its doc comment"}
-	}
-	return fix{BodyWhy, msg}
+	d, ok := fn.(*ast.FuncDecl)
+	return fix{BodyWhy, msg + b.elsewhere(cg, fn, all, ok && ends && l.open == d.Body.Lbrace)}
 }
 
 // aboutFirstStep reports whether cg is about the first of steps, an

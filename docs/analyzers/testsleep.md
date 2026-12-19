@@ -13,7 +13,8 @@ Reported, each under the check whose fix fits it:
   test hangs until `go test`'s timeout kills it, with no message saying
   what it waited for. In a goroutine the test started, `t.Fatal` cannot end
   the loop (it must run on the test's goroutine), so the message says to
-  report through a channel instead. A loop draining its own data
+  report through a channel instead. Reading a count and returning once it is
+  over a bound (`n := rows(); if n > 0 { return }`) is the same loop. A loop draining its own data
   (`for len(b) > 0`) or running until a stop channel paces work instead,
   and is the core case;
 - `wait`: a sleep after the function started a goroutine, waiting a fixed
@@ -34,11 +35,17 @@ Reported, each under the check whose fix fits it:
   literal taking a `context.Context` and returning a result, handed to the
   code under test rather than called or started by the test, is a fake
   handler too (`handler := func(ctx context.Context, req any) (any,
-  error)`). Also, wherever it sits, a sleep that is the scenario: one whose
+  error)`), and so is a hook: a function literal the test sets on a field or
+  variable of the code under test or of a fake, or passes to the code
+  (`sweeper.Before = func() { ... }`). A method or literal given a
+  `*testing.T` is the test's own, not a fake. Also, wherever it sits, a
+  sleep that is the scenario: one whose
   duration names a TTL, a timeout, a deadline, an expiry or a lease
   (`time.Sleep(ttl + 1500*time.Millisecond)`), or one that
   uses up half or more of the last `context.WithTimeout` set before it in
-  the same function, both constants. Under a longer timeout, a bound on
+  the same function, both constants. A timeout that another package declares
+  (`testutil.ApplyTimeout`), or a sleep whose comment says it waits for
+  something ("wait for the config to apply"), is not such a scenario. Under a longer timeout, a bound on
   the whole test, the sleep waits for something else and is judged as any
   other;
 - `timestamp`: a sleep of a constant 10ms or less in straight-line test
@@ -46,8 +53,8 @@ Reported, each under the check whose fix fits it:
   anything real, it only lets the clock tick so two timestamps differ. A
   constant sleep of just over one second, 1.5 at most, is told it lets a
   clock of one-second resolution tick (an mtime, a `DATETIME` column, Unix
-  seconds) when a comment on it says so (resolution, granular, mtime,
-  timestamp, creation time) or it sits between statements making an
+  seconds) when a comment on it, or on another sleep as long in the same
+  test, says so (resolution, granular, mtime, timestamp, creation time) or it sits between statements making an
   `older` and a `newer` value. Any other sleep of a second is the core
   case;
 - `window`: a sleep before a check that passes while nothing has happened:
@@ -56,6 +63,10 @@ Reported, each under the check whose fix fits it:
   or a `select` that fails it when a channel delivers and goes on by
   `default`. Polling such a check would pass at once, and on a slow machine
   the sleep passes whatever the code does;
+- a sleep that opens a goroutine and puts off one call
+  (`go func() { time.Sleep(d); cancel() }()`), in the core case: call it from
+  a point the code reaches mid-wait, or give the code a context with a
+  timeout;
 - any other sleep in a test or test helper (the core case, with no
   category): wait for the condition, not for a fixed time. One that is the
   last statement of a test, with nothing checked after it, is told to wait
@@ -63,7 +74,8 @@ Reported, each under the check whose fix fits it:
 
 `synctest` is offered only where it can work as far as the package shows:
 the file's Go version (its build constraint's, else `go.mod`'s) is 1.25 or
-later, and neither the test nor a test helper it calls opens a socket, runs a
+later, the file is no integration or end-to-end test by its directory or
+name, and neither the test nor a test helper it calls opens a socket, runs a
 process or opens a database. Each offer carries the precondition: everything
 the test calls must stay in memory. When the package's own code dials out or
 runs a process, the message names that call and puts the fakes first.
@@ -86,6 +98,12 @@ the behaviour under test:
   `return`, or a call in its condition, `i < 50 && !ready()`). The count is
   the deadline. A counted loop that never leaves early paces an action, and
   is still the core case;
+- the pace of a load loop: a `for` with no condition, in a goroutine, that
+  calls the code and leaves only when that call fails or its context ends
+  (`g.Go(func() error { for { put(); time.Sleep(d) } })`), and the pace of a
+  slow reader, a loop over a scanner's `Scan` or a cursor's `Next`;
+- a sleep for a time the server gave (`time.Duration(lease.TTL) *
+  time.Second`, `lease` being what a call in the test returned);
 - a sleep in a `Benchmark` function: the simulated work being measured;
 - a sleep in a function that calls `os.Exit`: a re-exec'd child process
   modelling a slow program, which no clock in the test can fake;
@@ -95,7 +113,7 @@ the behaviour under test:
   that leaves when the condition holds: a bounded poll like a counted
   `for`;
 - a sleep in a fake whose duration is read from a struct field, a
-  parameter, or a local of the test around it, directly or through locals
+  parameter, or a local or constant of the test around it, directly or through locals
   (`time.Sleep(m.commitDelay)`, `newServer(t, delay)`): the delay is already
   the setting the fix asks for;
 - a sleep over a window the test measures: `time.Now()` is read in the
@@ -189,11 +207,32 @@ synctest.Test(t, func(t *testing.T) {
 	go func() { errc <- Section{Metadata: fakeMetadata}.Apply(ctx) }()
 ```
 
+When a goroutine only puts one call off, the delay decides whether the code
+is already waiting when it comes. Make the call from a point the code
+reaches while it waits, or let a context do it:
+
+```go
+// Before: on a slow machine the cancel comes before Wait has started.
+go func() { time.Sleep(30 * time.Millisecond); cancel() }()
+err := probe.Wait(ctx)
+
+// After: the first try cancels, so Wait is surely waiting.
+probe.Dial = func(string) error { cancel(); return errRefused }
+err := probe.Wait(ctx)
+
+// After: where there is no such point.
+ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+defer cancel()
+err := probe.Wait(ctx)
+```
+
 ### `window`
 
 The check after the sleep holds from the start, so there is nothing to
 poll. Send a later event down the same path and wait for that one: the
-earlier one has then been dealt with, however slow the machine.
+earlier one has then been dealt with, however slow the machine. With no
+later event to send (a barrier that must hold), wait until the code has got
+as far as it can, by a hook or a count of its waiters or tries, then check.
 
 ```go
 // Before: passes on a slow machine whatever the planner does.
@@ -347,6 +386,10 @@ older := writeSession(t, "a", base)
 newer := writeSession(t, "b", base.Add(time.Second))
 ```
 
+When the code stamps its own times and takes none, loop until the clock,
+cut to the precision the code keeps, is past the last stamp, or set that
+stamp back in the store it is kept in (`UPDATE leases SET started_at = ...`).
+
 ### `fake-latency`
 
 When the delay is the scenario (a handler that must fail after a slow
@@ -356,7 +399,26 @@ bear, or run the test inside `synctest.Test` when it all stays in memory,
 which an `httptest.Server` does not. Blocking on the
 request's context would hang such a test, since nothing cancels it. When
 the fake only has to hold until the caller gives up or the test lets it go,
-block instead. A handler whose sleep names a timeout
+block instead. A fake whose delay makes calls overlap (to show that a sweep
+is concurrent, or that a limiter holds) counts them in and blocks each until
+as many as the test expects are in, with a deadline so that a failure ends;
+one that slows a consumer so that work queues up blocks its first call until
+the test has sent all the queue can take. A delay that is the scenario and is
+written in one test only, such as a reply that must come within a client's
+budget, is named beside the timeout, one set from the other:
+
+```go
+// Before: will 120ms stay inside the budget on a loaded machine?
+time.Sleep(120 * time.Millisecond)
+
+// After
+const budget = 400 * time.Millisecond
+const reply = budget / 4
+...
+time.Sleep(reply)
+```
+
+A handler whose sleep names a timeout
 (`time.Sleep(fetchTimeout + 500*time.Millisecond)`), or that sits in a
 test named for a timeout or a deadline (`TestSendWebhookTimeout`), gets
 its own message, as which fix is right depends on the client. When the
@@ -364,8 +426,8 @@ client is meant to give up, block on `r.Context().Done()`, which returns
 once it hangs up. Read the body first: the server notices a hang-up only
 after the body is read, so a handler of a POST that does not read it
 blocks for good and `srv.Close` with it. When the client is meant to
-outlast the sleep, keep the reply, and shorten the timeout both are set
-from. `synctest` helps with neither, as it cannot advance time past a
+outlast the sleep, keep the reply, and set the delay from the timeout as
+above. `synctest` helps with neither, as it cannot advance time past a
 goroutine blocked on a real socket.
 
 ```go

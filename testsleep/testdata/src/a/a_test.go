@@ -205,7 +205,7 @@ var _ = runSlowExitServer
 type slowStore struct{}
 
 func (slowStore) Get(ctx context.Context, key string) string {
-	tm.Sleep(50 * tm.Millisecond) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: when the fake only has to hold, block on a channel the test closes \(or ctx.Done\(\) when it is given a context\); when the delay is the scenario, make it a field or parameter only the tests that need it set, as short as they can bear, or, run the test inside synctest.Test`
+	tm.Sleep(50 * tm.Millisecond) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: when it holds calls so that they overlap, count them in and block each on a channel closed once as many as the test expects are in, or a deadline has passed; when it slows a consumer .*; when it only has to hang, block on a channel the test closes \(or ctx.Done\(\) when it is given a context\); when the delay is the scenario, make it a field or parameter only the tests that need it set, as short as they can bear, or, run the test inside synctest.Test`
 	return key
 }
 

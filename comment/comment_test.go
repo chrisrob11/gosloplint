@@ -97,7 +97,8 @@ func TestBlocksWithinTheirLimitsAndGeneratedFilesAreClean(t *testing.T) {
 func TestAnEscapeWithoutAReasonIsReportedAndExemptsNothing(t *testing.T) {
 	got := diagnostics(t, lengthOnly, "noreason")
 	const long = "length: func comment is 9 lines, limit 8: trim it to the contract: what it changes; cut what restates the name or signature " +
-		"or recounts history, move why the body does a thing to the lines that do it, and reference detail to the package doc or a doc page, " +
+		"or recounts history, move why the body does a thing to the lines that do it, and reference detail to the package doc or a doc page" +
+		"; if every line left is contract, make it a list, a line to a rule: the lines that open an item are not counted, " +
 		"or exempt the block with //gosloplint:comment-ok <reason>"
 	want := []string{
 		long,

@@ -42,7 +42,7 @@ func TestRegisterRace(t *testing.T) {
 // From caddy: a real server's handler must not be told to use synctest.
 func TestDelayedHandlerError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(50 * time.Millisecond) // want `fake-latency: .* make it a field or parameter only the tests that need it set, as short as they can bear$`
+		time.Sleep(50 * time.Millisecond) // want `fake-latency: .* name the delay in the test beside the timeout it is measured against and set one from the other \(delay := timeout / 4\), as short as the test can bear$`
 		w.WriteHeader(http.StatusTeapot)
 	}))
 	defer srv.Close()

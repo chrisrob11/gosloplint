@@ -19,6 +19,8 @@ type callSite struct {
 	// request, or, for a call, a cobra command or testing value. Where a
 	// func is only wired to a command, the command's context is still nil.
 	hasContext bool
+	// once is whether it runs once for the process (sync.OnceValue).
+	once bool
 }
 
 // contextInterface returns context.Context, from the package's imports, or
@@ -40,7 +42,7 @@ type uses struct {
 
 // functionUses maps each function and method of the package to where files
 // use it. A use in var _ = f keeps f alive and fixes nothing.
-func functionUses(pass *analysis.Pass, files []*ast.File) map[*types.Func]*uses {
+func functionUses(pass *analysis.Pass, files []*ast.File, r *runs) map[*types.Func]*uses {
 	out := map[*types.Func]*uses{}
 	ctxType := contextInterface(pass)
 	if ctxType == nil {
@@ -83,7 +85,7 @@ func functionUses(pass *analysis.Pass, files []*ast.File) map[*types.Func]*uses 
 					t := v.Type()
 					return implements(t, ctxType) || isRequest(t) || called[x] && (isCobraCommand(t) || isTestingTB(t))
 				}) != nil
-				site := callSite{in: in, hasContext: has}
+				site := callSite{in: in, hasContext: has, once: r.inOnce(x)}
 				if called[x] {
 					u.calls = append(u.calls, site)
 				} else {

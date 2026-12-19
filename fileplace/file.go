@@ -3,6 +3,7 @@ package fileplace
 import (
 	"go/ast"
 	"go/token"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -124,21 +125,6 @@ func (f *file) onlyInit() bool {
 	})
 }
 
-// hasTests reports whether a test file declares a Test, Benchmark, Fuzz or
-// Example function: without one it holds fixtures and helpers that the
-// package's tests share.
-func (f *file) hasTests() bool {
-	return slices.ContainsFunc(f.ast.Decls, func(d ast.Decl) bool {
-		fd, ok := d.(*ast.FuncDecl)
-		if !ok || fd.Recv != nil {
-			return false
-		}
-		return slices.ContainsFunc([]string{"Test", "Benchmark", "Fuzz", "Example"}, func(p string) bool {
-			return strings.HasPrefix(fd.Name.Name, p)
-		})
-	})
-}
-
 // oneDecl reports whether the file declares one thing besides its imports
 // and the init that registers it: one function, or one var or const.
 func (f *file) oneDecl() bool {
@@ -165,6 +151,26 @@ func (f *file) oneDecl() bool {
 // acceptance_test.go TestAcceptanceReply.
 func (f *file) namedForItsTests() bool {
 	return slices.ContainsFunc(f.names(), func(n string) bool { return covers(norm(f.stem), n, false) })
+}
+
+// apart is a comment that says why its code has a file to itself: "kept in
+// a separate file so tests can replace it", "it lives outside rowSource's
+// files".
+var apart = regexp.MustCompile(`(?i)\b(separate|own) file\b|\b(outside|apart from)\b[^.]*\bfiles?\b`)
+
+// saysWhyApart reports whether a comment of f says why it is a file.
+func (f *file) saysWhyApart() bool {
+	return slices.ContainsFunc(f.ast.Comments, func(g *ast.CommentGroup) bool {
+		return apart.MatchString(strings.Join(strings.Fields(g.Text()), " "))
+	})
+}
+
+// forTests reports whether f's name says it is built for tests (wsl_fake.go,
+// register_testing.go): a fake other packages' tests call cannot sit in a
+// _test.go file, and is kept apart from the code it stands in for.
+func (f *file) forTests() bool {
+	part := f.stem[strings.LastIndexByte(f.stem, '_')+1:]
+	return slices.Contains([]string{"testing", "fake", "fakes", "mock", "mocks", "stub", "stubs"}, part)
 }
 
 // typeCount is how many types the file declares.

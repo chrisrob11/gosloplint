@@ -21,6 +21,7 @@ const (
 	whyUndo     = "in cleanup, which must run even once the caller's context ends"
 	whyFailed   = "on a path taken after a failure, which may be the caller's context ending"
 	whyEnded    = "after waiting for a context to end"
+	whySelect   = "beside a select that has a case for each of the two contexts, so joining them would make both cases ready at once"
 )
 
 // outlives returns why the work at the call atop stack must not end with

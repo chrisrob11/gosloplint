@@ -1,4 +1,4 @@
-// line 1 // want `length: file comment is 21 lines, limit 20: it is attached to no declaration; make what matters the doc comment of the declaration it explains, or the package doc, and cut the rest, or exempt the block with //gosloplint:comment-ok <reason>`
+// line 1 // want `length: file comment is 21 lines, limit 20: it is attached to no declaration; make what matters the doc comment of the declaration it explains, or the package doc, move reference detail \(a format, how another program behaves\) to a doc page and link it, and cut the rest, or exempt the block with //gosloplint:comment-ok <reason>`
 // line 2
 // line 3
 // line 4
@@ -95,7 +95,7 @@ package kinds
 // line 10
 // line 11
 type T struct {
-	// line 1 // want `field: field comment is 5 lines, limit 4: say what the field holds, its unit, what its zero value means and the rule a writer of it must keep; move how the code uses it to that code, and what it has in common with other fields to the type's doc, or exempt`
+	// line 1 // want `field: field comment is 5 lines, limit 4: say what the field holds, its unit, what its zero value means, and the rule a writer must keep or the case a reader gets wrong; move how the code uses it to that code, and what it has in common with other fields to the type's doc, or exempt`
 	// line 2
 	// line 3
 	// line 4
@@ -108,7 +108,7 @@ type T struct {
 	G int
 }
 
-// line 1 // want `length: func comment is 9 lines, limit 8: trim it to the contract: what it changes; cut what restates the name or signature or recounts history, move why the body does a thing to the lines that do it, and reference detail to the package doc or a doc page, or exempt`
+// line 1 // want `length: func comment is 9 lines, limit 8: trim it to the contract: what it changes; cut what restates the name or signature or recounts history, move why the body does a thing to the lines that do it, and reference detail to the package doc or a doc page; if every line left is contract, make it a list, a line to a rule: the lines that open an item are not counted, or exempt`
 // line 2
 // line 3
 // line 4
