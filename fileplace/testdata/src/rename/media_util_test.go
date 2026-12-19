@@ -1,4 +1,4 @@
-package rename // want `grabbag: media_util_test.go has a grab-bag name: if its declarations serve one concern, rename the file for it \(media_test.go, say\)`
+package rename // want `grabbag: media_util_test.go has a grab-bag name: its tests use media.go alone: rename it media_test.go, or name it for the behaviour its tests share`
 
 import "testing"
 
