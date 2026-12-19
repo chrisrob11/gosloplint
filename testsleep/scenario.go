@@ -24,7 +24,12 @@ const (
 	secondMsg      = Timestamp + ": a time.Sleep of just over a second only lets a clock of one-second resolution (a file's mtime, " +
 		"a DATETIME column, Unix seconds) tick between two steps, so the test spends a second each run: set the times the code " +
 		"compares explicitly (a timestamp field, a now func the test controls, os.Chtimes for a file); " + ownStamp
-	startStopMsg = Wait + ": time.Sleep between Start and Stop only gives the background work a moment to run, and the test checks " +
+	overlapMsg = Wait + ": this time.Sleep lets the goroutine get under way before the next step, and the test waits for its end or its result further down, " +
+		"so the two are meant to overlap: do not wait for the goroutine's end here, which would end the overlap or hang the test. Have it " +
+		"close a channel once it is at the point the next step must meet (after its first pass, or from a hook in the code it runs), " +
+		"and wait on that%s"
+	blockedBubble = "when the goroutine blocks at that point by itself, " + goBubble
+	startStopMsg  = Wait + ": time.Sleep between Start and Stop only gives the background work a moment to run, and the test checks " +
 		"nothing of it: drop the sleep (Stop right after Start must be safe too), or wait on a signal the work gives (a first frame, " +
 		"a channel) and assert on it"
 )
@@ -139,6 +144,71 @@ func joined(fn ast.Node, lastGo, sleep token.Pos) bool {
 		return !found && (!lit || n == fn)
 	})
 	return found
+}
+
+// overlaps reports whether the function waits, after the sleep and after
+// some step that follows it, on the WaitGroup or channel of a goroutine
+// started before the sleep: the sleep makes that step and the goroutine run
+// at once, and is no wait for the goroutine's result.
+func overlaps(info *types.Info, fn ast.Node, sleep *ast.CallExpr) bool {
+	signals, step, found := map[types.Object]bool{}, token.NoPos, false
+	waits := func(e ast.Expr, at token.Pos) {
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		found = found || ok && signals[info.Uses[id]] && step.IsValid() && step < at
+	}
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return n == fn
+		case *ast.DeferStmt:
+			return false
+		case *ast.GoStmt:
+			if n.Pos() < sleep.Pos() {
+				addSignals(info, n, signals)
+			}
+			return false
+		case *ast.SelectStmt:
+			for _, s := range n.Body.List {
+				ast.Inspect(s.(*ast.CommClause), func(c ast.Node) bool {
+					if u, ok := c.(*ast.UnaryExpr); ok && u.Op == token.ARROW {
+						waits(u.X, n.Pos())
+					}
+					return true
+				})
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.ARROW && n.Pos() > sleep.End() {
+				waits(n.X, n.Pos())
+			}
+		case *ast.CallExpr:
+			sel, isSel := n.Fun.(*ast.SelectorExpr)
+			switch {
+			case n.Pos() < sleep.Pos() && startsGo(n):
+				addSignals(info, n, signals)
+			case n.Pos() <= sleep.Pos():
+			case isSel && sel.Sel.Name == "Wait" && len(n.Args) == 0:
+				waits(sel.X, n.Pos())
+			case !step.IsValid():
+				step = n.Pos()
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// addSignals adds each channel and sync.WaitGroup that n, the start of a
+// goroutine, names.
+func addSignals(info *types.Info, n ast.Node, signals map[types.Object]bool) {
+	ast.Inspect(n, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if v, ok := info.Uses[id].(*types.Var); ok {
+				_, isChan := v.Type().Underlying().(*types.Chan)
+				signals[v] = isChan || strings.HasSuffix(types.TypeString(v.Type(), nil), "sync.WaitGroup")
+			}
+		}
+		return true
+	})
 }
 
 // secondWords say, in a comment on a sleep, that it waits for a coarse

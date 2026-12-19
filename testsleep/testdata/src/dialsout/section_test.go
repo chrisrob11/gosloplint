@@ -13,7 +13,7 @@ func TestApplyContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
 	go func() { errc <- Section{}.Apply(ctx) }()
-	time.Sleep(50 * time.Millisecond) // want `wait: time.Sleep after starting a goroutine .* and wait on that\. When it waits for a state`
+	time.Sleep(50 * time.Millisecond) // want `wait: this time.Sleep lets the goroutine get under way .* and wait on that$`
 	cancel()
 	if err := <-errc; err == nil {
 		t.Fatal("no error")

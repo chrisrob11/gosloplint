@@ -12,7 +12,9 @@
 //     !ready() { ... }): add a deadline, or use require.Eventually; in a
 //     goroutine, where t.Fatal cannot run, report through a channel;
 //   - wait: a sleep after the function started a goroutine, waiting for
-//     its result: wait on a channel or sync.WaitGroup, or use synctest;
+//     its result: wait on a channel or sync.WaitGroup, or use synctest. When
+//     the function waits for its end further down, the sleep makes the two
+//     overlap, and the goroutine is to say that it is under way;
 //   - fake-latency: one inside a method or an HTTP handler or round tripper
 //     (a func taking an *http.Request or http.ResponseWriter), where a fake
 //     simulates latency. Every test that uses the fake then waits in real
@@ -115,9 +117,10 @@ var Analyzer = &analysis.Analyzer{
 // Messages. An %s takes what bubble adds: the offer of synctest.Test, only
 // where the test may use it.
 const (
-	waitMsg = "time.Sleep waits a fixed time, not for the condition, so the test is slow when it passes and flaky on a loaded machine: " +
+	waitMsg = "time.Sleep waits a fixed time, not for the condition, so the test is slow and, on a loaded machine, flaky: " +
 		"poll the condition with a deadline (a loop on time.Now, or require.Eventually where the module already uses testify), or wait on a " +
-		"channel or sync.WaitGroup the code signals%s. When the test cannot see that state, " + seam + ". " + notHappen
+		"channel or sync.WaitGroup the code signals%s. When the test cannot see that state, " + seam + ". " + notHappen +
+		". When the delay is the scenario (slow work, a peer held open), keep it in a named constant"
 	pollMsg = Poll + ": time.Sleep in a retry loop with no deadline: if the condition never holds, the test hangs until go test's timeout " +
 		"kills it, with no message saying what it waited for. Bound the loop with a deadline " +
 		"(deadline := time.Now().Add(5 * time.Second); for time.Now().Before(deadline) { ... }) and t.Fatal after it, " +
@@ -296,6 +299,10 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		return
 	}
 	if startedGoroutine(stack, call.Pos()) {
+		if overlaps(info, innermostFunc(stack), call) {
+			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Wait, Message: fmt.Sprintf(overlapMsg, bubble(pass, stack, blockedBubble))})
+			return
+		}
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Wait, Message: fmt.Sprintf(goMsg, bubble(pass, stack, goBubble))})
 		return
 	}
@@ -703,7 +710,12 @@ func loopAround(info *types.Info, stack []ast.Node) loopKind {
 	kind := noPoll
 	for i := len(stack) - 1; i >= 0; i-- {
 		switch n := stack[i].(type) {
-		case *ast.FuncLit, *ast.FuncDecl:
+		case *ast.FuncLit:
+			if kind == unbounded && givenATimeout(info, stack[:i], n) {
+				return bounded
+			}
+			return kind
+		case *ast.FuncDecl:
 			return kind
 		case *ast.ForStmt:
 			c := n.Post != nil || countsInBody(info, n)
@@ -720,6 +732,26 @@ func loopAround(info *types.Info, stack []ast.Node) loopKind {
 		}
 	}
 	return kind
+}
+
+// givenATimeout reports whether lit is handed, with a duration, to a function
+// that runs it: ExecuteWithTimeout(t, 10*time.Second, func() { ... }) bounds
+// every loop in it. time.AfterFunc's duration is when lit starts.
+func givenATimeout(info *types.Info, above []ast.Node, lit *ast.FuncLit) bool {
+	if len(above) == 0 {
+		return false
+	}
+	call, ok := above[len(above)-1].(*ast.CallExpr)
+	if !ok || call.Fun == lit {
+		return false
+	}
+	if fn := callee(info, call); fn == nil || fn.Pkg() != nil && fn.Pkg().Path() == "time" {
+		return false
+	}
+	return slices.ContainsFunc(call.Args, func(a ast.Expr) bool {
+		t := info.TypeOf(a)
+		return t != nil && types.TypeString(t, nil) == "time.Duration"
+	})
 }
 
 // countsInBody reports whether loop counts its tries in its body: its

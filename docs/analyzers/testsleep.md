@@ -23,7 +23,10 @@ Reported, each under the check whose fix fits it:
   time for that goroutine's result. A goroutine the function has already
   joined (a `Wait()` call, or a receive `<-done` as a statement, after the
   last `go`) is not what the sleep waits for, and the sleep is judged as
-  if no goroutine were started. Also a sleep between `x.Start...()` and
+  if no goroutine were started. One the function waits for further down,
+  after a step of its own (`time.Sleep(d); cancel(); <-done`), has a message
+  of its own: the sleep makes the two overlap, so a wait for the goroutine's
+  end in its place would end the overlap or hang. Also a sleep between `x.Start...()` and
   `x.Stop()` or `x.Close()` on one receiver, the last two statements of
   their block: a smoke test that the two
   run, which the sleep makes no surer (drop it, or wait on a signal the
@@ -108,6 +111,9 @@ the behaviour under test:
   `return`, or a call in its condition, `i < 50 && !ready()`). The count is
   the deadline. A counted loop that never leaves early paces an action, and
   is still the core case;
+- a retry loop in a function literal handed, with a `time.Duration`, to a
+  function that runs it (`ExecuteWithTimeout(t, 10*time.Second, func() {
+  ... })`): the loop has that deadline;
 - the pace of a load loop: a `for` with no condition, in a goroutine, that
   calls the code and leaves only when that call fails or its context ends
   (`g.Go(func() error { for { put(); time.Sleep(d) } })`), and the pace of a
@@ -180,6 +186,10 @@ something end before the test returns (a goroutine, a child process), wait
 for that itself (the code's `Stop`, a channel, `wg.Wait`, `cmd.Wait`).
 Otherwise delete it.
 
+When the sleep waits for nothing, and is the scenario itself (slow work the
+test simulates, a peer that holds its connection open), keep it, in a constant
+whose name says so.
+
 When the delay is the thing under test (a timeout, a TTL, a debounce), run
 the test in a synctest bubble (Go 1.25), where the sleep costs nothing:
 
@@ -239,6 +249,27 @@ err := probe.Wait(ctx)
 ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 defer cancel()
 err := probe.Wait(ctx)
+```
+
+### `wait`
+
+Wait on what the goroutine signals. Where the test waits for its end further
+down, the sleep only gives it time to get under way: have it say so, and keep
+the later wait.
+
+```go
+// Before: on a slow machine the publisher has not begun when we subscribe.
+wg.Go(func() { h.publish(500) })
+time.Sleep(time.Millisecond)
+sub := h.subscribe()
+wg.Wait()
+
+// After: the subscribe surely lands among the events.
+begun := make(chan struct{})
+wg.Go(func() { h.publish(1); close(begun); h.publish(499) })
+<-begun
+sub := h.subscribe()
+wg.Wait()
 ```
 
 ### `window`
