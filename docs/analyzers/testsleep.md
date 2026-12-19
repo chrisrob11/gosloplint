@@ -50,8 +50,23 @@ Reported, each under the check whose fix fits it:
   timestamp, creation time) or it sits between statements making an
   `older` and a `newer` value. Any other sleep of a second is the core
   case;
+- `window`: a sleep before a check that passes while nothing has happened:
+  within the four statements after it, an atomic count that fails the test
+  when it is not 0 or over a bound, an atomic flag that fails it when set,
+  or a `select` that fails it when a channel delivers and goes on by
+  `default`. Polling such a check would pass at once, and on a slow machine
+  the sleep passes whatever the code does;
 - any other sleep in a test or test helper (the core case, with no
-  category): wait for the condition, not for a fixed time.
+  category): wait for the condition, not for a fixed time. One that is the
+  last statement of a test, with nothing checked after it, is told to wait
+  for what it lets end, or to go.
+
+`synctest` is offered only where it can work as far as the package shows:
+the file's Go version (its build constraint's, else `go.mod`'s) is 1.25 or
+later, and neither the test nor a test helper it calls opens a socket, runs a
+process or opens a database. Each offer carries the precondition: everything
+the test calls must stay in memory. When the package's own code dials out or
+runs a process, the message names that call and puts the fakes first.
 
 Not reported, because each is already the idiomatic form, or the sleep is
 the behaviour under test:
@@ -79,11 +94,21 @@ the behaviour under test:
 - a loop counting its tries in its body (`for attempt < 3 { ...; attempt++ }`)
   that leaves when the condition holds: a bounded poll like a counted
   `for`;
-- a sleep in a fake's method whose duration is read from a field of the
-  fake, directly or through locals (`time.Sleep(m.commitDelay)`): the delay
-  is already the opt-in field the fix asks for, zero unless a test sets it;
+- a sleep in a fake whose duration is read from a struct field, a
+  parameter, or a local of the test around it, directly or through locals
+  (`time.Sleep(m.commitDelay)`, `newServer(t, delay)`): the delay is already
+  the setting the fix asks for;
+- a sleep over a window the test measures: `time.Now()` is read in the
+  statement before it and `time.Since` of that shortly after, so what is
+  checked scales with the time that really passed;
+- a sleep for a part of a timeout the test itself gave the code
+  (`h.idle = idleTimeout`, then `time.Sleep(idleTimeout / 2)`), where the
+  test cannot use synctest: the delay is already that setting;
 - a bare `for { time.Sleep(time.Hour) }`: a helper process parking its main
   goroutine with a timer pending, which waits for nothing;
+- a sleep that ends a test run only when an environment variable asks for it
+  (its body reads the variable, and an `if` returns or skips): a child
+  process another test starts and kills, which the sleep keeps alive;
 - a sleep in a function taking a `*testscript.TestScript`: it implements a
   script's `sleep` command, whose waiting is what the script asked for;
 - outside a loop, a goroutine or a fake, a sleep in a test that runs only
@@ -117,8 +142,13 @@ go func() { worker.Run(); close(done) }()
 <-done
 ```
 
+A sleep that is the last statement of a test checks nothing. If it lets
+something end before the test returns (a goroutine, a child process), wait
+for that itself (the code's `Stop`, a channel, `wg.Wait`, `cmd.Wait`).
+Otherwise delete it.
+
 When the delay is the thing under test (a timeout, a TTL, a debounce), run
-the test in a synctest bubble, where the sleep costs nothing:
+the test in a synctest bubble (Go 1.25), where the sleep costs nothing:
 
 ```go
 // Before: the test really waits for the lease to expire.
@@ -134,6 +164,58 @@ synctest.Test(t, func(t *testing.T) {
 	require.False(t, store.Held("issue-1"))
 })
 ```
+
+Everything a bubble's test calls must stay in memory. A goroutine blocked on
+real I/O (a socket, a process, a file watch) is not durably blocked, so the
+bubble's clock stops and the test hangs until `go test`'s timeout. Look past
+the test: code that falls back to a real client when a field is nil dials out
+from a test that opens no socket itself, and may do so only on the machine
+where something answers. Fake every such dependency first:
+
+```go
+// Before: Metadata is nil, so Apply asks the real metadata service. That
+// fails at once on a laptop; on a cloud CI runner it answers, its
+// keep-alive connection waits on the network, and the bubble hangs.
+synctest.Test(t, func(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	errc := make(chan error, 1)
+	go func() { errc <- Section{}.Apply(ctx) }()
+	synctest.Wait()
+	cancel()
+	...
+})
+
+// After: the fake the file's other tests use keeps it all in memory.
+	go func() { errc <- Section{Metadata: fakeMetadata}.Apply(ctx) }()
+```
+
+### `window`
+
+The check after the sleep holds from the start, so there is nothing to
+poll. Send a later event down the same path and wait for that one: the
+earlier one has then been dealt with, however slow the machine.
+
+```go
+// Before: passes on a slow machine whatever the planner does.
+task.NotifyDone(ignored)
+time.Sleep(150 * time.Millisecond)
+if n := calls.Load(); n != 0 {
+	t.Fatalf("an ignored wake ran the planner %d times", n)
+}
+
+// After: once the second event is handled, the first one was too.
+task.NotifyDone(ignored)
+task.NotifyOOB(callback)
+waitFor(t, sawOOB.Load)
+if n := calls.Load(); n != 1 {
+	t.Fatalf("planner ran %d times, want once, for the callback", n)
+}
+```
+
+In memory, `synctest.Test` does it without a second event: after
+`time.Sleep` or `synctest.Wait` in the bubble, every goroutine has run as
+far as it can. When the count should instead come down to the value
+checked, poll it with a deadline.
 
 ### `poll`
 
@@ -268,9 +350,10 @@ newer := writeSession(t, "b", base.Add(time.Second))
 ### `fake-latency`
 
 When the delay is the scenario (a handler that must fail after a slow
-start, an answer that comes within a grace period), run the test inside
-`synctest.Test`, where the sleep is instant and exact, or make the delay a
-field of the fake that only the tests needing it set. Blocking on the
+start, an answer that comes within a grace period), make the delay a field
+or a parameter that only the tests needing it set, as short as they can
+bear, or run the test inside `synctest.Test` when it all stays in memory,
+which an `httptest.Server` does not. Blocking on the
 request's context would hang such a test, since nothing cancels it. When
 the fake only has to hold until the caller gives up or the test lets it go,
 block instead. A handler whose sleep names a timeout

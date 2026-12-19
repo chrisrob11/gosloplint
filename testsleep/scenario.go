@@ -17,11 +17,11 @@ import (
 
 const (
 	scenarioMsg = FakeLatency + ": the delay is the scenario (a deadline or a TTL to run out), so the test waits it out in real time and " +
-		"races it: when only Go's clock judges it, run the test inside synctest.Test, where the sleep is instant and exact; " +
-		"when something else judges it (a database's clock, a server), make the duration a setting the test sets to milliseconds, " +
-		"or give the code a now the test moves; for a context that has already expired, set a past deadline " +
+		"races it: make the duration a setting the test sets to milliseconds, or give the code a now func the test moves%s; " +
+		"for a context that only has to be expired already, set a past deadline " +
 		"(context.WithDeadline(ctx, time.Now().Add(-time.Second))) and drop the sleep"
-	secondMsg = Timestamp + ": a time.Sleep of just over a second only lets a clock of one-second resolution (a file's mtime, " +
+	scenarioBubble = "when only Go's clock judges it, run the test inside synctest.Test, where the sleep is instant and exact"
+	secondMsg      = Timestamp + ": a time.Sleep of just over a second only lets a clock of one-second resolution (a file's mtime, " +
 		"a DATETIME column, Unix seconds) tick between two steps, so the test spends a second each run: set the times the code " +
 		"compares explicitly (a timestamp field, a now func the test controls, os.Chtimes for a file)"
 	startStopMsg = Wait + ": time.Sleep between Start and Stop only gives the background work a moment to run, and the test checks " +
@@ -44,6 +44,36 @@ func namesDeadline(call *ast.CallExpr) bool {
 					return strings.HasPrefix(strings.ToLower(word), w)
 				})
 			}
+		}
+		return !found
+	})
+	return found
+}
+
+// setsTheCode reports whether the sleep's duration reads a local that the
+// test also uses elsewhere than in a sleep (h.tcpTimeout = idleTimeout): the
+// test gave the code that timeout, and the sleep is a part of it.
+func setsTheCode(info *types.Info, stack []ast.Node, call *ast.CallExpr) bool {
+	top := topFunc(stack)
+	if top == nil {
+		return false
+	}
+	names := map[types.Object]bool{}
+	ast.Inspect(call.Args[0], func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if obj := info.Uses[id]; obj != nil && obj.Pos() > top.Pos() && obj.Pos() < top.End() {
+				names[obj] = true
+			}
+		}
+		return true
+	})
+	found := false
+	ast.Inspect(top.Body, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok && isSleep(info, c) {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok && names[info.Uses[id]] {
+			found = true
 		}
 		return !found
 	})
