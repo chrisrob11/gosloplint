@@ -89,3 +89,10 @@ func A9() {
 	_ = 1
 	_ = 0 // trailing comments are code
 }
+
+// Carry copies the fields a save keeps. From magpie: a comment after code
+// on its line is that line's why, in no count and not a step to cut.
+func Carry() {
+	_ = 0 // picked in an agent's row (#1003)
+	_ = 0 // set on its own (checkin-at)
+}

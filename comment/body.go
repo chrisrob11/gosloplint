@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/chrisrob11/gosloplint/internal/camel"
 )
 
 // stmtList is one list of statements in a function body: a block's, or a
@@ -122,7 +124,7 @@ func owners(f *ast.File) map[token.Pos]owner {
 
 // pastStory matches the words of a comment that recounts how the code came
 // to be: "the previous code", "it used to", "this fixes the bug".
-var pastStory = regexp.MustCompile(`(?i)\b(?:the (?:previous|old|original|earlier|former) (?:code|implementation|version|approach|behaviou?r|logic)|` +
+var pastStory = regexp.MustCompile(`(?i)\b(?:the (?:previous|old|original|earlier|former) (?:code|implementation|approach|behaviou?r|logic)|` +
 	`previously,? (?:we|it|this|the code)|(?:we|it|this|the code) used to|(?:this|it) (?:fixes|fixed) (?:a|the) (?:bug|regression)|` +
 	`before (?:this|the) (?:fix|change))\b`)
 
@@ -171,7 +173,7 @@ func bodyFix(fset *token.FileSet, f *ast.File, lists []stmtList, owned map[token
 	case top && o.decl != nil && o.decl.Recv == nil && o.decl.Name.Name == "main":
 		return fix{BodyDoc, "it opens main: a command's documentation belongs in its package doc, or in the doc of the file it is about; " +
 			"move it there and keep main for code"}, true
-	case top && o.decl != nil && (o.decl.Doc == nil || next[len(next)-1] == l.list[len(l.list)-1]):
+	case top && o.decl != nil && (o.decl.Doc == nil || next[len(next)-1] == l.list[len(l.list)-1]) && !aboutFirst(cg, next):
 		return fix{BodyDoc, fmt.Sprintf("it opens %s and explains the whole function: move what a caller needs into %[1]s's doc comment, "+
 			"and cut what narrates the lines below", o.decl.Name.Name)}, true
 	}
@@ -186,6 +188,66 @@ func bodyFix(fset *token.FileSet, f *ast.File, lists []stmtList, owned map[token
 	return fix{Body, "a long explanation above several statements says the code wants a name; " + extract +
 		", and cut what narrates the next lines"}, true
 }
+
+// aboutFirst reports whether cg, opening a function, is the why of its
+// first lines rather than the function's doc: the first statement branches
+// on a name the comment uses (the dynamic upstream it explains), or the
+// comment orders two reads (first, before, after) whose names, two or more,
+// it uses. Moved into the doc it would lose the lines it is about.
+func aboutFirst(cg *ast.CommentGroup, next []ast.Stmt) bool {
+	text := strings.ToLower(cg.Text())
+	used := map[string]bool{}
+	for _, w := range commentWord.FindAllString(text, -1) {
+		w = strings.TrimSuffix(w, "'s")
+		used[w], used[strings.TrimSuffix(w, "s")] = true, true
+	}
+	var cond ast.Node
+	switch s := next[0].(type) {
+	case *ast.IfStmt:
+		cond = s.Cond
+	case *ast.SwitchStmt:
+		cond = s.Tag
+	}
+	if cond != nil && len(namesOf(cond, used)) > 0 {
+		return true
+	}
+	if !orderWord.MatchString(text) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, s := range next[:min(2, len(next))] {
+		for w := range namesOf(s, used) {
+			seen[w] = true
+		}
+	}
+	return len(seen) >= 2
+}
+
+// namesOf is the words of four letters or longer of the names n uses that
+// are in used.
+func namesOf(n ast.Node, used map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	if n == nil {
+		return out
+	}
+	ast.Inspect(n, func(x ast.Node) bool {
+		if id, ok := x.(*ast.Ident); ok {
+			for _, w := range camel.Words(id.Name) {
+				if w = strings.ToLower(w); len(w) >= 4 && used[w] {
+					out[w] = true
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// commentWord matches a word of a comment, with its possessive.
+var commentWord = regexp.MustCompile(`[a-z]+(?:'s)?`)
+
+// orderWord matches a comment saying in what order statements run.
+var orderWord = regexp.MustCompile(`\b(?:first|before|after|order)\b`)
 
 // nestedStmts counts the statements s holds, blocks aside: a guard
 // `if !ok { return }` holds one, `if err := f(); err != nil { return err }`

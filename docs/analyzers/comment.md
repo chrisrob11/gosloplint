@@ -50,7 +50,15 @@ Checks:
   explains the whole function: the function has no doc comment, or the
   block sits above every statement of the body. It belongs in the
   function's doc comment. One opening `main` is the command's
-  documentation, which belongs in the package doc.
+  documentation, which belongs in the package doc. Not `body-doc`: a block
+  that is the why of the first lines rather than of the function, where
+  the first statement branches on a name the comment uses (caddy's "dynamic
+  upstreams are tracked in a separate map" above `if dynamic`), or the
+  comment says in what order two statements run (first, before, after,
+  order) and uses two names or more of the first two (magpie's "the move's
+  state goes first" above `moving := moveState()`). Moved into the doc it
+  would lose the lines it is about; it falls to `body-why` or `body`, by
+  what sits below it.
 
 - `body-why`: a long block with nothing below it to extract: inside a
   composite literal (a test table, a struct value) or another expression;
@@ -60,8 +68,10 @@ Checks:
   its why.
 
 - `body-history`: a long block in a body that recounts history: "the
-  previous code", "it used to", "this fixes the bug", "before this fix".
-  The story goes to the commit message.
+  previous code", "the old implementation", "it used to", "this fixes the
+  bug", "before this fix". The story goes to the commit message. "The old
+  version" is not history: it is as often a value the code reads (the
+  version a package manager records) as the code's past.
 
 - `narrates`: three or more comments in a row in one block of a function
   body, each one line directly above the statement it names, that open with
@@ -80,7 +90,9 @@ Checks:
   20% of those comments and its code lines, in its non-test, non-generated
   files. Doc comments, field docs and section comments are in no count: an
   API or schema package is rightly doc-heavy, and narration lives in bodies.
-  A line with code and a trailing comment is code. A header (a license, a
+  A line with code and a trailing comment is code, and its comment is not
+  named as narration to cut: it is the why of its own line (a field copied
+  "(#1003)"). A header (a license, a
   copyright or SPDX notice) is in no count either. A package under 100 such
   lines is not held to it. It is reported once, on the package clause of the
   file with the most comment lines in bodies, preferring a file that

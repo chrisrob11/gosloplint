@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"encoding/json"
+	"example.com/other"
 	"strconv"
 )
 
@@ -154,4 +155,17 @@ func local() {
 	_ = get()
 	put := func() any { return 2 }
 	register(put)
+}
+
+// doArithmetic backs a template func: its result is an int64, a float64 or
+// a string by its inputs, so any is its type. From hugo's tpl/math.
+func doArithmetic(inputs []any, op rune) (value any, err error) {
+	value = inputs[0]
+	for i := 1; i < len(inputs); i++ {
+		value, err = other.DoArithmetic(value, inputs[i], op)
+		if err != nil {
+			return
+		}
+	}
+	return
 }

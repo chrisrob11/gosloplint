@@ -108,8 +108,10 @@ into a field of the interface's type, as a fake clientset is); another
 concrete type the package's code converts to it (returns, passes, assigns
 or stores as it, `return mcphttp.New(...)`); and, for an exported
 interface, a type in another package of the module, its tests included,
-that embeds it (a test decorator) or, in a package importing this one,
-has its methods by name.
+that embeds it (a test decorator) or has its methods by name: in a
+package importing this one, or, for an interface of three methods or
+more, in any package (a recorder mock built for the interface without
+importing it, as etcd's `mockstorage.StorageRecorder` is for `Storage`).
 
 Not reported, because it is idiomatic Go:
 
@@ -161,6 +163,20 @@ Not reported, because it is idiomatic Go:
   lookup returns what it holds;
 - an `any` parameter the function type-asserts, or reassigns, before
   returning it: a walk over a decoded JSON tree;
+- an `any` result of a function taking an `any`, `[]any` or `...any`
+  parameter whose returns steer cannot follow (Hugo's
+  `doArithmetic(inputs []any) (value any, err error)`, backing template
+  functions whose result is an int64, a float64 or a string by their
+  inputs): a door for dynamic values, its result type decided by what it
+  is given; and an `any` result of a method declared in a test file on a
+  type declared in one (`countMethod.Count() any`), a fixture whose
+  signature is what the test exercises, often through reflection;
+- for `alias` and `twin-wrapper`, a fork of the standard library (a package
+  half of whose files carry the Go Authors' copyright, a file that does,
+  or one under a `go_templates` directory), which keeps upstream's names;
+  and a forwarder whose body holds a comment saying why it keeps its own
+  name (Go's `HasGoRun`: "for now, having go run and having go build are
+  the same"), two capabilities that may part;
 - values of two or more concrete types, as `image.Decode`, `net.Listen` and
   `json.Decoder.Token` return: the interface or `any` is the only type they
   share;

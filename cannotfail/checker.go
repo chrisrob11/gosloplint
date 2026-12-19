@@ -195,7 +195,7 @@ func (c *checker) callFails(call *ast.CallExpr) bool {
 			}
 			return failMethods[fn.Name()]
 		}
-		if c.isAssertFunc(callee) {
+		if c.isAssertFunc(callee) || testingLikeCall(info, call, callee) {
 			return true
 		}
 		if pkg := callee.Pkg(); pkg != nil && exits[pkg.Path()+"."+callee.Name()] {
@@ -217,6 +217,35 @@ func (c *checker) callFails(call *ast.CallExpr) bool {
 		return !lit
 	}
 	return c.handsTesting(call)
+}
+
+// testingLikeCall reports whether call is a fail method (Errorf, Fatal,
+// FailNow, ...) of a value of an interface shaped like testing.TB: one
+// with FailNow and Errorf or Fatalf, as a package's own TB interface,
+// which helpers take so they work under testing and its own harness. A
+// logger's Errorf, on an interface with no FailNow, fails nothing.
+func testingLikeCall(info *types.Info, call *ast.CallExpr, callee *types.Func) bool {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || !failMethods[callee.Name()] {
+		return false
+	}
+	t := info.TypeOf(sel.X)
+	if t == nil {
+		return false
+	}
+	iface, ok := t.Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	has := func(name string) bool {
+		for m := range iface.Methods() {
+			if m.Name() == name {
+				return true
+			}
+		}
+		return false
+	}
+	return has("FailNow") && (has("Errorf") || has("Fatalf"))
 }
 
 // mustName reports whether name is Must or must followed by an upper-case

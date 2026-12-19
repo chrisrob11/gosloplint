@@ -27,12 +27,19 @@ Checks:
   call handed a testing value (or a struct holding one) outside the
   package, a call through a function value, and a testing value stored,
   returned or sent, so a fake holding `t` is never mistaken for silence.
+  A deferred call is followed like any other (`defer afterTest(t)`), and a
+  fail method (`Errorf`, `Fatal`, `FailNow`, ...) called on a value of an
+  interface shaped like `testing.TB`, one with `FailNow` and `Errorf` or
+  `Fatalf`, counts as failing: a package's own `TB` interface, which its
+  helpers take so they also run under its own harness. A logger's `Errorf`,
+  on an interface with no `FailNow`, does not.
   A call of a function or method named `Must` or `must` followed by an
   upper-case letter (`MustSave`, `regexp.MustCompile`) counts as failing:
   by Go convention it panics when it fails, and a panic fails the test. A
   `Must` helper declared in a `_test.go` file is judged by its body
   instead. A test whose whole body is compile-time interface checks
-  (`var _ FS = OsFs{}`, `var _ I = (*T)(nil)`) gets its own message: the
+  (`var _ FS = OsFs{}`, `var _ I = (*T)(nil)`), `t.Parallel()` and
+  `t.Helper()` aside, gets its own message: the
   build makes the check whether the test runs or not. A test whose whole
   body is compile-time assertions of which some are not interface checks
   (`var _ func(string) (string, error) = FetchID`) is not reported: it is

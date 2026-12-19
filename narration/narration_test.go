@@ -26,7 +26,7 @@ func TestWarnsign(t *testing.T) {
 // three checks, each with its own fix; "for now" about the program's state
 // is none of them.
 func TestHedge(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), narration.Analyzer, "hedge")
+	analysistest.Run(t, analysistest.TestData(), narration.Analyzer, "hedge", "staletodo")
 }
 
 // TestRestate: an exported name keeps its doc, so its finding asks for

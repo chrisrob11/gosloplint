@@ -13,7 +13,7 @@ import (
 )
 
 func TestForwarders(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "forward")
+	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "forward", "forward/go_templates/testenv")
 }
 
 func TestReturnChecks(t *testing.T) {

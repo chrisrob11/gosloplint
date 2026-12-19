@@ -107,7 +107,14 @@ Checks:
   an `http.ResponseWriter`, yet never fails (no panic, no non-nil error, no
   `http.Error`, no status of 400 or more), says a stub must fail until it
   is written: a handler answering 200 `{"removed":0}` tells every caller the
-  work was done.
+  work was done. A `TODO: ... not yet implemented` at the top of a file
+  whose functions are written is stale, and the message says to delete it
+  or name what is still missing. Not reported: `simplified version of X`
+  documenting a function whose body is one call (`DownloadFileSimple`
+  filling in `DownloadFile`'s options), a wrapper that cuts no corner; and
+  `not yet implemented` above a call that skips the test (`t.Skip`, a
+  `skipIfNoServer` helper) within three lines, which says why the test
+  skips, a fact about the product.
 
 - `temporary`: a comment that says the code will change, with nothing
   tracking what ends it: `for now`, `temporary workaround` (or hack, fix,

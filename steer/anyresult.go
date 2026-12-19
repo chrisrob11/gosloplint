@@ -103,9 +103,14 @@ func (c *checker) anyResult(rc resultCtx, res ast.Expr, pos int) {
 		c.interfaceAny(rc, res, typ, pos)
 		return
 	}
+	if c.testFixtureMethod(rc) {
+		return
+	}
 	vals, nils, ok := funcBody{c, rc.ft, rc.body}.returns(pos, rc.n)
 	if !ok {
-		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyBare, site, typ))
+		if !c.takesAny(rc.ft) {
+			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyBare, site, typ))
+		}
 		return
 	}
 	switch v, how := verdict(vals); how {
@@ -713,4 +718,49 @@ func quoteKeys(keys []string) string {
 		out = append(out, strconv.Quote(k))
 	}
 	return strings.Join(out, ", ")
+}
+
+// takesAny reports whether ft has a parameter of type any, []any or
+// ...any: a door for dynamic values, as a function backing a template
+// func is (Hugo's doArithmetic(inputs []any) (any, error), whose result is
+// an int64, a float64 or a string by its inputs). What it returns is
+// decided by what it is given, and any is the type of that.
+func (c *checker) takesAny(ft *ast.FuncType) bool {
+	if ft.Params == nil {
+		return false
+	}
+	for _, f := range ft.Params.List {
+		e := f.Type
+		if el, ok := e.(*ast.Ellipsis); ok {
+			e = el.Elt
+		}
+		t := c.pass.TypesInfo.TypeOf(e)
+		if t == nil {
+			continue
+		}
+		if s, ok := t.(*types.Slice); ok {
+			t = s.Elem()
+		}
+		if iface, ok := types.Unalias(t).(*types.Interface); ok && iface.Empty() {
+			return true
+		}
+	}
+	return false
+}
+
+// testFixtureMethod reports whether rc is a method declared in a test file
+// on a type declared in a test file: a fixture whose method signature is
+// what the test exercises, often through reflection (Count() any, read by
+// an i18n plural lookup), not an API to tighten.
+func (c *checker) testFixtureMethod(rc resultCtx) bool {
+	if rc.fn == nil || rc.fn.Signature().Recv() == nil {
+		return false
+	}
+	inTest := func(p token.Pos) bool { return strings.HasSuffix(c.pass.Fset.Position(p).Filename, "_test.go") }
+	recv := rc.fn.Signature().Recv().Type()
+	if p, ok := recv.(*types.Pointer); ok {
+		recv = p.Elem()
+	}
+	named, ok := recv.(*types.Named)
+	return ok && inTest(rc.fn.Pos()) && inTest(named.Obj().Pos())
 }

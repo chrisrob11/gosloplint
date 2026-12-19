@@ -17,6 +17,7 @@ import (
 // fileLines is one file's count of comment lines and code lines.
 type fileLines struct {
 	f             *ast.File
+	src           []byte
 	comment, code int
 }
 
@@ -54,19 +55,23 @@ func density(pass *analysis.Pass, ceiling, minLines, limit int) {
 		"%s: package %s is %s comment in its function bodies (%d comment lines in bodies to %d of code), ceiling %d%%: "+
 			"start with %s, which has the most (%d lines): %s",
 		Density, pass.Pkg.Name(), percent(comment, total), comment, code, ceiling,
-		filepath.Base(pass.Fset.Position(at.f.Package).Filename), at.comment, densityFix(pass.Fset, at.f, limit))})
+		filepath.Base(pass.Fset.Position(at.f.Package).Filename), at.comment, densityFix(pass.Fset, at, limit))})
 }
 
-// densityFix says which comments in the bodies of f to cut, which to move
-// and which to keep: one-line comments that narrate the next line go; a
-// block over limit lines moves, with the code it explains, into a function
-// whose doc comment carries it, as doc comments are in no count; a short
-// why stays.
-func densityFix(fset *token.FileSet, f *ast.File, limit int) string {
+// densityFix says which comments in the bodies of fl's file to cut, which
+// to move and which to keep: one-line comments that narrate the next line
+// go; a block over limit lines moves, with the code it explains, into a
+// function whose doc comment carries it, as doc comments are in no count;
+// a short why stays. A comment after code on its line is in no count and
+// narrates nothing below: it is the why of its own line.
+func densityFix(fset *token.FileSet, fl fileLines, limit int) string {
+	f := fl.f
 	bodies := funcBodies(f)
+	srcLines := strings.Split(string(fl.src), "\n")
 	var steps, long []string
 	for _, cg := range f.Comments {
-		if !slices.ContainsFunc(bodies, func(b *ast.BlockStmt) bool { return b.Lbrace < cg.Pos() && cg.End() <= b.Rbrace }) {
+		if !slices.ContainsFunc(bodies, func(b *ast.BlockStmt) bool { return b.Lbrace < cg.Pos() && cg.End() <= b.Rbrace }) ||
+			afterCode(fset, srcLines, cg) {
 			continue
 		}
 		line := strconv.Itoa(fset.Position(cg.Pos()).Line)
@@ -88,6 +93,15 @@ func densityFix(fset *token.FileSet, f *ast.File, limit int) string {
 	out = append(out, "cut comments that restate the code or recount history, and keep short ones that say why "+
 		"(a constraint, an invariant, a security reason)")
 	return strings.Join(out, "; ")
+}
+
+// afterCode reports whether cg starts after code on its line.
+func afterCode(fset *token.FileSet, src []string, cg *ast.CommentGroup) bool {
+	p := fset.Position(cg.Pos())
+	if p.Line < 1 || p.Line > len(src) || p.Column-1 > len(src[p.Line-1]) {
+		return false
+	}
+	return strings.TrimSpace(src[p.Line-1][:p.Column-1]) != ""
 }
 
 // lines lists the first five of ns as "line a, b, c", and how many more.
@@ -173,7 +187,7 @@ func measure(fset *token.FileSet, f *ast.File, src []byte) fileLines {
 			}
 		}
 	}
-	out := fileLines{f: f}
+	out := fileLines{f: f, src: src}
 	for n := 1; n <= len(lines); n++ {
 		switch {
 		case commentLine[n]:

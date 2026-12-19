@@ -27,3 +27,9 @@ func (fakeArchive) Open(string) error { return nil }
 func useFakeArchive() {
 	archiveBucket = func() (archiveStore, bool) { return fakeArchive{}, true }
 }
+
+// countMethod is a fixture whose Count() any a plural lookup reads by
+// reflection: its signature is what the test exercises. From hugo's i18n.
+type countMethod struct{}
+
+func (countMethod) Count() any { return 32.5 }

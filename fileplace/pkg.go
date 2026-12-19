@@ -276,7 +276,8 @@ func (p *pkg) receiver() {
 // its body is built on a type of f (see buildsOn), or f is named for m.
 func (p *pkg) anotherTypesFile(f *file, typ string, m *ast.FuncDecl) string {
 	if f.namedForType(typ, p.name) || f.namedForType(m.Name.Name, p.name) || namesAWordOf(m.Name.Name, f.stem) ||
-		compounds(m.Name.Name, f.stem) || p.signatureNamesATypeOf(m, f) || p.buildsOn(m, f, typ) {
+		compounds(m.Name.Name, f.stem) || p.signatureNamesATypeOf(m, f) || p.buildsOn(m, f, typ) ||
+		p.signatureNamesWordOf(m, f) {
 		return ""
 	}
 	for _, u := range p.types {
@@ -286,6 +287,22 @@ func (p *pkg) anotherTypesFile(f *file, typ string, m *ast.FuncDecl) string {
 		}
 	}
 	return ""
+}
+
+// signatureNamesWordOf reports whether a type m's signature names, of any
+// package but the universe's, holds a word of f's name: Begin(q
+// usage.Request) in request.go.
+func (p *pkg) signatureNamesWordOf(m *ast.FuncDecl, f *file) bool {
+	found := false
+	ast.Inspect(m.Type, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && !found {
+			if tn, ok := p.pass.TypesInfo.Uses[id].(*types.TypeName); ok && tn.Pkg() != nil && namesAWordOf(id.Name, f.stem) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // namesAWordOf reports whether name holds a part of a file stem of three or

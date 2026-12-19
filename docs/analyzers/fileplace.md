@@ -66,7 +66,9 @@ more letters of the file's name (`Daemon.verbTMLPatch` in
 name read as words run together too (`Server.DeltaSecrets` in
 `deltastream.go`); one whose
 parameters or results name any type the file declares (`DB.Save(t *Task)`,
-`Registry.Fate(...) KeyFate` in `keybind_report.go` beside `KeyFate`); one
+`Registry.Fate(...) KeyFate` in `keybind_report.go` beside `KeyFate`); one whose parameters or results name a type of
+another package holding a word of the file's name (`Exporter.Begin(q
+usage.Request)` in `request.go`, starting the request it tracks); one
 whose body calls methods of a type the file declares, built on it
 (`advisoryHandoff.applyAndPush` running `git.fetch` and `git.run` of
 `advisoryGit` in `advisory_git.go`); or
