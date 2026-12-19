@@ -19,7 +19,7 @@ import (
 // "flag needs an argument: --%s"), or a sentinel returned with it
 // (tagged(ErrInvalidProfileName, "profile name cannot contain '..'"),
 // fmt.Errorf("%w: no such table", ErrSchema)). A caller matches the first
-// with errors.As and the second with errors.Is.
+// with errors.As and the second with errors.Is, unless it is Wide.
 type Carrier struct {
 	// Name is the type's or the sentinel's name.
 	Name string
@@ -28,6 +28,9 @@ type Carrier struct {
 	Pointer bool
 	// Sentinel is set for a sentinel.
 	Sentinel bool
+	// Wide is set for a sentinel returned with other texts too: errors.Is
+	// with it matches more than the text does.
+	Wide bool
 	// Text is the folded piece carried.
 	Text string
 }
@@ -37,9 +40,13 @@ type Carrier struct {
 // files are not read.
 func carriers(fset *token.FileSet, files []*ast.File, info *types.Info, pkg *types.Package, exported bool) []Carrier {
 	var out []Carrier
+	said := map[Carrier]int{} // how many calls return each with its text
+	uses := sentinelUses(fset, files, info, pkg)
 	add := func(c Carrier, s string) {
 		for _, p := range pieces(s) {
-			if c.Text = p; len(p) >= minText && !slices.Contains(out, c) && (!exported || token.IsExported(c.Name)) {
+			c.Text = p
+			said[c]++
+			if len(p) >= minText && !slices.Contains(out, c) && (!exported || token.IsExported(c.Name)) {
 				out = append(out, c)
 			}
 		}
@@ -81,6 +88,50 @@ func carriers(fset *token.FileSet, files []*ast.File, info *types.Info, pkg *typ
 			return true
 		})
 	}
+	for i, c := range out {
+		out[i].Wide = c.Sentinel && uses[c.Name] > said[c]
+	}
+	return out
+}
+
+// sentinelUses counts, for each package-level error variable of pkg, the
+// uses of it in files but those that compare an error with it (errors.Is, ==
+// and a switch's case) or print it into one that does not wrap it. Test and
+// generated files are not read.
+func sentinelUses(fset *token.FileSet, files []*ast.File, info *types.Info, pkg *types.Package) map[string]int {
+	out := map[string]int{}
+	compared := map[ast.Expr]bool{}
+	for _, f := range files {
+		if ast.IsGenerated(f) || testapi.IsTestFile(fset, f) {
+			continue
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				fn, ok := typeutil.Callee(info, n).(*types.Func)
+				switch {
+				case !ok:
+				case fn.FullName() == "errors.Is" && len(n.Args) == 2:
+					compared[n.Args[1]] = true
+				case stdBuilder(fn) && !wraps(info, n):
+					for _, a := range n.Args {
+						compared[a] = true
+					}
+				}
+			case *ast.BinaryExpr:
+				compared[n.X], compared[n.Y] = true, true
+			case *ast.CaseClause:
+				for _, e := range n.List {
+					compared[e] = true
+				}
+			case *ast.Ident:
+				if v, ok := info.Uses[n].(*types.Var); ok && v.Pkg() == pkg && v.Parent() == pkg.Scope() && !compared[n] {
+					out[v.Name()]++
+				}
+			}
+			return true
+		})
+	}
 	return out
 }
 
@@ -108,11 +159,8 @@ func receiverCarrier(fd *ast.FuncDecl) (Carrier, bool) {
 // fmt.Errorf and its format wraps nothing (no %w), as errors.Is would then
 // never find the sentinel.
 func sentinelArg(info *types.Info, pkg *types.Package, fn *types.Func, call *ast.CallExpr) string {
-	if stdBuilder(fn) {
-		tv := info.Types[call.Args[0]]
-		if tv.Value == nil || !strings.Contains(constant.StringVal(tv.Value), "%w") {
-			return ""
-		}
+	if stdBuilder(fn) && !wraps(info, call) {
+		return ""
 	}
 	name := ""
 	for _, a := range call.Args {
@@ -127,6 +175,12 @@ func sentinelArg(info *types.Info, pkg *types.Package, fn *types.Func, call *ast
 		name = v.Name()
 	}
 	return name
+}
+
+// wraps reports whether call, of fmt.Errorf, has a %w in its format.
+func wraps(info *types.Info, call *ast.CallExpr) bool {
+	tv := info.Types[call.Args[0]]
+	return tv.Value != nil && strings.Contains(constant.StringVal(tv.Value), "%w")
 }
 
 // carriedBy is, for text matched in the error src, the one error type or
@@ -159,6 +213,10 @@ func (e *env) carriedBy(src, text string, qual func(*types.Package) string) stri
 		}
 		found = append(found, name)
 		switch {
+		case c.Wide:
+			match = fmt.Sprintf("%s is returned with this text, but with others too, so errors.Is with it would match more: keep the text match, "+
+				"in one named helper, until this case has an error of its own: a sentinel returned beside %s (fmt.Errorf with two %%w), "+
+				"or a code in the reply where the error comes from another process", name, name)
 		case c.Sentinel:
 			match = fmt.Sprintf("%s is returned with this text; match it with errors.Is(%s, %s)", name, src, name)
 		case c.Pointer:

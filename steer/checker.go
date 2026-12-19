@@ -26,7 +26,9 @@ const (
 	msgOneConcrete = "%s returns the interface %s, but every return statement returns %s: %s%s. " +
 		"The interface hides nothing and costs callers a type assertion; a caller that needs it declares it where it accepts one"
 	msgSoleImpl = "%s returns the interface %s, which only %s implements in this package: %s%s, " +
-		"and declare the interface where a caller accepts it, once there is a second implementation"
+		"and declare the interface where a caller accepts it, once there is a second implementation%s"
+	msgLibrary = ". Other modules can import this package: if it is a library they use, the change breaks their code, " +
+		"so keep the interface and say that in a //gosloplint:ignore steer:sole-implementation"
 	msgRecursion = "%s %s with no depth bound: a stack overflow is fatal and cannot be recovered. " +
 		"Thread a depth parameter and return an error past a limit before descending"
 )
@@ -80,7 +82,8 @@ type checker struct {
 // label, type, body (nil for an interface method), its object (nil for a
 // literal), what its callers call (its object, or the variable a literal
 // is assigned to), its doc comment, the interface declaring it when it is
-// an interface method, and its number of results.
+// an interface method, its number of results, and whether it is a literal
+// called where it stands.
 type resultCtx struct {
 	site  string
 	ft    *ast.FuncType
@@ -90,6 +93,9 @@ type resultCtx struct {
 	doc   *ast.CommentGroup
 	owner *types.Named
 	n     int
+	// inPlace is set for func() map[string]any { ... }(): a map literal
+	// with conditions in it.
+	inPlace bool
 }
 
 func newChecker(pass *analysis.Pass, s Settings) *checker {
@@ -183,7 +189,7 @@ func (c *checker) results(ft *ast.FuncType, stack []ast.Node) {
 			rc.obj = fn
 		}
 	case body != nil:
-		rc.obj = c.litVar(stack)
+		rc.obj, rc.inPlace = c.litVar(stack), calledInPlace(stack)
 	}
 	if body == nil {
 		if !interfaceMethod(stack) {
@@ -216,6 +222,16 @@ func (c *checker) results(ft *ast.FuncType, stack []ast.Node) {
 		return
 	}
 	c.oneConcrete(rc, iface, decl, ifacePos)
+}
+
+// calledInPlace reports whether the func literal on top of stack (its type
+// last) is called where it is written.
+func calledInPlace(stack []ast.Node) bool {
+	if len(stack) < 3 {
+		return false
+	}
+	call, ok := stack[len(stack)-3].(*ast.CallExpr)
+	return ok && ast.Node(call.Fun) == stack[len(stack)-2]
 }
 
 // litVar is the variable the func literal on top of stack (its type last)
@@ -1069,8 +1085,18 @@ func (c *checker) soleImplementation(d *ast.FuncDecl, iface ast.Expr) bool {
 	}
 	s, name := types.TypeString(impl, c.qualifier), named.Obj().Name()
 	_, nils, _ := c.concreteReturns(d.Body, 0, d.Type.Results.NumFields())
-	c.report(iface, SoleImplementation, fmt.Sprintf(msgSoleImpl, d.Name.Name, name, s, c.returnIt(impl, !exportedType(impl), named, d.Name.Name), c.forNil(impl, name, nils)))
+	library := ""
+	if c.importable() && named.Obj().Exported() {
+		library = msgLibrary
+	}
+	c.report(iface, SoleImplementation, fmt.Sprintf(msgSoleImpl, d.Name.Name, name, s, c.returnIt(impl, !exportedType(impl), named, d.Name.Name), c.forNil(impl, name, nils), library))
 	return true
+}
+
+// importable reports whether other modules can import the package.
+func (c *checker) importable() bool {
+	p := c.pass.Pkg
+	return p.Name() != "main" && !slices.Contains(strings.Split(p.Path(), "/"), "internal")
 }
 
 // published reports whether named, an interface of the package, is part of
@@ -1085,7 +1111,7 @@ func (c *checker) published(named *types.Named, self types.Object) bool {
 	if elsewhere, _ := c.namedElsewhere(inInterface + p.Path() + "." + named.Obj().Name()); elsewhere {
 		return true
 	}
-	importable := p.Name() != "main" && !slices.Contains(strings.Split(p.Path(), "/"), "internal")
+	importable := c.importable()
 	holds := func(t *types.Tuple) bool {
 		for v := range t.Variables() {
 			if types.Identical(v.Type(), named) {

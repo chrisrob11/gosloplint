@@ -1,5 +1,7 @@
 package fixture
 
+import "fmt"
+
 // Three builders named for one another answer in one interface, for one
 // variable of their caller: changing one alone breaks the pattern.
 
@@ -34,4 +36,102 @@ func formatOf(kind, name string, strict *bool) map[string]any { // want `returns
 		out["strict"] = *strict
 	}
 	return out
+}
+
+// setChannel marshals what it is given.
+func setChannel(out map[string]string, name string, v any) {
+	out[name] = fmt.Sprint(v)
+}
+
+// A func literal called where it stands is a map literal with conditions:
+// it is no API, and the marshaller reads it. From picoclaw's
+// ToStandardChannels.
+func channels(on bool, token string) map[string]string {
+	out := map[string]string{}
+	setChannel(out, "dingtalk", func() map[string]any {
+		m := map[string]any{"enabled": on}
+		if token != "" {
+			m["token"] = token
+		}
+		return m
+	}())
+	return out
+}
+
+// Every caller reads the one key at once. From larkcli's logIDFromHeader.
+func logIDFrom(header map[string]string) map[string]any { // want `returns-any-shape: logIDFrom returns map\[string\]any with the one key "log_id", and every caller reads that key at once: return its value itself, not a map$`
+	id := header["x-logid"]
+	if id == "" {
+		return nil
+	}
+	return map[string]any{"log_id": id}
+}
+
+func logID(header map[string]string) string {
+	id, _ := logIDFrom(header)["log_id"].(string)
+	return id
+}
+
+// coverage's map goes into one map beside maps others decode: a struct does
+// not fit there. From gh-aw's nativeInvocationCoverage.
+func coverage(n, of int) map[string]any {
+	return map[string]any{"value": n, "of": of}
+}
+
+func grades(n int, others map[string]any) map[string]map[string]any {
+	out := map[string]map[string]any{"coverage": coverage(n, 10)}
+	for id, v := range others {
+		out[id], _ = v.(map[string]any)
+	}
+	return out
+}
+
+// A map put beside others of its own builder is still a struct's.
+func spread(n, of int) map[string]any { // want `returns-any-shape: spread returns map\[string\]any built under fixed keys \("value", "of"\)`
+	return map[string]any{"value": n, "of": of}
+}
+
+func spreads(n int) []map[string]any {
+	return []map[string]any{spread(n, 10), spread(n, 100)}
+}
+
+// A literal beside the builder's maps spells its keys too: one more field.
+// From larkcli's buildTriageMessageMeta.
+func triage(id, from string) map[string]any { // want `returns-any-shape: triage returns map\[string\]any built under fixed keys \("id", "from"\)`
+	return map[string]any{"id": id, "from": from}
+}
+
+func triages(ids []string) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	for _, id := range ids {
+		if id == "" {
+			out[id] = map[string]any{"id": id, "error": "not found"}
+			continue
+		}
+		out[id] = triage(id, "inbox")
+	}
+	return out
+}
+
+// An any beside others holds a struct too. From multica's viewDateCondition.
+func dateRange(from, to string) any { // want `returns-any-shape: dateRange returns any built under fixed keys \("from", "to"\)`
+	return map[string]any{"from": from, "to": to}
+}
+
+func query(q map[string]any, from, to string, running bool) {
+	q["running"] = running
+	q["date"] = dateRange(from, to)
+}
+
+// nullText goes into SQL arguments alone; its test asserts the string, which
+// no pointer would spare production code. From beads' NullString.
+func nullText(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func insertRow(exec func(string, ...any), title string) {
+	exec("insert", title, nullText(title))
 }

@@ -48,7 +48,13 @@ this order:
      none). A text two carry names neither, nor
      does one the same package also builds a plain error with, which the
      match would miss. `fmt.Errorf` counts only
-     with `%w`.
+     with `%w`. A sentinel its package returns with other texts too
+     (`ErrBadRequest`, for every request refused) is not named as the
+     match, since `errors.Is` would take every one of them for this case:
+     keep the text match in one named helper until the case has a sentinel
+     of its own, returned beside the wide one (`fmt.Errorf("%w: %w",
+     ErrBadRequest, ErrNoProfile)`), or a code in the reply when the error
+     comes from another process, as no sentinel crosses that.
 2. **This module builds it**: the package, or the one other package of
    its module or of another module of the repository (a main module, or
    one replaced by a directory, as etcd's `tests` module takes `pkg`),

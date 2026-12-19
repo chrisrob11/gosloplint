@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path"
 	"slices"
 	"strings"
@@ -26,20 +27,30 @@ const body = `
 }
 `
 
-func parse(t *testing.T, fset *token.FileSet, name, src string) *ast.File {
+// add gives d the file src, type-checked on its own: what it names but does
+// not declare has no type.
+func add(t *testing.T, fset *token.FileSet, d *clone.Detector, name, src string) {
 	t.Helper()
 	f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return f
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	conf := types.Config{Error: func(error) {}}
+	if _, err := conf.Check("example.com/p", fset, []*ast.File{f}, info); err != nil {
+		t.Logf("%s: %v", name, err)
+	}
+	d.Add(f, "example.com/p", info)
 }
 
 func TestClonesAcrossFilesNameGenericReceivers(t *testing.T) {
 	fset := token.NewFileSet()
 	d := clone.NewDetector(fset, clone.Config{MinNodes: 40})
-	d.Add(parse(t, fset, "z.go", "package p\n\nfunc (s *stack[T]) push(in input) int {"+body))
-	d.Add(parse(t, fset, "a.go", "package p\n\nfunc (m pair[K, V]) get(in input) int {"+body))
+	add(t, fset, d, "z.go", "package p\n\nfunc (s *stack[T]) push(in input) int {"+body)
+	add(t, fset, d, "a.go", "package p\n\nfunc (m pair[K, V]) get(in input) int {"+body)
 	got := d.Clones()
 	if len(got) != 1 {
 		t.Fatalf("clones = %+v, want one", got)
@@ -65,7 +76,7 @@ func TestARunIsTheSizeOfItsCopy(t *testing.T) {
 	closure := "\t\tfunc(in input) int {" + strings.ReplaceAll(body, "\n}\n", "\n\t\t},\n")
 	src := "package p\n\nfunc migrations() []func(input) int {\n\treturn []func(input) int{\n" +
 		closure + closure + closure + "\t}\n}\n"
-	d.Add(parse(t, fset, "m.go", src))
+	add(t, fset, d, "m.go", src)
 	got := d.Clones()
 	if len(got) != 1 {
 		t.Fatalf("clones = %+v, want one", got)
@@ -85,7 +96,7 @@ func TestEachCopyIsReportedOnce(t *testing.T) {
 	fset := token.NewFileSet()
 	d := clone.NewDetector(fset, clone.Config{MinNodes: 40})
 	for _, name := range []string{"a/a.go", "b/b.go", "b/c.go", "c/d.go"} {
-		d.Add(parse(t, fset, name, "package p\n\nfunc f(in input) int {"+body))
+		add(t, fset, d, name, "package p\n\nfunc f(in input) int {"+body)
 	}
 	pairs := func(cs []clone.Clone) []string {
 		var out []string
@@ -162,7 +173,7 @@ func TestRunsOfPlainCallsAreData(t *testing.T) {
 		d := clone.NewDetector(fset, clone.Config{MinNodes: 40})
 		run := strings.Repeat(tc.stmt+"\n", 12)
 		other := strings.NewReplacer("Var", "Set", "step", "other").Replace(run)
-		d.Add(parse(t, fset, "a.go", "package p\n\nfunc a() error {\n"+run+"return nil\n}\n\nfunc b() error {\n"+other+"return nil\n}\n"))
+		add(t, fset, d, "a.go", "package p\n\nfunc a() error {\n"+run+"return nil\n}\n\nfunc b() error {\n"+other+"return nil\n}\n")
 		if got := acrossDecls(d.Clones()); got != tc.want {
 			t.Errorf("%s: reported %v, want %v", tc.stmt, got, tc.want)
 		}
@@ -183,7 +194,7 @@ func TestRunsOfPlainCallsMatchWhenSpelledAlike(t *testing.T) {
 	} {
 		fset := token.NewFileSet()
 		d := clone.NewDetector(fset, clone.Config{MinNodes: 40})
-		d.Add(parse(t, fset, "a.go", "package p\n\nfunc a() {\n"+run+"}\n\nfunc b() {\n"+tc.b+"}\n"))
+		add(t, fset, d, "a.go", "package p\n\nfunc a() {\n"+run+"}\n\nfunc b() {\n"+tc.b+"}\n")
 		if got := acrossDecls(d.Clones()); got != tc.want {
 			t.Errorf("b = %q: reported %v, want %v", tc.b[:40], got, tc.want)
 		}
@@ -207,7 +218,7 @@ func TestRunsOfCallsWithoutLiteralsMatchByName(t *testing.T) {
 	} {
 		fset := token.NewFileSet()
 		d := clone.NewDetector(fset, clone.Config{MinNodes: 40})
-		d.Add(parse(t, fset, "a.go", "package p\n\nfunc a() {\n"+run+"}\n\nfunc b() {\n"+tc.b+"}\n"))
+		add(t, fset, d, "a.go", "package p\n\nfunc a() {\n"+run+"}\n\nfunc b() {\n"+tc.b+"}\n")
 		if got := acrossDecls(d.Clones()); got != tc.want {
 			t.Errorf("b = %q: reported %v, want %v", tc.b[:20], got, tc.want)
 		}

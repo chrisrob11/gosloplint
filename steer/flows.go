@@ -378,14 +378,17 @@ func (c *checker) asserted(named *types.Named) bool {
 // assertedResult reports whether some call of obj has its result
 // type-asserted or type-switched, directly or through the local it is
 // assigned to (v := f(); s, ok := v.(string)): the assertion a concrete
-// result type would remove.
-func (c *checker) assertedResult(obj types.Object) bool {
+// result type would remove. Test files count where tests is set.
+func (c *checker) assertedResult(obj types.Object, tests bool) bool {
 	if obj == nil {
 		return false
 	}
 	found := false
 	locals := c.resultLocals(obj)
 	for _, f := range c.pass.Files {
+		if !tests && strings.HasSuffix(c.pass.Fset.Position(f.Pos()).Filename, "_test.go") {
+			continue
+		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			ta, ok := n.(*ast.TypeAssertExpr)
 			if !ok || found {
@@ -423,6 +426,75 @@ func (c *checker) resultLocals(obj types.Object) map[types.Object]bool {
 		})
 	}
 	return out
+}
+
+// mixedIn reports whether a map or slice of t that holds obj's result holds
+// one made elsewhere too: a struct in place of obj's does not fit beside it.
+// The two are put in by one function.
+func (c *checker) mixedIn(obj types.Object, t types.Type) bool {
+	if obj == nil || types.IsInterface(t) {
+		return false // an any holds a struct as well as a map
+	}
+	locals := c.resultLocals(obj)
+	for _, f := range c.pass.Files {
+		for _, d := range f.Decls {
+			own, others := false, false
+			c.flows(d, nil, func(to types.Type, v ast.Expr, _ types.Type, via *ast.CallExpr, elem bool) {
+				if !elem || via != nil && !isBuiltinCall(c.pass.TypesInfo, via, "append") || !types.Identical(to, t) {
+					return
+				}
+				switch x := ast.Unparen(v).(type) {
+				case *ast.CallExpr:
+					if calls(c.pass.TypesInfo, x, obj) {
+						own = true
+						return
+					}
+				case *ast.Ident:
+					if locals[c.pass.TypesInfo.Uses[x]] {
+						own = true
+						return
+					}
+				case *ast.CompositeLit:
+					return // its keys fit the same struct
+				}
+				others = true
+			})
+			if own && others {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isBuiltinCall(info *types.Info, call *ast.CallExpr, name string) bool {
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	return ok && isBuiltin(info, id, name)
+}
+
+// readAtOnce reports whether every call of obj, unexported, is indexed by a
+// constant where it is made, and there is one.
+func (c *checker) readAtOnce(obj types.Object) bool {
+	if obj == nil || obj.Exported() {
+		return false
+	}
+	made, indexed := 0, 0
+	for _, f := range c.pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.IndexExpr:
+				if call, ok := ast.Unparen(n.X).(*ast.CallExpr); ok && calls(c.pass.TypesInfo, call, obj) && c.pass.TypesInfo.Types[n.Index].Value != nil {
+					indexed++
+				}
+			case *ast.CallExpr:
+				if calls(c.pass.TypesInfo, n, obj) {
+					made++
+				}
+			}
+			return true
+		})
+	}
+	return made > 0 && made == indexed
 }
 
 // resultArgs calls fn for each argument that is a call of obj, or a local

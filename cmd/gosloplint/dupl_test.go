@@ -12,23 +12,23 @@ import (
 
 // body is a run of statements long enough to be a clone at the default
 // minimum.
-const body = `	a := in.x + in.y*2
+const body = `	a := x + y*2
 	if a > 10 {
 		return a, nil
 	}
-	b := in.z + a
+	b := z + a
 	for i := 0; i < b; i++ {
 		a += i
 	}
 	if err := check(a); err != nil {
 		return 0, err
 	}
-	b += a * 3
+	b += a*3 + x*y - z
 	return a + b, nil
 }
 `
 
-const pkgHeader = "package %s\n\ntype input struct{ x, y, z int }\n\nfunc check(int) error { return nil }\n"
+const pkgHeader = "package %s\n\nconst limit = 10\n\nfunc check(int) error { return nil }\n"
 
 // module writes a module whose packages a and b share a copy, c holds code
 // of another shape, and c's test file a copy of a; and moves into it. a has a
@@ -38,11 +38,11 @@ func module(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	write(t, "go.mod", "module example.com/m\n\ngo 1.22\n")
-	write(t, "a/a.go", strings.ReplaceAll(pkgHeader, "%s", "a")+"\nfunc First(in input) (int, error) {\n"+body)
-	write(t, "b/b.go", strings.ReplaceAll(pkgHeader, "%s", "b")+"\nfunc Second(in input) (int, error) {\n"+body)
+	write(t, "a/a.go", strings.ReplaceAll(pkgHeader, "%s", "a")+"\nfunc First(x, y, z int) (int, error) {\n"+body)
+	write(t, "b/b.go", strings.ReplaceAll(pkgHeader, "%s", "b")+"\nfunc Second(x, y, z int) (int, error) {\n"+body)
 	write(t, "a/a_test.go", "package a\n")
 	write(t, "c/c.go", "package c\n\nfunc Sum(xs []int) int {\n\tn := 0\n\tfor _, x := range xs {\n\t\tn += x\n\t}\n\treturn n\n}\n")
-	write(t, "c/c_test.go", strings.ReplaceAll(pkgHeader, "%s", "c")+"\nfunc third(in input) (int, error) {\n"+body)
+	write(t, "c/c_test.go", strings.ReplaceAll(pkgHeader, "%s", "c")+"\nfunc third(x, y, z int) (int, error) {\n"+body)
 }
 
 func write(t *testing.T, path, content string) {
@@ -64,7 +64,7 @@ func duplCmd(args ...string) (int, string, string) {
 func TestDuplReportsCopiesAcrossPackages(t *testing.T) {
 	module(t)
 	code, out, errOut := duplCmd("./...")
-	want := "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function in a package both already import or a new internal one (neither of the two imports the other), and call it from both\n"
+	want := "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function in a package both already import or a new internal one (neither of the two imports the other), and call it from both; move check with them, which both packages declare alike\n"
 	if code != 1 || out != want {
 		t.Fatalf("dupl ./... = %d, %q (stderr %q), want 1, %q", code, out, errOut, want)
 	}
@@ -145,7 +145,7 @@ func TestDuplErrors(t *testing.T) {
 // two copies across packages, dupl:cross, and one within, dupl.
 func third(t *testing.T) {
 	t.Helper()
-	write(t, "b/b3.go", "package b\n\nfunc Third(in input) (int, error) {\n"+body)
+	write(t, "b/b3.go", "package b\n\nfunc Third(x, y, z int) (int, error) {\n"+body)
 }
 
 func writeBaseline(t *testing.T, c baseline.Counts) {
@@ -161,7 +161,7 @@ func TestDuplBaselineHoldsEachKey(t *testing.T) {
 	const (
 		b      = "example.com/m/b"
 		within = "b/b3.go:4:2: lines 4-16 duplicate lines 8-20 of b/b.go (Second): move the shared statements into one function both call\n"
-		across = "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function in a package both already import or a new internal one (neither of the two imports the other), and call it from both\n"
+		across = "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function in a package both already import or a new internal one (neither of the two imports the other), and call it from both; move check with them, which both packages declare alike\n"
 	)
 	if code, out, _ := duplCmd("./..."); code != 1 || out != across+within {
 		t.Fatalf("no baseline = %d, %q, want 1 and b's two copies, each once: b.go against a.go, b3.go against b.go in its own package", code, out)

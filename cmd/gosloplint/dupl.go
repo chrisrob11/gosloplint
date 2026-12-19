@@ -48,7 +48,7 @@ func runDupl(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
-	pkgs, err := load(packages.NeedName|packages.NeedFiles|packages.NeedSyntax, cfg.Tests, fs.Args())
+	pkgs, err := load(packages.NeedName|packages.NeedFiles|packages.NeedSyntax|packages.NeedTypes|packages.NeedTypesInfo, cfg.Tests, fs.Args())
 	if err != nil {
 		return fail(err)
 	}
@@ -112,7 +112,7 @@ func duplicates(pkgs []*packages.Package, cfg clone.Config) []duplicate {
 				continue
 			}
 			pkgOf[name] = p.PkgPath
-			d.Add(f)
+			d.Add(f, p.PkgPath, p.TypesInfo)
 			dirs = append(dirs, ignore.Parse(fset, f)...)
 		}
 	}

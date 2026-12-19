@@ -39,7 +39,7 @@ func backfillActivity(url string) error {
 }
 
 func backfillMembers(url string) error {
-	if url == "" { // want `move the shared statements into one function that takes what follows them in each copy as a func, calls it last and returns its error: .defer db.close\(\). \(line 50\) runs when its function returns, so a function of these lines alone would run it before the statements that need it; pass db and url to that func, which reads what these lines set$`
+	if url == "" { // want `move the shared statements into one function that takes what follows them in each copy as a func, calls it last and returns its error: .defer db.close\(\). \(line 50\) runs when its function returns, so a function of these lines alone would run it before the statements that need it; pass url and db to that func, which reads what these lines set$`
 		url = "postgres://localhost:5432/app"
 		fmt.Println("no url given, using", url, "instead")
 	}

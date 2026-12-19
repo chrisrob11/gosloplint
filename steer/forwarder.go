@@ -88,7 +88,7 @@ func (fw *forwarder) run() {
 	forked := header.Forked(c.pass.Pkg.Path(), c.pass.Files)
 	for _, f := range c.pass.Files {
 		name := c.pass.Fset.Position(f.Pos()).Filename
-		if ast.IsGenerated(f) || strings.HasSuffix(name, "_test.go") || forked || header.FromGo(f, name) {
+		if ast.IsGenerated(f) || strings.HasSuffix(name, "_test.go") || forked || header.FromGo(f, name) || fw.surface(f) {
 			continue
 		}
 		for _, d := range f.Decls {
@@ -121,6 +121,36 @@ func (fw *forwarder) run() {
 	}
 }
 
+// surfaceFuncs is the fewest functions that make a file a surface.
+const surfaceFuncs = 4
+
+// surface reports whether f is the package's exported surface, kept in one
+// place: every function in it is exported, and one call of an unexported
+// function or method of the package, some with arguments of their own. The
+// file is then the list of what other code may use.
+func (fw *forwarder) surface(f *ast.File) bool {
+	n := 0
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		if !fd.Name.IsExported() || fd.Body == nil || len(fd.Body.List) != 1 {
+			return false
+		}
+		call := soleCall(fd.Body.List[0])
+		if call == nil {
+			return false
+		}
+		callee, ok := typeutil.Callee(fw.c.pass.TypesInfo, call).(*types.Func)
+		if !ok || callee.Pkg() != fw.c.pass.Pkg || callee.Exported() {
+			return false
+		}
+		n++
+	}
+	return n >= surfaceFuncs
+}
+
 // exportFix is the message for an exported wrapper of an unexported
 // function: delete the wrapper when no other package of the module names it
 // and none outside can, else keep one exported name, which is the author's
@@ -131,8 +161,7 @@ func (fw *forwarder) exportFix(g forwarding, wrapper, callee string) string {
 	if g.decl.Recv != nil {
 		name = "." + g.fn.Name()
 	}
-	importable := c.pass.Pkg.Name() != "main" && !slices.Contains(strings.Split(c.pass.Pkg.Path(), "/"), "internal")
-	if used, known := c.namedElsewhere(name); known && !used && !importable {
+	if used, known := c.namedElsewhere(name); known && !used && !c.importable() {
 		return fmt.Sprintf(msgAliasUnused, wrapper, callee, g.fn.Name(), g.callee.Name())
 	}
 	if fw.calls(g.callee) > 1 {

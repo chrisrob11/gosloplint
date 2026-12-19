@@ -30,7 +30,8 @@ const (
 		"so callers get back the type they passed"
 	msgAnyShape = "%s returns %s built under fixed keys (%s): define a struct with a field for each key (json tags where it is " +
 		"encoded as JSON) and return it, so callers and the compiler know its fields%s"
-	msgAnyLocal = "%s returns %s, but every value it returns is %s, whose type %s is declared inside a function: move the type to " +
+	msgAnyOneKey = "%s returns %s with the one key %s, and every caller reads that key at once: return its value itself, not a map"
+	msgAnyLocal  = "%s returns %s, but every value it returns is %s, whose type %s is declared inside a function: move the type to " +
 		"package level, then return %s, so callers need no type assertion"
 	msgAnyObject = "%s returns %s built as a Kubernetes %s object under fixed keys (%s): build it as k8s.io/api's typed %s " +
 		"(networkingv1.NetworkPolicy for a NetworkPolicy, corev1.Pod for a Pod), so the compiler checks its fields, and convert it with " +
@@ -162,6 +163,8 @@ func (c *checker) filledByCall(rc resultCtx, pos int) bool {
 // (map[string]any, error)). A Kubernetes object is reported however it is
 // passed on, in a module that has k8s.io's types, which convert to a map.
 // It leaves alone what a struct cannot stand in for: see the cases below.
+// A func literal called where it stands is a map literal with conditions,
+// whose reader is where it lands.
 func (c *checker) anyShape(rc resultCtx, res ast.Expr, pos int, v anyValue) {
 	if strings.HasSuffix(c.pass.Fset.Position(res.Pos()).Filename, "_test.go") {
 		return
@@ -179,13 +182,15 @@ func (c *checker) anyShape(rc resultCtx, res ast.Expr, pos int, v anyValue) {
 	switch {
 	case v.kind != "" && c.moduleImports("k8s.io/"):
 		c.report(res, AnyShape, fmt.Sprintf(msgAnyObject, rc.site, typ, v.kind, quoteKeys(v.keys), v.kind))
-	case dictated, c.forwarded(rc.obj, t), c.namedObject(res),
+	case dictated, c.forwarded(rc.obj, t), c.namedObject(res), rc.inPlace, c.mixedIn(rc.obj, t),
 		// A table of funcs looked up by name, and a JSON Schema, an open
 		// vocabulary nested in itself.
 		shape.funcs, shape.schema,
 		// One path sets the key to nil and another leaves it out: a reader
 		// tells a null from a missing key, and no one struct field does.
 		slices.ContainsFunc(shape.nulls, func(k string) bool { return slices.Contains(shape.maybe, k) }):
+	case len(shape.keys) == 1 && c.readAtOnce(rc.obj):
+		c.report(res, AnyShape, fmt.Sprintf(msgAnyOneKey, rc.site, typ, quoteKeys(shape.keys)))
 	default:
 		c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, rc.site, typ, quoteKeys(shape.keys), shape.fields()))
 	}
@@ -307,7 +312,7 @@ func (c *checker) anyTyped(rc resultCtx, res ast.Expr, pos int, t types.Type, ni
 		if ptr || !intoSQL {
 			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyTyped, site, typ, conc, conc))
 		}
-	case !c.assertedResult(rc.obj):
+	case !c.assertedResult(rc.obj, true):
 		// A result that goes into SQL arguments, a JSON map or a %v, or
 		// is stored in an any that is type-switched later, gains nothing
 		// from a pointer, or breaks: only a caller's type assertion is
@@ -317,7 +322,11 @@ func (c *checker) anyTyped(rc resultCtx, res ast.Expr, pos int, t types.Type, ni
 			c.report(res, AnyNil, fmt.Sprintf(msgAnyDeref, site, typ, p, rc.site, rc.site))
 			return
 		}
-		c.report(res, AnyNil, fmt.Sprintf(msgAnyNull, site, typ, conc, conc, conc))
+		// The type assertions of tests alone are no reason for a pointer
+		// that production code hands on as an any.
+		if c.assertedResult(rc.obj, false) {
+			c.report(res, AnyNil, fmt.Sprintf(msgAnyNull, site, typ, conc, conc, conc))
+		}
 	}
 }
 
@@ -882,11 +891,13 @@ func (f funcBody) local(v *types.Var, depth int) anyValue {
 					set(rhs)
 				case is(l):
 					b.passed = true
-				case isIndexOf(l, is) && rhs != nil:
+				case isIndexOf(l, is):
 					k := l.(*ast.IndexExpr).Index
 					had := len(b.keys)
 					b.key(c, k)
-					b.entry(c, k, rhs)
+					if rhs != nil {
+						b.entry(c, k, rhs)
+					}
 					if len(b.keys) > had && !slices.Contains(f.body.List, ast.Stmt(n)) {
 						b.cond = append(b.cond, b.keys[had])
 					}

@@ -57,6 +57,13 @@ the kind of every literal, but no identifier name or literal value. So
 function body, a nested block, a closure, a `case` body) whose nodes reach
 the minimum; two runs match when their statement shapes are equal in order.
 
+Two runs that match are then read with their types, so the package must
+compile. A difference is a value, a constant, a type, a function or a package
+name that is not one thing in both: a local under another name is not one,
+nor is a type under another name (`os.DirEntry` and `fs.DirEntry`), while two
+packages' own `ErrUsed`, or the method `Close` of two types, are, though
+spelled alike.
+
 Not reported: a composite literal, compared as one node whatever it holds,
 since two tables of one shape are data, not a decision made twice; a
 switch's or select's list of clauses, a dispatch table (each clause body is
@@ -80,14 +87,7 @@ return of plain values, and which reaches the minimum only with the
 literals' bodies (`deps := collect(list, func(d *data) []string {...},
 parsePip, keyOf)` in `collectPip` and again in `collectNpm`): the helper is
 already shared, and each literal's body is still compared on its own, so a
-literal copied into two wrappers is reported there; copies over two types,
-which read two fields or more of a value whose declared type (a parameter's,
-or a variable's the run declares) differs between them, as an int and a
-float histogram's builders, or the rollout diffs of a StatefulSet and a
-DaemonSet, do: Go has no way to share code over fields but an interface of
-getters or generics it lacks, both harder to read than the copies (one
-field, a request's URL after decoding either of two request types, is a
-parameter, and the copy is reported); one short step written once per type, ten lines or fewer
+literal copied into two wrappers is reported there; one short step written once per type, ten lines or fewer
 in functions whose signatures name different types, where every way the
 copies differ (a call, a field, a type, a message) spells that difference
 of the types: an RPC service's `ListActors` and `ListActorTemplates`
@@ -97,7 +97,8 @@ handlers, each validating with `ValidateListActorsRequest` or
 templates", which a generic helper could share only with a parameter per
 difference; a function whose doc comment says, in one sentence, that it is a
 copy and why it stays one ("a duplicate of validation's canonicalActor, kept
-rather than sharing an import"); a fork of the standard library, a package half or more of whose
+rather than sharing an import"), or that the compiler must inline it, which a
+call inside may stop; a fork of the standard library, a package half or more of whose
 files carry the Go Authors' copyright (a file or two borrowed does not
 make one), whose own files sit beside upstream's
 code on purpose, so the fork can follow it (but not the standard library
@@ -114,18 +115,28 @@ left, where:
 
 - a statement of one copy has no match in the other: two functions that
   start and end alike are not copies in between;
+- one copy ranges over or indexes a slice where the other does a map: no one
+  function does both;
 - the copies call two functions or more that differ (`loadUser` and
   `saveUser`, `loadTeam` and `saveTeam`): two steps in common order are not
   one decision. A method of the two receivers' types, each type declaring
-  its own, counts as a call that differs;
-- a `goto` leaves the range;
+  its own, counts as a call that differs, and so does a function each package
+  declares for itself, unless the two are word for word the same;
+- the range is left in two ways: a `return` and a `continue`, a `continue`
+  and a `break`, or a `goto`. One bool cannot tell a caller which;
+- the function would need a type parameter and the range is 15 lines or
+  fewer, or it would need two funcs or more to read fields of values of two
+  types, which no type parameter can: an int and a float histogram's
+  builders, the rollout diffs of a StatefulSet and a DaemonSet;
 - the function would be handed, and hand back, a value for every 20 nodes or
   fewer, three values for a run of the minimum size: its parameters and its
   calls would be as long as what they replace. Each place the copies differ
   in is a value, and each variable later code reads. A field that no one
   argument can stand for counts twice, as it takes a func: one read from two
   elements (`out[i].Name < out[j].Name`), from a variable of the range
-  itself, or set.
+  itself, or set in a value the range allocates;
+- with what its early returns need back, the function would be handed and
+  hand back five values or more, with fewer than 60 nodes for each.
 
 A run whose only shareable part, on one side of a `defer`, is under two
 thirds of the minimum size is left alone too, unless the whole run is twice
@@ -150,11 +161,24 @@ wrong. Read every part of it:
 | `the return at line 59 must still end each caller` | a `return` ends only the shared function once moved. One whose error is shown not to be nil there (`fmt.Errorf(...)`, a sentinel, `err` under `if err != nil`) is left out, as the caller checks it; `return c.replyError(...)`, nil once the reply is sent, is not |
 | `the continue at line 97 must stay in each caller` | a function cannot leave its caller's loop |
 | `return x and y, which later statements of the caller read` | variables the run sets and later code uses |
-| `return a pointer to b`, `pass a pointer to b` | its type must not be copied once used: a `strings.Builder` or `bytes.Buffer`, a lock or an atomic, or a struct holding one |
-| `by pointer if the function literal ... can still run then` | the literal keeps setting its own variable, and a copy returned to the caller never hears of it |
+| `declare scope in each caller, whose later statements set it` | the range declares a variable that only later code fills, and the declaration moves away with the range |
+| `return a pointer to b` | its type must not be copied once used: a `strings.Builder` or `bytes.Buffer`, a lock or an atomic, or a struct holding one |
+| `pass a pointer to b, which these lines change in place` | the run sets a field of `b`, or calls a method with a pointer receiver on it (`annos.Add(err)` on a nil map), and the caller reads `b` after: a copy would keep the change to itself |
+| `by pointer if the function literal here that uses it can still run after these lines` | the literal keeps setting its own variable, and a copy returned to the caller never hears of it |
 | `call recover in each deferred function` | `recover` returns nil unless the deferred function itself calls it |
-| `the copies differ at line 57 (... here, ... there)` | merging them as they stand would give one caller the other's value; each difference is a parameter, or a drift to settle first; a call is a func parameter, and a type a type parameter |
-| `leave the nil test of x in each copy` | the two may be pointers of two types, and a nil pointer passed as an interface is not nil |
+| `the copies differ at line 57 (... here, ... there)` | merging them as they stand would give one caller the other's value; each difference is a parameter, or a drift to settle first; a call is a func parameter, and a type a type parameter. Strings that differ by one word, the same each time, are one parameter: the first is shown and the rest counted |
+| `each copy builds its own x509.Certificate{...}, to pass whole` | two long literals differ in several places: the function takes the value |
+| `each copy has its own ErrUsed` | each package, or type, declares its own under one name: pass it |
+| `move check with them, which both packages declare alike` | the two packages hold a copy of this function too, so it moves with its callers |
+| `pass the values of req.ID, as no type parameter can read a field` | the range reads a field of values of two types; the function takes the field's value, not the struct |
+| `take a pointer to it.histogramIterator, of a type both copies hold` | the two types embed one struct, or one embeds the other, and the fields used are that struct's |
+| `take d.cfg.Region, ... as one struct that each caller fills` | the same, for three fields or more |
+| `no type parameter can read req.ID, so pass a func that returns it` | the same, where the function holds the value itself: pass a getter, or share only the lines after the read |
+| `set cfg.Region in each caller, from a value the function returns` | the range sets a field of values of two types, which the function cannot |
+| `move x.buf and x.status into a struct that both types embed` | the same, for fields of two types the package declares: the shared lines become a method of the embedded struct, so what else reads the field meanwhile still sees it |
+| `a field of a value these lines make, ... as a func` | the field belongs to a variable of the range, or to a value it allocates, so no caller has its address: pass a func that reads or sets it |
+| `test x for nil in each caller and pass the answer` | the two are pointers of two types, and a nil pointer passed as an interface is not nil; reading a field of a nil one to pass it panics |
+| `take resp as a pointer to the type parameter (*T)` | the range makes `resp`, or hands it on whole, and tests it for nil: `resp == nil` compiles for a `*T`, not for a `T` |
 
 Why three: a run is the shortest that reaches the minimum size, so three
 or more statements of one shape are each under half of it, one or a few
