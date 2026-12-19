@@ -1205,17 +1205,19 @@ func (p *pkg) tiny() {
 	}
 }
 
-// siblingRegistration reports whether f is a registration laid out the way
-// its sibling packages lay theirs: it declares an init function and two
-// other directories beside the package's hold a file of the same name
-// (each of Hugo's tpl/* packages registers its namespace in init.go).
-// Folding one away breaks the pattern a reader finds the rest by.
+// siblingRegistration reports whether f is laid out the way its sibling
+// packages lay theirs: two other directories beside the package's hold a file
+// of the same name that declares a function f does, as each of Hugo's tpl/*
+// packages registers its namespace in the init of init.go, and each of a
+// CLI's command packages lists its commands in the Shortcuts of
+// shortcuts.go. Folding one away breaks the pattern a reader finds the rest
+// by.
 func (p *pkg) siblingRegistration(f *file) bool {
-	if !slices.ContainsFunc(f.ast.Decls, func(d ast.Decl) bool {
-		fd, ok := d.(*ast.FuncDecl)
-		return ok && fd.Recv == nil && fd.Name.Name == "init"
-	}) {
-		return false
+	var funcs []string
+	for _, d := range f.ast.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil {
+			funcs = append(funcs, "\nfunc "+fd.Name.Name+"(")
+		}
 	}
 	dir := filepath.Dir(p.pass.Fset.File(f.ast.Pos()).Name())
 	entries, err := os.ReadDir(filepath.Dir(dir))
@@ -1225,7 +1227,8 @@ func (p *pkg) siblingRegistration(f *file) bool {
 	n := 0
 	for _, e := range entries {
 		if e.IsDir() && e.Name() != filepath.Base(dir) {
-			if _, err := os.Stat(filepath.Join(filepath.Dir(dir), e.Name(), f.name)); err == nil {
+			src, err := os.ReadFile(filepath.Join(filepath.Dir(dir), e.Name(), f.name))
+			if err == nil && slices.ContainsFunc(funcs, func(fn string) bool { return strings.Contains(string(src), fn) }) {
 				n++
 			}
 		}

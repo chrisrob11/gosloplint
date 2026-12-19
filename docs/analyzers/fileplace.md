@@ -167,9 +167,11 @@ only file; the portable base platform files share (`reaper.go` beside
 `reaper_linux.go` and `reaper_other.go`); a
 file of nothing but blank imports (`import _ "image/png"`), which exists to
 register what it imports, or of `init` functions alone, a registration a
-build can leave out or tag; a file declaring an `init` function whose name two
-sibling directories of the package repeat (each of Hugo's `tpl/*`
-packages registers its template namespace in `init.go`), a pattern a
+build can leave out or tag; a file whose name two sibling directories of the
+package repeat, each declaring a function it declares too (each of Hugo's
+`tpl/*` packages registers its template namespace in the `init` of `init.go`;
+each of a CLI's command packages lists its commands in the `Shortcuts` of
+`shortcuts.go`), a pattern a
 reader finds the rest by; a file of more than 40 lines' bytes (64 bytes
 a line, from the package clause on), one long literal such as a prompt
 in few lines, which folding would make another file worse; an item of a
@@ -310,6 +312,9 @@ Do what the message says, which follows from who uses the file:
 
 - only the package's tests do, and it exports nothing: rename it
   `<name>_test.go`, so it is not built into the package;
+- it opens with an exported interface and holds more beside: rename it for
+  that interface (`base.go` declaring `Tool` becomes `tool.go`), which a
+  reader of the package looks for first;
 - it has one home, as under `tiny`: fold it there (`escalate_impl.go` into
   `escalate.go`);
 - it is about one thing: rename it for that thing;

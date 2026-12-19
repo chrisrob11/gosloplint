@@ -256,6 +256,12 @@ func (p *pkg) grabBagFix(f *file) string {
 			return "only the package's tests use it: rename it " + name + ", so that it is not built into the package"
 		}
 	}
+	if iface := p.leadInterface(f); iface != "" {
+		if name := p.freeName(f, snake(iface)); name != "" {
+			return "rename it " + name + ", for the interface it declares, " + iface + "; a declaration that is not about " + iface +
+				" goes to the file of the code that uses it"
+		}
+	}
 	if h, ok := p.homeOf(f, p.concernStem(f)); ok && p.offers.take(f, h.f.name) {
 		return "fold it into " + h.f.name + ", " + h.why
 	}
@@ -263,6 +269,27 @@ func (p *pkg) grabBagFix(f *file) string {
 		return "rename it for its concern (" + name + ", say); a declaration that is not part of it goes to the file of the code that uses it"
 	}
 	return p.splitFix(f)
+}
+
+// leadInterface is the exported interface f opens with and declares more
+// beside, "" if none: what a reader of the package looks for first is no part
+// of the file its methods' types come from.
+func (p *pkg) leadInterface(f *file) string {
+	for _, d := range f.ast.Decls {
+		g, ok := d.(*ast.GenDecl)
+		if !ok {
+			return ""
+		}
+		if g.Tok != token.TYPE {
+			continue
+		}
+		ts := g.Specs[0].(*ast.TypeSpec)
+		if _, ok := ts.Type.(*ast.InterfaceType); ok && ts.Name.IsExported() && !f.oneDecl() {
+			return ts.Name.Name
+		}
+		return ""
+	}
+	return ""
 }
 
 // concernStem is f's stem without the grab-bag parts that end it, and with

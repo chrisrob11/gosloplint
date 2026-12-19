@@ -264,6 +264,20 @@ func TestARegistrationItsSiblingsShareIsNotTiny(t *testing.T) {
 	}
 }
 
+// TestAListItsSiblingsShareIsNotTiny: from larkcli, whose command packages
+// each list their commands in the Shortcuts of a shortcuts.go.
+func TestAListItsSiblingsShareIsNotTiny(t *testing.T) {
+	if got := diagnostics(t, fileplace.Analyzer, "commands/docs"); len(got) != 0 {
+		t.Errorf("commands/docs: %q, want none", got)
+	}
+}
+
+// TestAGrabBagIsNamedForTheInterfaceItOpensWith: from picoclaw's base.go,
+// which was told to fold Tool into the file of the type Tool returns.
+func TestAGrabBagIsNamedForTheInterfaceItOpensWith(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "leadiface")
+}
+
 // TestATestFileIsFoldedOnlyWhereItCompiles: the file a test file is told to
 // go into has its package clause, or a name is offered instead.
 func TestATestFileIsFoldedOnlyWhereItCompiles(t *testing.T) {
