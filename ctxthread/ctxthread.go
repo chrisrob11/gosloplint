@@ -208,19 +208,24 @@ func run(pass *analysis.Pass, s *Settings) {
 		methods:  methodDecls(pass, files),
 		funcs:    funcDecls(pass, files),
 		keys:     map[types.Object]bool{},
+
+		fieldReported: map[*types.Var]bool{},
 	}
 	st.sentinels = sentinels(pass, files, st.standins)
 	names := structNames(pass, files)
 	sent := sentOnChannels(pass)
 	made := madeFromNothing(pass, files, st.standins)
-	kinds := []ast.Node{(*ast.StructType)(nil), (*ast.CallExpr)(nil), (*ast.Ident)(nil)}
-	inspector.New(files).WithStack(kinds, func(n ast.Node, push bool, stack []ast.Node) bool {
+	ins := inspector.New(files)
+	ins.Preorder([]ast.Node{(*ast.StructType)(nil)}, func(n ast.Node) {
+		x := n.(*ast.StructType)
+		checkStruct(pass, x, names[x], sent, st.methods, made, st.fieldReported)
+	})
+	kinds := []ast.Node{(*ast.CallExpr)(nil), (*ast.Ident)(nil)}
+	ins.WithStack(kinds, func(n ast.Node, push bool, stack []ast.Node) bool {
 		if !push {
 			return true
 		}
 		switch x := n.(type) {
-		case *ast.StructType:
-			checkStruct(pass, x, names[x], sent, st.methods, made)
 		case *ast.CallExpr:
 			checkCall(pass, x, stack, st)
 		case *ast.Ident:
@@ -246,6 +251,9 @@ type state struct {
 	methods map[*types.TypeName][]*ast.FuncDecl
 	// keys are the key declarations already reported as basic-key.
 	keys map[types.Object]bool
+	// fieldReported are the fields struct-field reports, so a Background
+	// that fills one is not reported again.
+	fieldReported map[*types.Var]bool
 }
 
 // sentinels returns the standins whose every use is an operand of == or

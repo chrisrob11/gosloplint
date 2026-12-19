@@ -5,9 +5,12 @@
 package importgraph
 
 import (
+	"go/parser"
+	"go/token"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -112,6 +115,49 @@ func (g *Graph) addTestImports(p *packages.Package, in map[string]bool) {
 			g.testImports[from] = map[string]bool{}
 		}
 		g.testImports[from][path] = true
+	}
+}
+
+// AddOtherBuilds adds the imports of the Go files pkgs left out under the
+// current build configuration (routes_linux.go on macOS, a file behind a
+// build tag), so a package imported only by another platform's build still
+// counts that importer. pkgs is what New was given; a file that fails to
+// parse is skipped.
+func (g *Graph) AddOtherBuilds(pkgs []*packages.Package) {
+	fset := token.NewFileSet()
+	for _, p := range pkgs {
+		if !isBase(p) {
+			continue
+		}
+		for _, name := range p.IgnoredFiles {
+			if !strings.HasSuffix(name, ".go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, name, nil, parser.ImportsOnly)
+			if err != nil {
+				continue
+			}
+			for _, spec := range f.Imports {
+				path, err := strconv.Unquote(spec.Path.Value)
+				if err != nil || path == p.PkgPath {
+					continue
+				}
+				if _, in := g.imports[path]; !in {
+					continue
+				}
+				if strings.HasSuffix(name, "_test.go") {
+					if g.testImports[p.PkgPath] == nil {
+						g.testImports[p.PkgPath] = map[string]bool{}
+					}
+					g.testImports[p.PkgPath][path] = true
+				} else if !slices.Contains(g.importers[path], p.PkgPath) {
+					g.importers[path] = append(g.importers[path], p.PkgPath)
+					g.imports[p.PkgPath] = append(g.imports[p.PkgPath], path)
+					sort.Strings(g.importers[path])
+					sort.Strings(g.imports[p.PkgPath])
+				}
+			}
+		}
 	}
 }
 

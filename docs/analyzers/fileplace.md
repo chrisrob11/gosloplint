@@ -122,10 +122,15 @@ and a recorder) and has no one test to sit beside; and a
 (`runtime_types.go` holding a package's response structs), with an enum's
 values and constructors of them. A `<domain>_types.go` file holding other
 functions or values is told to move those and keep its types, not to
-scatter the types. `tiny`: a package's
-only file; a file built for some platforms only: one with a
-`//go:build` line or a GOOS/GOARCH, `_unix`, `_bsd` or `_other` name
-suffix, and the portable base such files share (`reaper.go` beside
+scatter the types. Under `grabbag` and `tiny` alike: a file built for some
+platforms only, one with a `//go:build` line or a GOOS/GOARCH, `_unix`,
+`_bsd` or `_other` name suffix (`utils_darwin.go`), whose declarations
+moved into another file would clash with the other platforms' variants;
+and a file a platform or build-tagged file uses a declaration of
+(`progress_shared.go`, used by `progress.go` built `!js && !wasm` and by
+`progress_wasm.go`), which the build variants share, so folding it into
+one of them breaks the others. `tiny`: a package's
+only file; the portable base platform files share (`reaper.go` beside
 `reaper_linux.go` and `reaper_other.go`); a
 file of nothing but blank imports (`import _ "image/png"`), which exists to
 register what it imports, or of `init` functions alone, a registration a

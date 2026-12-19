@@ -725,7 +725,8 @@ func (p *pkg) isGrabBag(stem string) bool {
 // move the rest and keep its types.
 func (p *pkg) grabBag() {
 	for _, f := range p.files {
-		if f.exempt() || !p.isGrabBag(f.stem) || f.test && (p.sources[norm(f.stem)] || len(p.sources) == 0 || !f.hasTests()) {
+		if f.exempt() || !p.isGrabBag(f.stem) || f.test && (p.sources[norm(f.stem)] || len(p.sources) == 0 || !f.hasTests()) ||
+			f.platform() || p.sharedByVariants(f) {
 			continue
 		}
 		if domain, ok := strings.CutSuffix(f.stem, "_types"); ok && !f.test && f.declaresType() {
@@ -860,7 +861,8 @@ func (p *pkg) tiny() {
 	for _, f := range p.files {
 		if code <= 1 || f.test || f.exempt() || f.lines >= p.s.tinyLines() || f.bytes > p.s.tinyLines()*bytesPerLine ||
 			f.declaresType() || p.concern(f) || f.platform() || p.platformBases[f.base] || f.onlyBlankImports() || f.onlyInit() ||
-			p.declaresCommand(f) || p.testsOf[norm(f.stem)] || f.oneDecl() && p.family(f) || p.sharedConsts(f) || p.item(f) {
+			p.declaresCommand(f) || p.testsOf[norm(f.stem)] || f.oneDecl() && p.family(f) || p.sharedConsts(f) || p.item(f) ||
+			p.sharedByVariants(f) {
 			continue
 		}
 		fix := "fold it into the file of the type its code serves, or its only caller's file"
@@ -869,6 +871,41 @@ func (p *pkg) tiny() {
 		}
 		p.report(Tiny, f, nil, f.name+" is "+strconv.Itoa(f.lines)+" lines and declares no type: "+fix)
 	}
+}
+
+// sharedByVariants reports whether a file that builds only on some
+// platforms or under a build tag uses a declaration of f: f is what the
+// build variants share (progress_shared.go beside progress.go, !wasm, and
+// progress_wasm.go), and folding it into a file of one variant breaks the
+// others. A file with a GOOS or GOARCH suffix, or a build constraint, is
+// itself a variant: its declarations move only among its own variant's
+// files.
+func (p *pkg) sharedByVariants(f *file) bool {
+	users := p.users()
+	for _, d := range f.ast.Decls {
+		var ids []*ast.Ident
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			ids = append(ids, d.Name)
+		case *ast.GenDecl:
+			for _, s := range d.Specs {
+				switch s := s.(type) {
+				case *ast.ValueSpec:
+					ids = append(ids, s.Names...)
+				case *ast.TypeSpec:
+					ids = append(ids, s.Name)
+				}
+			}
+		}
+		for _, id := range ids {
+			for g := range users[p.pass.TypesInfo.Defs[id]] {
+				if g != f && g.platform() {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // item reports whether f is one item of a package kept a file per item: it

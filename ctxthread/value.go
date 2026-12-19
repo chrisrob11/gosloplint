@@ -45,7 +45,10 @@ type keyInfo struct {
 
 // classifyKey sorts key by its type. A key of another package of this
 // module gets its accessor beside its declaration, where every package
-// can share it; one of another module, in this package.
+// can share it; one of another module, in this package. The declaration
+// is the key's constant or variable when it has one: a key of type
+// caddy.CtxKey declared in this package gets its setter here, as one in
+// package caddy would take this package's types and import it back.
 func classifyKey(pass *analysis.Pass, key ast.Expr) keyInfo {
 	t := types.Unalias(pass.TypesInfo.TypeOf(key))
 	if p, ok := t.(*types.Pointer); ok {
@@ -63,7 +66,13 @@ func classifyKey(pass *analysis.Pass, key ast.Expr) keyInfo {
 		k.kind, k.named = exportedKey, n.Obj()
 	case n.Obj().Pkg() == pass.Pkg:
 	case modrel.Owns(pass, n.Obj().Pkg()):
-		k.where = "beside the key's declaration, in package " + n.Obj().Pkg().Name() + ", so every package that reads it calls one"
+		decl := n.Obj().Pkg()
+		if obj := keyDecl(pass, key); obj != nil {
+			decl = obj.Pkg()
+		}
+		if decl != pass.Pkg {
+			k.where = "beside the key's declaration, in package " + decl.Name() + ", so every package that reads it calls one"
+		}
 	default:
 		k.kind, k.where = foreignKey, "in this package"
 	}

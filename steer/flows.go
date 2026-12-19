@@ -375,6 +375,157 @@ func (c *checker) asserted(named *types.Named) bool {
 	return c.assertions[named]
 }
 
+// assertedResult reports whether some call of obj has its result
+// type-asserted or type-switched, directly or through the local it is
+// assigned to (v := f(); s, ok := v.(string)): the assertion a concrete
+// result type would remove.
+func (c *checker) assertedResult(obj types.Object) bool {
+	if obj == nil {
+		return false
+	}
+	found := false
+	locals := c.resultLocals(obj)
+	for _, f := range c.pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			ta, ok := n.(*ast.TypeAssertExpr)
+			if !ok || found {
+				return !found
+			}
+			switch x := ast.Unparen(ta.X).(type) {
+			case *ast.CallExpr:
+				found = calls(c.pass.TypesInfo, x, obj)
+			case *ast.Ident:
+				found = locals[c.pass.TypesInfo.Uses[x]]
+			}
+			return !found
+		})
+	}
+	return found
+}
+
+// resultLocals is the locals a call of obj is assigned to with := or var.
+func (c *checker) resultLocals(obj types.Object) map[types.Object]bool {
+	out := map[types.Object]bool{}
+	for _, f := range c.pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok || len(as.Rhs) != 1 {
+				return true
+			}
+			if call, ok := ast.Unparen(as.Rhs[0]).(*ast.CallExpr); ok && calls(c.pass.TypesInfo, call, obj) {
+				for _, l := range as.Lhs {
+					if id, ok := l.(*ast.Ident); ok && id.Name != "_" {
+						out[c.pass.TypesInfo.ObjectOf(id)] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	return out
+}
+
+// resultArgs calls fn for each argument that is a call of obj, or a local
+// assigned one, with the parameter type it lands as and the call it is
+// passed to.
+func (c *checker) resultArgs(obj types.Object, fn func(to types.Type, via *ast.CallExpr)) {
+	if obj == nil {
+		return
+	}
+	info := c.pass.TypesInfo
+	locals := c.resultLocals(obj)
+	for _, f := range c.pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sig, ok := types.Unalias(info.TypeOf(call.Fun)).(*types.Signature)
+			if !ok {
+				return true
+			}
+			for i, a := range call.Args {
+				hit := false
+				switch x := ast.Unparen(a).(type) {
+				case *ast.CallExpr:
+					hit = calls(info, x, obj)
+				case *ast.Ident:
+					hit = locals[info.Uses[x]]
+				}
+				if !hit || sig.Params().Len() == 0 {
+					continue
+				}
+				p := sig.Params().At(min(i, sig.Params().Len()-1)).Type()
+				if sig.Variadic() && i >= sig.Params().Len()-1 {
+					p = p.(*types.Slice).Elem()
+				}
+				fn(p, call)
+			}
+			return true
+		})
+	}
+}
+
+// nonJSONEncoder reports whether call encodes its argument in a format
+// other than JSON: its package's path names toml or yaml, or an argument
+// names the format (metadecoders.TOML). A struct's json tags mean nothing
+// there, and its field names change the output's keys.
+func nonJSONEncoder(info *types.Info, call *ast.CallExpr) bool {
+	if fn, ok := typeutil.Callee(info, call).(*types.Func); ok && fn.Pkg() != nil {
+		if p := strings.ToLower(fn.Pkg().Path()); strings.Contains(p, "toml") || strings.Contains(p, "yaml") {
+			return true
+		}
+	}
+	for _, a := range call.Args {
+		var name string
+		switch x := ast.Unparen(a).(type) {
+		case *ast.SelectorExpr:
+			name = x.Sel.Name
+		case *ast.Ident:
+			name = x.Name
+		}
+		if l := strings.ToLower(name); l == "toml" || l == "yaml" {
+			return true
+		}
+	}
+	return false
+}
+
+// apiTakes reports whether the package's exported API holds values of type
+// t: an exported field of an exported struct (Event.Payload
+// map[string]any), or a parameter of another exported function
+// (LogFeed(kind string, payload map[string]any)). A builder of t is then
+// one of the payloads that API was made for, and its callers elsewhere
+// pass it there.
+func (c *checker) apiTakes(t types.Type, self types.Object) bool {
+	scope := c.pass.Pkg.Scope()
+	for _, name := range scope.Names() {
+		switch obj := scope.Lookup(name).(type) {
+		case *types.TypeName:
+			st, ok := obj.Type().Underlying().(*types.Struct)
+			if !ok || !obj.Exported() || c.inTestFile(obj) {
+				continue
+			}
+			for i := range st.NumFields() {
+				if f := st.Field(i); f.Exported() && types.Identical(f.Type(), t) {
+					return true
+				}
+			}
+		case *types.Func:
+			if obj == self || !obj.Exported() || c.inTestFile(obj) {
+				continue
+			}
+			params := obj.Signature().Params()
+			for i := range params.Len() {
+				if types.Identical(params.At(i).Type(), t) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (c *checker) testFile(f *ast.File) bool {
 	return strings.HasSuffix(c.pass.Fset.Position(f.Pos()).Filename, "_test.go")
 }

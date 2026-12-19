@@ -16,11 +16,14 @@ Reported, each under the check (the finding's category, the word after
     itself a root made from nothing (`ctx, cancel :=
     context.WithCancel(context.Background())`) does not count: the fix
     goes past it, to the command's, test's or caller's context. When the
-    work must outlive the call (a closure the function returns, deferred
-    cleanup, a call that stops or exits what the context belongs to), the
-    message leads with `context.WithoutCancel(ctx)`, since passing `ctx`
-    itself would cut the work short;
-  - `background-nil-fallback` where the context in scope is nil: in the
+    work must outlive the call (a closure the function returns, a callback
+    or goroutine it hands on, a value it returns or keeps such as an
+    `exec.Cmd` or a stream, deferred cleanup, a call that stops or exits
+    what the context belongs to), the message leads with
+    `context.WithoutCancel(ctx)`, since passing `ctx` itself would cut the
+    work short. In a callback that is given a context of its own, the
+    message names that parameter;
+  - `background-nil-fallback` where a context parameter is nil: in the
     body of `if ctx == nil`, in the else of `if ctx != nil`, or a default
     the next `if ctx != nil { v = ... }` replaces. Passing `ctx` there would
     pass nil;
@@ -34,7 +37,9 @@ Reported, each under the check (the finding's category, the word after
     `*testing.B` or `*testing.F` parameter (a helper in a testutil package);
   - `background-init` in `init`;
   - `background-global` in a package-level variable;
-  - `background` otherwise;
+  - `background` otherwise, and in a helper that builds a context for
+    cleanup or teardown (by its name or doc), pointing to
+    `context.WithoutCancel(ctx)`;
 - each use of a package-level variable initialised by one of them:
   `background-global`;
 - `struct-field`: a struct field of type `context.Context`, named, of an
@@ -86,10 +91,24 @@ library write:
   context another module's API hands out nil (logrus's `Entry.Context`,
   cobra's `Command.Context()` when `RunE` runs without `Execute`),
   directly or through the local it is copied to;
-- `context.WithCancel(context.Background())` with no context in scope
+- a nil fallback for a struct field or a package-level variable
+  (`if c.ctx == nil`, `parent := server.ctx`), and a lazy init that roots
+  the type's own lifetime there (`cr.ctx, cr.cancel =
+  context.WithCancel(context.Background())`): the nil is the type's unset
+  state, not a caller's mistake, and dropping the fallback would pass nil
+  where it is unset;
+- a context rooted in `context.Background()` with no context in scope
   whose cancel func the function stores in a field, a map or a struct
-  literal: the struct owns the lifetime, and taking one caller's context
-  would tie a shared lifetime to whichever caller came first;
+  literal, or returns, directly or through a struct literal and a call
+  (`NewContextWithCause(Context{Context: context.Background()})`): the
+  holder owns the lifetime, and taking one caller's context would tie a
+  shared lifetime to whichever caller came first;
+- `context.WithCancel(context.Background())` whose cancel the function
+  hands to `context.AfterFunc(ctx, cancel)`: the caller's context is
+  already joined for as long as the function wants it (a handshake), and
+  the context is detached on purpose after;
+- the `context.Background()` that fills a field `struct-field` reports:
+  one finding, at the field, says it;
 - `context.WithValue` with a key another module declares (an SDK's
   documented auth key): a setter around the one call adds nothing;
 - a key typed `any` or another interface: it was forwarded from a caller,
@@ -158,6 +177,22 @@ func runGitOutput(ctx context.Context, dir string, args ...string) (string, erro
 }
 ```
 
+A helper that builds a cleanup context is the exception: its callers pass
+`t.Context()` or a request's context, which is cancelled before cleanup
+runs. Take `ctx` and derive from `context.WithoutCancel(ctx)`:
+
+```go
+// Before
+func CleanupContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), CleanupTimeout)
+}
+
+// After
+func CleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), CleanupTimeout)
+}
+```
+
 ### `background-in-scope`
 
 Use the context in hand. For cleanup that must run
@@ -193,6 +228,23 @@ undo := func() {
 	_, _ = c.client.DeleteReaction(context.WithoutCancel(ctx), req)
 }
 return undo, nil
+```
+
+A callback that is given its own context should use it: the call that set
+the callback up has likely returned, and its `ctx` is done, when it runs.
+
+```go
+// Before
+cb := func(_ context.Context, result *ToolResult) {
+	pubCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	...
+}
+
+// After
+cb := func(ctx context.Context, result *ToolResult) {
+	pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	...
+}
 ```
 
 When the `ctx` in scope is a root the function made itself, the message

@@ -41,9 +41,9 @@ func record(d *diff, v string, ok bool, n *int64) {
 	d.changes = append(d.changes, change{Path: "n", OldValue: optionalNumber(n)})
 }
 
-// nullIfEmpty goes to database/sql, which reads a nil *string as NULL:
-// the pointer is the better type.
-func nullIfEmpty(s string) any { // want `returns-any-nil: nullIfEmpty returns any, but every value it returns is nil or string: return \*string, nil for none, so callers need no type assertion; database/sql and encoding/json read a nil pointer as NULL and null`
+// nullIfEmpty goes to database/sql, which reads a nil *string as NULL
+// and the untyped nil the same: a pointer gains nothing. Not reported.
+func nullIfEmpty(s string) any {
 	if s == "" {
 		return nil
 	}
@@ -55,8 +55,10 @@ func insert(ctx context.Context, db *sql.DB, name string) error {
 	return err
 }
 
-// nullCount has one caller that tests its local against nil: reported.
-func nullCount(n int) any { // want `returns-any-nil: nullCount returns any`
+// nullCount has one caller that tests its local against nil and stores it
+// in an any read by type switches elsewhere: a pointer would break those.
+// Not reported.
+func nullCount(n int) any {
 	if n == 0 {
 		return nil
 	}

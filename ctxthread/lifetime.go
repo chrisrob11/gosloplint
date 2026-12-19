@@ -3,6 +3,7 @@ package ctxthread
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
@@ -11,6 +12,8 @@ import (
 // Why work must not end with the caller's context, for outlives.
 const (
 	whyReturned = "in a closure that runs after the call returns"
+	whyCallback = "in a callback or goroutine that may run after the call returns"
+	whyKept     = "in a value the function returns or keeps, which lives past the call"
 	whyDeferred = "in deferred cleanup, which must run even once the work is cancelled"
 	whyShutdown = "in a call that shuts down what the context belongs to"
 )
@@ -24,6 +27,9 @@ func outlives(pass *analysis.Pass, stack []ast.Node) string {
 	if parent, ok := parentCall(stack); ok && stops(parent.Fun) {
 		return whyShutdown
 	}
+	if keptValue(pass, stack) {
+		return whyKept
+	}
 	for i := len(stack) - 2; i > 0; i-- {
 		switch stack[i].(type) {
 		case *ast.DeferStmt:
@@ -32,6 +38,9 @@ func outlives(pass *analysis.Pass, stack []ast.Node) string {
 			if returned(pass, stack, i) {
 				return whyReturned
 			}
+			if handedOn(pass, stack, i) {
+				return whyCallback
+			}
 		case *ast.FuncDecl:
 			return ""
 		}
@@ -39,23 +48,165 @@ func outlives(pass *analysis.Pass, stack []ast.Node) string {
 	return ""
 }
 
+// handedOn reports whether the function literal at stack[i] is handed on
+// to run later rather than run in place: an argument of a call, the
+// function of a go statement, or assigned to a local the function then
+// passes as an argument.
+func handedOn(pass *analysis.Pass, stack []ast.Node, i int) bool {
+	if i < 1 {
+		return false
+	}
+	lit := stack[i].(ast.Expr)
+	switch p := stack[i-1].(type) {
+	case *ast.CallExpr:
+		if slices.Contains(p.Args, lit) {
+			return true
+		}
+		_, isGo := stack[max(i-2, 0)].(*ast.GoStmt)
+		return p.Fun == lit && isGo
+	case *ast.AssignStmt:
+		return localDoes(pass, stack, i, p, passedOn)
+	}
+	return false
+}
+
+// localDoes reports whether the function around the function literal at
+// stack[i] does what does tests with the local the literal is assigned to
+// by as: returns it, or passes it on.
+func localDoes(pass *analysis.Pass, stack []ast.Node, i int, as *ast.AssignStmt, does func(*analysis.Pass, ast.Node, types.Object) bool) bool {
+	for j, r := range as.Rhs {
+		if r != stack[i] || j >= len(as.Lhs) {
+			continue
+		}
+		id, ok := as.Lhs[j].(*ast.Ident)
+		outer := innermostFunc(stack[:i])
+		return ok && outer >= 0 && does(pass, stack[outer], pass.TypesInfo.ObjectOf(id))
+	}
+	return false
+}
+
+// passedOn reports whether fn passes v as an argument of a call.
+func passedOn(pass *analysis.Pass, fn ast.Node, v types.Object) bool {
+	found := false
+	ast.Inspect(fn, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			for _, a := range call.Args {
+				if id, ok := ast.Unparen(a).(*ast.Ident); ok && v != nil && pass.TypesInfo.Uses[id] == v {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// keptValue reports whether the call atop stack is an argument of a call
+// whose result (an exec.Cmd, a stream, a conn) the function returns or
+// stores: the value lives past the call, and so must its context.
+func keptValue(pass *analysis.Pass, stack []ast.Node) bool {
+	n := len(stack)
+	if _, ok := parentCall(stack); !ok || n < 3 {
+		return false
+	}
+	assign, ok := stack[n-3].(*ast.AssignStmt)
+	fn := innermostFunc(stack)
+	if !ok || fn < 0 || len(assign.Rhs) != 1 {
+		return false
+	}
+	id, ok := assign.Lhs[0].(*ast.Ident)
+	if !ok {
+		return false
+	}
+	v := pass.TypesInfo.ObjectOf(id)
+	if v == nil || isContextType(v.Type()) {
+		return false
+	}
+	return returnsVar(pass, stack[fn], v) || storedIn(pass, stack[fn], v)
+}
+
+// cancelOwned reports whether the call atop stack roots a context whose
+// cancel func the function stores (in a field, a map, a struct literal)
+// or returns, reached through struct literals and call arguments
+// (NewContextWithCause(Context{Context: context.Background()})): the
+// holder owns the lifetime, which no one caller's context should end.
+func cancelOwned(pass *analysis.Pass, stack []ast.Node) bool {
+	fn := innermostFunc(stack)
+	for i := len(stack) - 2; i > fn && fn >= 0; i-- {
+		switch x := stack[i].(type) {
+		case *ast.CompositeLit, *ast.KeyValueExpr, *ast.UnaryExpr, *ast.ParenExpr, *ast.CallExpr:
+			continue
+		case *ast.ReturnStmt:
+			if len(x.Results) != 1 {
+				return false
+			}
+			tuple, ok := pass.TypesInfo.TypeOf(x.Results[0]).(*types.Tuple)
+			return ok && tuple.Len() == 2 && isFunc(tuple.At(1).Type())
+		case *ast.AssignStmt:
+			if len(x.Lhs) != 2 || len(x.Rhs) != 1 || !isFunc(pass.TypesInfo.TypeOf(x.Lhs[1])) {
+				return false
+			}
+			switch c := x.Lhs[1].(type) {
+			case *ast.SelectorExpr, *ast.IndexExpr:
+				return true
+			case *ast.Ident:
+				v := pass.TypesInfo.ObjectOf(c)
+				return storedIn(pass, stack[fn], v) || returnsVar(pass, stack[fn], v)
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// bridged reports whether the call atop stack roots a WithCancel whose
+// cancel the function hands to context.AfterFunc: the caller's ctx is
+// already joined for as long as the function wants it (a handshake), and
+// the context is detached on purpose after.
+func bridged(pass *analysis.Pass, stack []ast.Node) bool {
+	n := len(stack)
+	fn := innermostFunc(stack)
+	if n < 3 || fn < 0 || !lifetimeRoot(pass, stack) {
+		return false
+	}
+	assign, ok := stack[n-3].(*ast.AssignStmt)
+	if !ok || len(assign.Lhs) != 2 {
+		return false
+	}
+	id, ok := assign.Lhs[1].(*ast.Ident)
+	if !ok {
+		return false
+	}
+	cancel := pass.TypesInfo.ObjectOf(id)
+	found := false
+	ast.Inspect(stack[fn], func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && isContextFunc(pass, call, "AfterFunc") && len(call.Args) == 2 {
+			if a, ok := ast.Unparen(call.Args[1]).(*ast.Ident); ok && pass.TypesInfo.Uses[a] == cancel {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// isFunc reports whether t is a func type, as a cancel func is.
+func isFunc(t types.Type) bool {
+	_, ok := types.Unalias(t).Underlying().(*types.Signature)
+	return t != nil && ok
+}
+
 // returned reports whether the function literal at stack[i] is returned
 // by the function around it, directly or through the variable it is
 // assigned to.
 func returned(pass *analysis.Pass, stack []ast.Node, i int) bool {
-	lit := stack[i]
 	switch p := stack[i-1].(type) {
 	case *ast.ReturnStmt:
 		return true
 	case *ast.AssignStmt:
-		for j, r := range p.Rhs {
-			if r != lit || j >= len(p.Lhs) {
-				continue
-			}
-			id, ok := p.Lhs[j].(*ast.Ident)
-			outer := innermostFunc(stack[:i])
-			return ok && outer >= 0 && returnsVar(pass, stack[outer], pass.TypesInfo.ObjectOf(id))
-		}
+		return localDoes(pass, stack, i, p, returnsVar)
 	}
 	return false
 }
@@ -132,29 +283,6 @@ func rootedLocal(pass *analysis.Pass, stack []ast.Node, v *types.Var) bool {
 		return true
 	})
 	return n > 0 && n == rooted
-}
-
-// cancelStored reports whether the call atop stack is the parent of
-// context.WithCancel whose cancel func the function stores in a field, a
-// map or a struct literal: the struct owns the lifetime, which no one
-// caller's context should end.
-func cancelStored(pass *analysis.Pass, stack []ast.Node) bool {
-	n := len(stack)
-	if n < 3 {
-		return false
-	}
-	assign, ok := stack[n-3].(*ast.AssignStmt)
-	if !ok || len(assign.Lhs) != 2 || len(assign.Rhs) != 1 {
-		return false
-	}
-	switch c := assign.Lhs[1].(type) {
-	case *ast.SelectorExpr, *ast.IndexExpr:
-		return true
-	case *ast.Ident:
-		fn := innermostFunc(stack)
-		return fn >= 0 && storedIn(pass, stack[fn], pass.TypesInfo.ObjectOf(c))
-	}
-	return false
 }
 
 // storedIn reports whether fn puts v in a struct literal, or assigns it to

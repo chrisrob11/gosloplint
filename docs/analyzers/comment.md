@@ -357,8 +357,14 @@ if err != nil {
 
 ### `narrates-test`
 
-Each numbered step states a rule the test checks: make each a `t.Run`
-subtest named for its rule, so a failure names the rule that broke.
+When each numbered step stands alone and ends in an assertion of its own,
+each states a rule the test checks: make each a `t.Run` subtest named for
+its rule, so a failure names the rule that broke. When the steps build on
+each other (a later step reads what an earlier one made) or one changes
+the test's environment (`t.Setenv`, `t.Cleanup`, `t.Chdir`, all undone
+when a subtest ends), they are one sequence: the message says to drop the
+numbers and keep it as one, saying why where the order matters, since
+subtests would break what the later steps prove.
 
 ```go
 // Before

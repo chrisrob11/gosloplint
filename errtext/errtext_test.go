@@ -15,7 +15,7 @@ import (
 )
 
 func TestTextMatchesAreReported(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), errtext.Analyzer, "match", "bedrock")
+	analysistest.Run(t, analysistest.TestData(), errtext.Analyzer, "match", "bedrock", "awsclient")
 }
 
 func TestIdentityMatchesSearchesAndFormattersAreClean(t *testing.T) {

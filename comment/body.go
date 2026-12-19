@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"regexp"
 	"slices"
 	"strings"
@@ -296,16 +297,20 @@ func narrates(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
 				continue
 			}
 			if len(run) >= minRun {
-				reportRun(pass, s, run, test)
+				reportRun(pass, s, run, test, l)
 			}
 			run = nil
 		}
 	}
 }
 
-// reportRun reports a run of step comments, under NarratesTest when test
-// holds it and its first step is numbered.
-func reportRun(pass *analysis.Pass, s Settings, run []*ast.CommentGroup, test bool) {
+// reportRun reports a run of step comments of l, under NarratesTest when
+// test holds it and its first step is numbered. Subtests fit only steps
+// that each stand alone and end in an assertion of their own: steps that
+// read what an earlier one made, or change the test's environment
+// (t.Setenv, t.Cleanup, t.Chdir, undone when a subtest ends), are one
+// sequence, and splitting them would break what the later steps prove.
+func reportRun(pass *analysis.Pass, s Settings, run []*ast.CommentGroup, test bool, l stmtList) {
 	first := strings.TrimSpace(strings.TrimPrefix(run[0].List[0].Text, "//"))
 	check, msg := Narrates, "%s: %d comments in a row narrate each step (%q, ...): the code already says what each step does; "+
 		"delete them, keep a comment only where it says why (a constraint, an invariant, an order that matters), "+
@@ -313,10 +318,84 @@ func reportRun(pass *analysis.Pass, s Settings, run []*ast.CommentGroup, test bo
 	if test && numbered.MatchString(first) {
 		check, msg = NarratesTest, "%s: %d numbered steps in a row (%q, ...) each state a rule the test checks: "+
 			"make each step a t.Run subtest named for its rule, so a failure names the rule that broke, and drop the numbers"
+		if !standAlone(pass, steps(run, l)) {
+			msg = "%s: %d numbered steps in a row (%q, ...) build on each other, so they are one sequence, not subtests: " +
+				"drop the numbers, and where the order matters say why in place of a number"
+		}
 	}
 	if s.enabled(check) {
 		pass.Report(analysis.Diagnostic{Pos: run[0].Pos(), Category: check, Message: fmt.Sprintf(msg, check, len(run), first)})
 	}
+}
+
+// steps splits l's statements after each comment of run into that step's
+// statements: those up to the next step's comment, or the end of l.
+func steps(run []*ast.CommentGroup, l stmtList) [][]ast.Stmt {
+	out := make([][]ast.Stmt, len(run))
+	for i, cg := range run {
+		end := l.close
+		if i+1 < len(run) {
+			end = run[i+1].Pos()
+		}
+		for _, st := range l.list {
+			if st.Pos() > cg.End() && st.Pos() < end {
+				out[i] = append(out[i], st)
+			}
+		}
+	}
+	return out
+}
+
+// standAlone reports whether each step asserts on its own (t.Fatal,
+// t.Error, assert., require.), reads nothing an earlier step declared, and
+// changes no test environment (t.Setenv, t.Cleanup, t.Chdir).
+func standAlone(pass *analysis.Pass, steps [][]ast.Stmt) bool {
+	declared := map[types.Object]bool{}
+	for _, step := range steps {
+		asserts, ok := false, true
+		assigned := map[*ast.Ident]bool{}
+		for _, st := range step {
+			ast.Inspect(st, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					if x.Tok == token.ASSIGN {
+						for _, lhs := range x.Lhs {
+							if id, isID := lhs.(*ast.Ident); isID {
+								assigned[id] = true
+							}
+						}
+					}
+				case *ast.SelectorExpr:
+					switch name := x.Sel.Name; {
+					case name == "Setenv" || name == "Cleanup" || name == "Chdir":
+						ok = false
+					case strings.HasPrefix(name, "Fatal") || strings.HasPrefix(name, "Error") || strings.HasPrefix(name, "Fail"):
+						asserts = true
+					}
+					if id, isID := x.X.(*ast.Ident); isID && (id.Name == "assert" || id.Name == "require") {
+						asserts = true
+					}
+				case *ast.Ident:
+					if obj := pass.TypesInfo.Uses[x]; obj != nil && declared[obj] && !assigned[x] {
+						ok = false
+					}
+				}
+				return ok
+			})
+		}
+		if !ok || !asserts {
+			return false
+		}
+		for _, st := range step {
+			ast.Inspect(st, func(n ast.Node) bool {
+				if id, isID := n.(*ast.Ident); isID && pass.TypesInfo.Defs[id] != nil {
+					declared[pass.TypesInfo.Defs[id]] = true
+				}
+				return true
+			})
+		}
+	}
+	return true
 }
 
 // trailing reports whether cg is a line comment after a statement of l.

@@ -8,11 +8,13 @@ import (
 
 var _, _ = config.Load()
 
-// An AWS error code is carried by smithy.APIError, which errors.As reaches.
+// This package loads AWS config but reaches AWS through another SDK,
+// whose errors are its own type, not smithy.APIError: errors.As with
+// smithy.APIError would miss them, so no AWS code fix is named.
 func explain(err error) string {
 	msg := err.Error()
 	switch {
-	case strings.Contains(msg, "ExpiredTokenException"): // want `the text of err matched by strings.Contains: "ExpiredTokenException" is an AWS error code, which the SDK's errors carry in smithy.APIError: match it with var ae smithy.APIError; errors.As\(err, &ae\) && ae.ErrorCode\(\) == "ExpiredTokenException", from github.com/aws/smithy-go`
+	case strings.Contains(msg, "ExpiredTokenException"): // want `the text of err matched by strings.Contains: no sentinel`
 		return "log in again"
 	case strings.Contains(msg, "failed to refresh cached credentials"): // want `the text of err matched by strings.Contains: no sentinel`
 		return "refresh the credentials"

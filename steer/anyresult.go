@@ -28,8 +28,8 @@ const (
 		"and encoding/json writes null, so pass the pointer itself where %s is called and delete %s"
 	msgAnyParam = "%s returns its parameter %s unchanged as any: make it generic, [T any] with %s T and a T result, " +
 		"so callers get back the type they passed"
-	msgAnyShape = "%s returns %s built under fixed keys (%s): define a struct with json tags for that shape and return it, " +
-		"so callers and the compiler know its fields"
+	msgAnyShape = "%s returns %s built under fixed keys (%s): define a struct with a field for each key (json tags where it is " +
+		"encoded as JSON) and return it, so callers and the compiler know its fields"
 	msgAnyObject = "%s returns %s built as a Kubernetes %s object under fixed keys (%s): build it as k8s.io/api's typed %s " +
 		"(networkingv1.NetworkPolicy for a NetworkPolicy, corev1.Pod for a Pod), so the compiler checks its fields, and convert it with " +
 		"runtime.DefaultUnstructuredConverter.ToUnstructured where a map is needed"
@@ -132,9 +132,12 @@ func (c *checker) anyShape(rc resultCtx, res ast.Expr, v anyValue) {
 		return
 	}
 	t := c.pass.TypesInfo.TypeOf(res)
-	dictated := false
+	dictated := c.apiTakes(t, rc.obj)
 	c.callFlows(rc.obj, func(to types.Type, elem bool) {
 		dictated = dictated || !elem && types.Identical(to, t)
+	})
+	c.resultArgs(rc.obj, func(to types.Type, via *ast.CallExpr) {
+		dictated = dictated || types.Identical(to, t) || nonJSONEncoder(c.pass.TypesInfo, via)
 	})
 	switch typ := types.ExprString(res); {
 	case v.kind != "":
@@ -175,6 +178,11 @@ func (c *checker) anyTyped(rc resultCtx, res ast.Expr, pos int, t types.Type, ni
 		if ptr || !intoSQL {
 			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyTyped, site, typ, conc, conc))
 		}
+	case !c.assertedResult(rc.obj):
+		// A result that goes into SQL arguments, a JSON map or a %v, or
+		// is stored in an any that is type-switched later, gains nothing
+		// from a pointer, or breaks: only a caller's type assertion is
+		// one the pointer removes.
 	default:
 		if p := c.derefsParam(rc, pos, t); p != "" {
 			c.report(res, AnyNil, fmt.Sprintf(msgAnyDeref, site, typ, p, rc.site, rc.site))

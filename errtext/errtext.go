@@ -137,6 +137,10 @@ type checker struct {
 	helper *ast.FuncDecl
 	// fn is the function the node visited sits in, if any.
 	fn *ast.FuncDecl
+	// partial is set while the match reported looks for the text inside
+	// the error's (strings.Contains, Index, a prefix or suffix), not for
+	// the whole of it.
+	partial bool
 }
 
 func (c *checker) visit(n ast.Node) bool {
@@ -254,6 +258,8 @@ func (c *checker) report(pos token.Pos, e ast.Expr, others []ast.Expr, how strin
 		return
 	}
 	src := source(c.text(e))
+	c.partial = strings.HasPrefix(how, "matched by strings.") && !strings.HasSuffix(how, "EqualFold") &&
+		!strings.HasSuffix(how, "Compare")
 	fix, fragile := c.fix(c.text(e), src, others)
 	if fragile && (c.helper != nil && c.helper.Pos() <= pos && pos < c.helper.End() || c.namedConstants(others)) {
 		return
@@ -319,6 +325,9 @@ func (c *checker) fix(call *ast.CallExpr, src string, others []ast.Expr) (string
 	}
 	carried := func(std bool) string {
 		for _, t := range texts {
+			if std && c.partial && strings.Contains(Normalize(t), "eof") && !c.readPath(call) {
+				continue
+			}
 			if name, match := c.alternative(t, c.qual, std); name != "" {
 				verb := "carries"
 				if strings.Contains(name, " or ") {

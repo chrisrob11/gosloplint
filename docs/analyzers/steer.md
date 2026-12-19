@@ -22,23 +22,34 @@ Reported:
   each returns its own, and no slice, array or map of the package holds
   the interface, a type parameter on it.
 - `returns-any-nil`: such a result where every value returned is `nil` or
-  one concrete type: `*T`, `nil` for none. When every value is what a
-  pointer parameter points to (`NullInt(i *int)` returning `*i`), the fix
-  named is to pass the pointer and delete the function. Not reported when
-  some call's result lands as one value in an `any` whose `nil` its reader
-  sees: an `any` parameter, field, variable or result, a local passed on
-  only as one, or one side of `==` or `!=` against an `any`
-  (`setOpt(p, key, envPane())` where `setOpt` tests `v != nil`). There a
-  nil `*T` would be a non-nil `any`, so the untyped `nil` is the point. An
-  element of a slice or map of `any`, a variadic argument included, and an
-  argument of `database/sql` do not count: what reads a collection or a
-  query's arguments reads a nil pointer as nil.
+  one concrete type, when some caller type-asserts or type-switches the
+  result, directly or through the local it is assigned to: `*T`, `nil` for
+  none, removes that assertion. When every value is what a pointer
+  parameter points to (`NullInt(i *int)` returning `*i`), the fix named is
+  to pass the pointer and delete the function. Not reported otherwise: a
+  value that only goes into SQL arguments, a JSON map or a `%v` gains
+  nothing from a pointer (`%v` prints its address), and one stored in an
+  `any` that is type-switched elsewhere would break (`case string:` no
+  longer matches a `*string`). Nor when some call's result lands as one
+  value in an `any` whose `nil` its reader sees: an `any` parameter,
+  field, variable or result, a local passed on only as one, or one side of
+  `==` or `!=` against an `any` (`setOpt(p, key, envPane())` where
+  `setOpt` tests `v != nil`). There a nil `*T` would be a non-nil `any`,
+  so the untyped `nil` is the point.
 - `returns-any-shape`: such a result built as a map under constant keys
   (`map[string]any{"id": id, "kind": "user"}`, or a map filled by
   `m["name"] = name`), or a slice of such maps, outside test files. The
   keys are a struct's fields. A map with an `apiVersion` key and a
   constant `kind` is a Kubernetes object: the fix named is the kind's
-  typed struct from `k8s.io/api`.
+  typed struct from `k8s.io/api`. Not reported when the map is what an API
+  takes: the package's exported API holds that map type (an exported
+  field such as `Event.Payload map[string]any`, a parameter of another
+  exported function such as `LogFeed(kind string, payload
+  map[string]any)`); a call, directly or through the local it is assigned
+  to, passes it where that map type is the parameter (a synthetic node fed
+  back into a walker of generic maps); or it reaches a TOML or YAML
+  encoder, where json tags mean nothing and a struct's field names become
+  the keys.
 - `returns-any-pairs`: a `[]any` of constant string keys and values,
   slog's `...any` arguments (`[]any{"id", id}`, `append(args, "n", n)`).
 - `returns-interface`: an unexported interface (or one of package `main`)
@@ -286,30 +297,33 @@ func (r *AnthropicRunner) Send(prompt string, conv []anthropic.Message) (anthrop
 
 ### `returns-any-nil`
 
-Return a pointer, `nil` for none. `database/sql` sends a nil pointer as
-`NULL`, and `encoding/json` writes `null`, so a helper that existed only to
-produce an untyped `nil` goes away. Where a caller stores the result in an
-`any` and later tests it against `nil`, test the pointer before storing it:
-a nil `*string` in an `any` is not `nil`.
+Return a pointer, `nil` for none, so the caller's type assertion goes
+away. Where a caller stores the result in an `any` and later tests it
+against `nil`, test the pointer before storing it: a nil `*string` in an
+`any` is not `nil`.
 
 ```go
 // Before
-func nullIfEmpty(s string) any {
+func nullName(s string) any {
 	if s == "" {
 		return nil
 	}
 	return s
 }
-db.ExecContext(ctx, q, nullIfEmpty(name))
+if s, ok := nullName(name).(string); ok {
+	greet(s)
+}
 
-// After: callers pass a *string, nil for none.
-func nullIfEmpty(s string) *string {
+// After
+func nullName(s string) *string {
 	if s == "" {
 		return nil
 	}
 	return &s
 }
-db.ExecContext(ctx, q, nullIfEmpty(name))
+if s := nullName(name); s != nil {
+	greet(*s)
+}
 ```
 
 `returns-any-nil`, what a pointer parameter points to: the pointer already
@@ -332,9 +346,10 @@ args := []any{issue.Title, issue.EstimatedMinutes}
 
 ### `returns-any-shape`
 
-Declare the struct the keys describe, with json tags
-(`omitempty` for a key set only sometimes), and return it. Callers and the
-compiler see its fields; a typo in a key becomes a build error.
+Declare the struct the keys describe, a field for each key, and return
+it; where it is encoded as JSON, give it json tags (`omitempty` for a key
+set only sometimes). Callers and the compiler see its fields; a typo in a
+key becomes a build error.
 
 ```go
 // Before

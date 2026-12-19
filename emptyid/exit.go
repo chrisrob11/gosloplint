@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/types"
+	"regexp"
 	"strings"
 
 	"github.com/chrisrob11/gosloplint/internal/camel"
@@ -103,23 +104,36 @@ var (
 )
 
 // optional reports whether the function says an empty input is nothing to
-// do: its name starts Try or Maybe (a best-effort call), or its doc comment
-// says an empty value is a no-op, ignored or legitimate.
+// do: its name starts Try or Maybe (a best-effort call), or a sentence of
+// its doc comment about an empty value says it is valid or what it means
+// (a no-op, ignored, allowed, off, the default, "means no override").
 func (fn funcInfo) optional() bool {
 	words := camel.Words(fn.name)
 	if len(words) > 0 && (strings.EqualFold(words[0], "try") || strings.EqualFold(words[0], "maybe")) {
 		return true
 	}
-	doc := strings.ToLower(fn.doc)
-	if !strings.Contains(doc, "empty") {
-		return false
-	}
-	for _, w := range []string{"no-op", "noop", "no op", "does nothing", "ignored", "nothing to do", "legitimate"} {
-		if strings.Contains(doc, w) {
-			return true
+	for _, s := range strings.Split(strings.ToLower(fn.doc), ".") {
+		if !emptyWord.MatchString(s) && !strings.Contains(s, `""`) {
+			continue
+		}
+		if strings.Contains(s, "not allowed") || strings.Contains(s, "disallowed") || strings.Contains(s, "error") ||
+			strings.Contains(s, "invalid") {
+			continue
+		}
+		for _, w := range emptyMeanings {
+			if strings.Contains(s, w) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// emptyMeanings are the words a doc comment uses to say an empty value is
+// valid and what it stands for.
+var emptyMeanings = []string{
+	"no-op", "noop", "no op", "does nothing", "ignored", "nothing to do", "legitimate",
+	"allowed", "is off", "disabled", "means", "default", "optional",
 }
 
 // removesIf reports whether the function removes on a condition
@@ -315,3 +329,6 @@ func (c *checker) responseWriter(e ast.Expr) bool {
 	obj := named.Obj()
 	return obj.Pkg() != nil && obj.Pkg().Path() == "net/http" && obj.Name() == "ResponseWriter"
 }
+
+// emptyWord matches the word empty, not emptyid or emptyDir.
+var emptyWord = regexp.MustCompile(`\bempty\b`)

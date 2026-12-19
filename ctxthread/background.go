@@ -31,10 +31,13 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 	}
 	ctxType := pass.TypesInfo.TypeOf(call)
 	if x, ok := nilGuarded(pass, stack, ctxType); ok {
-		if optionalContext(pass, stack, x) {
+		if optionalContext(pass, stack, x) || !isParam(pass, stack, x) {
 			return "", ""
 		}
 		return BackgroundNilFallback, name + " replaces a nil " + types.ExprString(x) + ": the context package says never to pass a nil Context, so drop the fallback and require a ctx from the caller"
+	}
+	if fieldReported(pass, stack, st.fieldReported) || bridged(pass, stack) {
+		return "", ""
 	}
 	if decl, ok := stack[fn].(*ast.FuncDecl); ok {
 		if inner, ok := wrapped(pass, decl, call); ok {
@@ -48,6 +51,12 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 			}
 			return BackgroundWrapper, msg
 		}
+	}
+	if p, ok := callbackParam(pass, stack, ctxType); ok {
+		if p == "_" {
+			return BackgroundInScope, name + " ignores the context this callback is given: name its context parameter (now _) and use it, since the callback may run after the call that set it up returns, when that call's ctx is done"
+		}
+		return BackgroundInScope, name + " ignores " + p + ", the context this callback is given: use " + p + ", since the callback may run after the call that set it up returns, when that call's ctx is done"
 	}
 	why := outlives(pass, stack)
 	threaded := func(v *types.Var) bool { return implements(v.Type(), ctxType) && !rootedLocal(pass, stack, v) }
@@ -82,10 +91,98 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 		}
 		return BackgroundInit, name + " in init: init runs on import with no caller to cancel or bound what it starts. Move the work to a function that takes ctx and call it from main or a constructor"
 	}
-	if lifetimeRoot(pass, stack) && cancelStored(pass, stack) {
+	if decl, ok := stack[outermostFunc(stack)].(*ast.FuncDecl); ok && cleanupHelper(decl) {
+		return Background, name + " in " + decl.Name.Name + ", a helper for cleanup: take ctx and derive from context.WithoutCancel(ctx), which keeps the caller's values but still runs once the caller's context (a t.Context(), a request's) is cancelled, as cleanup must"
+	}
+	if cancelOwned(pass, stack) {
 		return "", ""
 	}
 	return Background, name + " creates a context from nothing: take ctx as the first parameter from the caller"
+}
+
+// cleanupHelper reports whether decl builds a context for cleanup or
+// teardown, by its name or its doc comment: CleanupContext,
+// teardownCtx, "returns a context for teardown".
+func cleanupHelper(decl *ast.FuncDecl) bool {
+	text := strings.ToLower(decl.Name.Name + " " + decl.Doc.Text())
+	return strings.Contains(text, "cleanup") || strings.Contains(text, "teardown") || strings.Contains(text, "tear down")
+}
+
+// isParam reports whether x, the nil context a fallback replaces, is a
+// parameter of a function in stack, directly or through the local it is
+// copied to: a caller's value. A field or a global left nil is the
+// type's own unset state, which a fallback (or a constructor) settles.
+func isParam(pass *analysis.Pass, stack []ast.Node, x ast.Expr) bool {
+	id, ok := ast.Unparen(x).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	obj := pass.TypesInfo.Uses[id]
+	if def, ok := ast.Unparen(definition(pass, stack, obj)).(*ast.Ident); ok {
+		obj = pass.TypesInfo.Uses[def]
+	}
+	for _, n := range stack {
+		ft := funcType(n)
+		if ft == nil {
+			continue
+		}
+		for _, field := range ft.Params.List {
+			for _, name := range field.Names {
+				if pass.TypesInfo.Defs[name] == obj {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// fieldReported reports whether the call atop stack is the value a struct
+// literal or an assignment gives a field that struct-field already
+// reports: one finding, at the field, says it.
+func fieldReported(pass *analysis.Pass, stack []ast.Node, reported map[*types.Var]bool) bool {
+	n := len(stack)
+	if n < 3 || len(reported) == 0 {
+		return false
+	}
+	call := stack[n-1].(ast.Expr)
+	parent := stack[n-2]
+	if kv, ok := parent.(*ast.KeyValueExpr); ok {
+		v, _ := pass.TypesInfo.Uses[kv.Key.(*ast.Ident)].(*types.Var)
+		return v != nil && reported[v]
+	}
+	if lit, ok := parent.(*ast.CompositeLit); ok {
+		st, ok := types.Unalias(pass.TypesInfo.TypeOf(lit)).Underlying().(*types.Struct)
+		if !ok {
+			return false
+		}
+		i := slices.Index(lit.Elts, call)
+		field, _ := fieldOf(pass, st, i, call)
+		return field != nil && reported[field]
+	}
+	return false
+}
+
+// callbackParam returns the name of the context parameter of the
+// innermost function literal in stack, when that literal is handed on (an
+// argument, a goroutine, or a local passed as one) rather than run in
+// place: the callback is given its own context, the one to use.
+func callbackParam(pass *analysis.Pass, stack []ast.Node, ctxType types.Type) (string, bool) {
+	i := innermostFunc(stack)
+	lit, ok := stack[max(i, 0)].(*ast.FuncLit)
+	if !ok || !handedOn(pass, stack, i) {
+		return "", false
+	}
+	for _, field := range lit.Type.Params.List {
+		if !implements(pass.TypesInfo.TypeOf(field.Type), ctxType) {
+			continue
+		}
+		for _, id := range field.Names {
+			return id.Name, true
+		}
+		return "_", true
+	}
+	return "", false
 }
 
 // lifetimeFix is the message for a package-level context and cancel func.

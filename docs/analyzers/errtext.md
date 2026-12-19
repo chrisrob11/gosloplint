@@ -52,12 +52,16 @@ this order:
    can be. A producer in this module comes before the standard library:
    the package's own "workspace %d out of range" is what a match of "out
    of range" reads, not `strconv.ErrRange`.
-3. **An AWS error code**: the package imports the AWS SDK (a path under
-   `github.com/aws/`) and the text is one CamelCase word, as AWS spells
-   its codes (`ExpiredToken`, `InvalidGrantException`). The SDK's errors
-   carry the code in `smithy.APIError`, which `errors.As` reaches through
-   any wrapping: `var ae smithy.APIError; errors.As(err, &ae) &&
-   ae.ErrorCode() == "ExpiredToken"`, from `github.com/aws/smithy-go`.
+3. **An AWS error code**: the package imports an AWS SDK v2 service client
+   (a path under `github.com/aws/aws-sdk-go-v2/service/`) or
+   `github.com/aws/smithy-go`, and the text is one CamelCase word, as AWS
+   spells its codes (`ExpiredToken`, `InvalidGrantException`). The SDK's
+   errors carry the code in `smithy.APIError`, which `errors.As` reaches
+   through any wrapping: `var ae smithy.APIError; errors.As(err, &ae) &&
+   ae.ErrorCode() == "ExpiredToken"`, from `github.com/aws/smithy-go`. A
+   package that only loads AWS config and reaches AWS through another SDK
+   (`anthropic-sdk-go`'s Bedrock middleware) gets that SDK's error type,
+   which `smithy.APIError` misses.
 4. **A client library's predicate reports it**: the error was last set by
    a call into the Kubernetes client (a package under `k8s.io/`, or a
    package of this module that imports one) or the Docker client
@@ -112,7 +116,11 @@ The standard library texts, each matched whole (case aside):
 
 `syscall.Errno` matches the `fs` errors through its `Is` method, and
 `i/o timeout` is the text of both a deadline and a dial timeout, which
-`net.Error`'s `Timeout` covers.
+`net.Error`'s `Timeout` covers. A search for `EOF` inside the text
+(`strings.Contains(err.Error(), "EOF")`) is read as `io.EOF` only when a
+read (`Read`, `ReadString`, `Recv`, `Decode`, `Next`, `Scan`, `Copy`) last
+set the error: "unexpected EOF" in a template parser's message is part of
+its text, not `io.EOF`, and `errors.Is` would never find it.
 
 Not reported:
 

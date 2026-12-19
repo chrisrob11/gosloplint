@@ -54,13 +54,33 @@ Not reported, because each is how Go says "nothing to do":
   a missing target as done (it reads `http.StatusNotFound`,
   `fs.ErrNotExist`, `apierrors.IsNotFound`): either is idempotent, as
   `os.RemoveAll` on a missing path is.
-- A function whose doc comment says an empty value is a no-op, ignored or
-  legitimate ("Pass an empty session id to no-op"), and one whose name
-  starts Try or Maybe: both tell the caller that an empty input does
-  nothing.
+- A function whose doc comment says what an empty value means: a no-op,
+  ignored, legitimate, allowed, off, the default, optional ("Pass an empty
+  session id to no-op", "An empty name is allowed: the manager generates
+  one", `("" is off)`, "An empty name means that no override was
+  requested"), and one whose name starts Try or Maybe: both tell the caller
+  that an empty input does nothing. A doc that says empty is not allowed,
+  or an error, does not count.
+- For the core finding, a validator: a function whose name starts
+  Validate, Verify or Check with an error as its one result. Its nil says
+  "nothing wrong with this value", and an empty value is one it has
+  nothing to check in; making it return an error breaks every caller that
+  leaves an optional value out.
+- For the core finding, a guard joined by `||` to a test of something else
+  against a constant (`item.Kind != KindCreate || item.Create == nil ||
+  item.Create.Key == ""`): the guard first asks whether the check applies.
+- For the core finding, a field that another function of the package also
+  tests for emptiness (`tc.workerID != ""`): empty is a state the code
+  knows ("no worker started yet").
+- For the core finding, a guard the function's own lookup repeats: after
+  it, the function looks the value up and returns nil again when nothing
+  is found (`lock := locks.Get(tabID); if lock == nil { return nil }`), so
+  an empty value would pass the same way.
 - A comment that says what the empty value means: one on its own line in
   the guard's body (`// Root node.`), or one right above the guard that
-  speaks of the empty value ("an empty id means no assertion available").
+  speaks of the empty value ("an empty id means no assertion available")
+  or names the field ("node_name is required ... registered once it is
+  scheduled").
 - A guard where empty is one of the defaults it names, joined by `||` to a
   test of the same value against a non-empty constant (`name == "" ||
   name == "host"`, `name == "" || name == PresetDefault`).

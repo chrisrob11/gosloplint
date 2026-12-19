@@ -20,7 +20,6 @@ slop.go:96:1: emptyid: ignore: //gosloplint:ignore emptyid needs a reason after 
 slop.go:98:2: emptyid: guard on empty userID exits silently with a nil error, so a call that lost its ID reports success: return an error such as fmt.Errorf("Forget: empty userID"), or have the caller validate the ID (gosloplint)
 slop.go:104:1: narration: history: "now uses" narrates how the code changed: say what the code does now and why; the story of the change belongs in the commit message (gosloplint)
 slop.go:115:21: errtext: the text of err compared with ==: syscall.ECONNRESET carries this message; match it with errors.Is(err, syscall.ECONNRESET) (gosloplint)
-slop.go:121:21: ctxthread: background: context.TODO creates a context from nothing: take ctx as the first parameter from the caller (gosloplint)
 slop_test.go:6:2: emptyskip: TestUploadResumes: test body is only a skip: it reports green and runs nothing. Write the test, or delete it; if the behaviour cannot be tested, say why with //emptyskip:ok <reason> above the skip (gosloplint)
 slop_test.go:11:5: selfassert: != compares err to itself, so it is false whatever err holds: compare against the expected value, written out independently of the code under test (gosloplint)
 slop_test.go:27:6: cannotfail: no-assert: TestTwiceLogs calls no t.Error, t.Fatal or assertion, directly or through a helper, so it passes whatever the code does: assert on a result; if it only checks for a panic, say so in a comment on it ("must not panic"), or assert the side effect the code must not have (gosloplint)

@@ -25,13 +25,16 @@
 // 0 on a collection; a guard in a function literal; a bare return from a
 // function that removes (Clear, Release, ...), or a nil error from one that
 // removes on a condition (clearIfMatches) or takes a missing target as done
-// (it reads a NotFound or NotExist); a function whose doc calls an empty
-// input a no-op, or named Try... or Maybe...; id == "" || seen[id]; and a
-// body that reports before leaving. Nor, but for fail-open, a guard whose
-// empty value is meant (see meantEmpty): a default named beside it, a flag
-// joined to it, all inputs empty, a comment saying what empty means; and a
-// no-op in a function that drops when full, enriches a result it has begun,
-// or records a parsed name as a map key.
+// (it reads a NotFound or NotExist); a function whose doc says what an
+// empty input means (a no-op, allowed, off, the default), or named Try...
+// or Maybe...; id == "" || seen[id]; and a body that reports before
+// leaving. Nor, but for fail-open, a guard whose empty value is meant (see
+// meantEmpty): a default named beside it, a flag joined to it, all inputs
+// empty, a comment saying what empty means; a no-op in a function that
+// drops when full, enriches a result it has begun, or records a parsed
+// name as a map key; and a nil error from a validator, beside a test that
+// the check applies, on a field other code tests for empty, or before a
+// lookup that passes a missing value the same way.
 //
 // An identifier is a name whose last camelCase or snake_case word is in
 // -suffixes (default id,ids,key,keys,name), so "valid" and "grid" stay out.
