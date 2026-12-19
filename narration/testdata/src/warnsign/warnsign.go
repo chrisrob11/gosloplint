@@ -8,12 +8,13 @@ import "fmt"
 // WARNING: the caller must hold mu.
 func One() {}
 
-// Two marks its doc and its body.
+// Two marks its doc and its body: one finding, at the second marker, names
+// all three.
 //
-// NOTE: n is never negative. // want `warnsign: "NOTE:" is one of 3 warning markers in Two: a marker on every comment marks none; keep only ".+" at line 15, on the one comment a reader must not miss, and make this one a plain sentence that says what goes wrong`
+// NOTE: n is never negative.
 func Two(n int) int {
-	// ⚠ the slice aliases the input.
-	// **IMPORTANT:** keep this sorted. // want `"IMPORTANT:" is one of 3 warning markers in Two: a marker on every comment marks none; keep only ".+" at line 15`
+	// ⚠ the slice aliases the input. // want `warnsign: 3 warning markers in Two \("NOTE:" at line \d+, "⚠" at line \d+, "IMPORTANT:" at line \d+\): a marker on every comment marks none; keep one, on the comment whose violation breaks something \(lost data, a deadlock, a leak\), and make the others plain sentences that say what goes wrong`
+	// **IMPORTANT:** keep this sorted.
 	return n
 }
 
@@ -26,15 +27,15 @@ type T struct {
 	Limit int
 	// CAUTION: not safe for concurrent use.
 	mu int
-	// NOTE: zero is off. // want `"NOTE:" is one of 2 warning markers in T.Mode`
+	// NOTE: zero is off.
 	//
 	// NOTE: one is on, in a paragraph of its own, so the block counts once.
-	Mode  int // ⚠ never two.
+	Mode  int // ⚠ never two. // want `2 warning markers in T.Mode`
 	Inner struct {
 		// NOTE: the inner field is its own unit.
 		Deep int
 		// NOTE: and so is its sibling.
-		Deeper int // NOTE: but not its line comment. // want `"NOTE:" is one of 2 warning markers in T.Inner.Deeper`
+		Deeper int // NOTE: but not its line comment. // want `2 warning markers in T.Inner.Deeper`
 	}
 }
 
@@ -49,7 +50,7 @@ type Store interface {
 	Put(int)
 	// Del removes a row.
 	// NOTE: Del is idempotent.
-	// NOTE: and slow. // want `"NOTE:" is one of 2 warning markers in Store.Del`
+	// NOTE: and slow. // want `2 warning markers in Store.Del`
 	Del()
 	// IMPORTANT: an embedded interface is a unit too.
 	fmt.Stringer
@@ -64,7 +65,7 @@ func (t *T) Reset() { t.mu = 0 }
 //
 // Important: the receiver grows.
 func (t T) Grow() {
-	// Warning: t is a copy. // want `"Warning:" is one of 2 warning markers in T.Grow: .*keep only "Important:"`
+	// Warning: t is a copy. // want `2 warning markers in T.Grow \("Important:" at line \d+, "Warning:" at line \d+\)`
 	_ = t
 }
 
@@ -74,7 +75,7 @@ const (
 	// NOTE: b follows a, its own unit.
 	b = 2
 	// NOTE: c is last.
-	c = 3 // NOTE: and marked twice. // want `"NOTE:" is one of 2 warning markers in c`
+	c = 3 // NOTE: and marked twice. // want `2 warning markers in c `
 )
 
 // The group has a marker on its doc, apart from its specs.
@@ -86,7 +87,7 @@ type (
 	// NOTE: U is a counter.
 	U int
 
-	// NOTE: a comment between specs belongs to the group. // want `"NOTE:" is one of 2 warning markers in this type group`
+	// NOTE: a comment between specs belongs to the group. // want `2 warning markers in this type group`
 
 	// V holds one too.
 	//
@@ -95,7 +96,7 @@ type (
 )
 
 // ⚠ a section comment between declarations.
-// ⚠ and its second line. // want `"⚠" is one of 2 warning markers in this comment block`
+// ⚠ and its second line. // want `2 warning markers in this comment block`
 
 // Policy lists its values, a paragraph each, and a note where one needs it:
 // a long doc whose paragraphs each carry a marker is one block, counted once.
@@ -117,14 +118,14 @@ var cases = []struct{ in, want string }{
 	// NOTE: a comment above a row belongs to that row.
 	{"X{9}", "-{9}-"},
 	// NOTE: a row may hold one note.
-	// NOTE: a second in the same paragraph counts. // want `"NOTE:" is one of 2 warning markers in a row at line \d+`
+	// NOTE: a second in the same paragraph counts. // want `2 warning markers in a row at line \d+`
 	{"Y{1}", "-{1}-"},
 }
 
-// Notes has two notes in one paragraph: the second is reported.
+// Notes has two notes in one paragraph: the second counts.
 func Notes() {
 	// Note: id-token is left out; it has no read level.
-	// Note: projects is left out; it is an App-only scope. // want `"Note:" is one of 2 warning markers in Notes`
+	// Note: projects is left out; it is an App-only scope. // want `2 warning markers in Notes`
 	_ = cases
 }
 
@@ -134,22 +135,47 @@ func None() {}
 
 var _, _, _ = a, b, c
 
-// Sling notes a detail first and warns of an ordering later: the note is
-// reported, and the warning, the one a reader must not miss, is kept.
+// Sling notes a detail first and warns of an ordering later. From
+// picoclaw: which to keep is the reader's call, on the comment whose
+// violation breaks something, so the finding picks none.
 func Sling(dead bool) bool {
-	// Note: a pinned bead counts as hooked. // want `"Note:" is one of 2 warning markers in Sling: a marker on every comment marks none; keep only "IMPORTANT:" at line \d+`
+	// Note: a pinned bead counts as hooked.
 	force := false
 	if dead {
-		// IMPORTANT: the stale-hook check must run before the idempotency
+		// IMPORTANT: the stale-hook check must run before the idempotency // want `2 warning markers in Sling \("Note:" at line \d+, "IMPORTANT:" at line \d+\): .*keep one, on the comment whose violation breaks something`
 		// check, so a dead agent with a matching target triggers a re-sling.
 		force = true
 	}
 	return force
 }
 
-// Critical keeps its CRITICAL marker over a NB: and a second CRITICAL.
+// Critical has three markers: one finding names them all.
 func Critical() {
-	// NB: the order matters. // want `"NB:" is one of 3 warning markers in Critical: .*keep only "CRITICAL:"`
-	// CRITICAL: never call this twice.
-	// CRITICAL: nor from two goroutines. // want `"CRITICAL:" is one of 3 warning markers in Critical: .*keep only "CRITICAL:" at line \d+`
+	// NB: the order matters.
+	// CRITICAL: never call this twice. // want `3 warning markers in Critical`
+	// CRITICAL: nor from two goroutines.
 }
+
+// Append keeps each pending list beside its series. From prometheus: one
+// invariant stated on each parallel arm of a switch counts once.
+func Append(h, fh bool, ph, hs, pf, fs []int) {
+	switch {
+	case h:
+		// NOTE: always modify ph and hs together
+		ph = append(ph, 1)
+		hs = append(hs, 1)
+	case fh:
+		// NOTE: always modify pf and fs together
+		pf = append(pf, 1)
+		fs = append(fs, 1)
+	}
+	_, _, _, _ = ph, hs, pf, fs
+}
+
+// Listen returns a listener. From caddy: a stability banner is a project
+// convention, not counted against the contract a caller must not miss.
+//
+// NOTE: This API is EXPERIMENTAL and may be changed or removed.
+// NOTE: close the returned listener twice, once to stop accepting and once
+// to free the packet conn.
+func Listen() {}

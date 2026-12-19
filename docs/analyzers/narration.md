@@ -17,14 +17,14 @@ Checks:
   | `this`/`this <noun>`/`the <noun>` + `was`/`has been`/`got` + changed, switched, updated, converted, renamed, moved, replaced, migrated + to/from/into/with/by/here | this function was changed to take ctx | the value was changed to new |
   | `this`/`these`/`this <noun>`/`the <noun>(s)` + `was`/`were`/`has been` + refactored, rewritten, reworked | the code was refactored; these helpers were rewritten | the column was rewritten; the file was rewritten or replaced (what the program does to its data) |
   | `we`/`it used to` + a verb (be, return, call, take, use, ...) | it used to return a slice | the columns used to compute the hash |
-  | `now` + uses, delegates, lives, relies on, goes through | Get now uses the cache | |
+  | `now` + uses, delegates, lives, relies on, goes through | Get now uses the cache; the gate now lives in loadReachable | the data below the truncation point now lives in a block; the key the memory now lives under (where data is at run time: the clause after `now lives` names no file, identifier or unit of code) |
   | `we` + replaced, refactored, rewrote, reworked, renamed, switched from/to/over, used to, changed this/it/the noun to | we replaced the mutex | we change the key to lower case |
   | `previously` opening a sentence, then a comma or a subject | Previously, it panicked | the previously stored value |
   | after, before, since, during, in, with + the/this/that/my/our + refactor, rewrite, rework, ending the clause | simpler after the refactor | after the rewrite rules run; if it fails after a refactor (no particular change); the memberships go later, with the cleanup (a cleanup the program runs) |
-  | per/addressing review, requested/suggested in review, review feedback | per review | the documents waiting for review |
+  | `per review` opening a clause, `as per review`, `per the review`, a change verb + `per review`, addressing review, requested/suggested in review, review feedback | Per review, the value is cached; renamed per review | the documents waiting for review; a second prompt per review (a rate) |
   | fix(es/ed) the/a bug/issue/regression where/that/when/with | this fixes the bug where | the test for the bug where |
   | `renamed from` opening a sentence or a parenthesis, or after a capitalised name + was/has been; `moved here from` opening a sentence or after this, it, was or a code noun; formerly called/named/known as | Join was renamed from Concat; (renamed from Dump); Pad was moved here from util | rows moved from the source table; a folder renamed from cur to dst; the id it was renamed from; the conversation moved here from another account |
-  | a change verb + in/by/for + `#123`/`PR 123`, or `#123` + a change verb | added in #123, (#456) changed | see #123 for why; added in Go 1.21 |
+  | a change verb + in/by/for + `#123`/`PR 123`, or `#123` + a change verb | added in #123, (#456) changed | see #123 for why; added in Go 1.21; in a test file, "the bug introduced in PR #1776" (a regression test citing what broke it) |
   | the old/previous/original + implementation, approach, code path | the old implementation | the previous value; "Old approach" in a `Benchmark` function, naming the baseline it measures |
   | added/introduced to fix, address, work around | added to fix a flaky test | |
 
@@ -42,11 +42,17 @@ Checks:
   anywhere on a line, or `WARNING:`, `IMPORTANT:`, `CRITICAL:`, `CAUTION:`,
   `NOTE:`, `NB:` (or `Warning:`, `Important:`, `Critical:`, `Caution:`,
   `Note:`, bold or not) opening one. One marker can say "a reader must not
-  miss this"; a marker on every comment marks none. So each unit keeps one
-  and every other is reported. The one kept is the unit's first strong
-  marker (any but `NOTE:` and `NB:`), else its first: a `Note:` above an
-  `IMPORTANT:` ordering warning is the one reported. A unit is the innermost
-  of: a top-level declaration,
+  miss this"; a marker on every comment marks none. A unit with more than
+  one is reported once, at its second marker, and the finding names every
+  marker with its line. It does not pick the one to keep: which comment's
+  violation breaks something is the reader's call, and the first strong
+  word is often not it. A marker line stating an API's stability (`NOTE:
+  This API is EXPERIMENTAL`, unstable, subject to change) is a project
+  convention like `Deprecated:` and is not counted. Nor is the same note
+  repeated on parallel arms of one switch (the same marker and opening
+  words in another `case`): `NOTE: always modify pendingHistograms and
+  histogramSeries together` on each histogram case is one invariant stated
+  where it holds. A unit is the innermost of: a top-level declaration,
   its doc and body together; one spec of a grouped `type ( ... )`,
   `const ( ... )` or `var ( ... )`, with its doc and line comment (a comment
   between specs belongs to the group); one field of a struct type or one
@@ -72,26 +78,49 @@ Checks:
   names what is closed, which the name does not, and is not. A comment
   that says where, when or why (`sets the key under the lock`) is not. An
   exported name needs its doc, so its finding asks for what to add; an
-  unexported one's may be dropped.
+  unexported one's may be dropped. A `Test`, `Benchmark`, `Fuzz` or
+  `Example` function in a test file has no contract: its finding asks what
+  behaviour the test proves and why, or to drop the comment
+  (`// TestV3Hash tests hash.`).
 
 - `hedge`: a comment that admits the code is a stand-in: `for simplicity`,
   `simplified version`, `in a real implementation`, `in production you
   would`, `placeholder implementation`, `not yet implemented`. A bare
   "placeholder" is not one (a versionstamp placeholder is a domain term).
+  A `for simplicity` is a hedge only when its sentence names a corner the
+  code cuts (just, we'll, not implementing, doesn't handle, skip, ignore,
+  assume, hard-coded, naive, instead of, for now): "a blockQuerier is used
+  for simplicity" and "short circuit for simplicity, and avoiding
+  allocations" justify a design choice and are not reported. Two hedges
+  name their own fix: one about an unused parameter ("t unused: direct exec
+  for simplicity") says to drop the parameter; a `not yet implemented` or
+  `placeholder implementation` on a function that returns an error or takes
+  an `http.ResponseWriter`, yet never fails (no panic, no non-nil error, no
+  `http.Error`, no status of 400 or more), says a stub must fail until it
+  is written: a handler answering 200 `{"removed":0}` tells every caller the
+  work was done.
 
 - `temporary`: a comment that says the code will change, with nothing
   tracking what ends it: `for now`, `temporary workaround` (or hack, fix,
   solution, shim, ...), `temporarily disabled` (or skipped, hard-coded,
   stubbed, ...), `this is temporary`, `until we` migrate (or add,
   implement, support, fix, switch, replace, remove, ...). An issue (`#123`,
-  "issue"), a link or a `TODO(owner)` in the sentence tracks it. A `for
+  "issue") or a link in the sentence tracks it, and so does a `TODO(owner)`
+  anywhere in the block (`// For now. TODO(bep)`). A `for
   now` counts only when it is about the code: opening a clause (`For now,
   ...`) or in a clause with we, just, only, simplified, no-op or TODO.
-  "Another replica owns this for now" and "no room for now" are the
-  program's state, not the code's, and are not reported; nor is `for
+  "Another replica owns this for now", "no room for now" and "an agent
+  that is only missing for now" are the program's state, not the code's,
+  and are not reported; nor is `for
   now()`, or a `for now` whose sentence gives its reason or its end
   (because, since, until, unless, once, while, pending, "so", "as it",
-  "see").
+  "see"). A `temporarily disabled` (or skipped, ...) counts when what is
+  disabled is code: it opens its clause, or follows we, a test, check,
+  feature, rule or handler, or a declaration named first ("Batch is
+  temporarily disabled"); "the account is temporarily disabled" is a state
+  the program checks. A temporary comment that keeps code for a need to
+  come ("for future validation") names its own fix: delete the branch no
+  case takes, and add it back with the code that needs it.
 
 - `uncertain`: a comment that guesses at what the code does: `this should
   work` (or it, that, which; be fine, be safe, suffice, ...), `probably fine` (or safe, works,
@@ -99,7 +128,9 @@ Checks:
   `seems to work`. In a test file a `should` is the test's expectation and
   is not read, and a `should` with another subject states a requirement
   ("Cleanup should work even if Provision fails"). "a 401 probably means the
-  key was revoked" is about the world, not the code. Neither is reported.
+  key was revoked" is about the world, not the code. Neither is reported,
+  nor a `probably enough` on a capacity hint ("probably enough up front to
+  not need to reallocate"), an estimate nothing can test.
 
   One finding per block and check; text inside closed quotes is not read.
 
@@ -122,7 +153,11 @@ is skipped. Generated files are skipped. `history` skips text inside a closed
 (`"#3: renamed it"`) is not narration; an unclosed quote hides nothing.
 Test files are read like any other:
 a test's "the bug where" or "regression for #123" says what it guards, and
-needs a change verb before it is narration.
+needs a change verb before it is narration. A file that forks the Go
+standard library keeps upstream's comments and is skipped by every check:
+one under a `go_templates` directory, or one whose header opens with the
+Go Authors' copyright ("Portions Copyright The Go Authors" in a project's
+own header is not a fork).
 
 Flags:
 
@@ -154,8 +189,11 @@ release: `Renamed from Dump in v0.14.0` is not reported.
 
 ### `warnsign`
 
-Keep the marker on the one comment a reader must not miss, the
-strongest, and make the others plain sentences that say what goes wrong.
+Keep one marker, on the comment whose violation breaks something (lost
+data, a deadlock, a leak), and make the others plain sentences that say
+what goes wrong. The finding lists every marker; it does not choose, as
+the first `IMPORTANT:` may be narration while a `NOTE:` holds the
+ordering that prevents a deadlock.
 
 ```go
 // Before
@@ -180,7 +218,8 @@ strongest, and make the others plain sentences that say what goes wrong.
 An exported name needs its doc, so say what the name cannot:
 what nil or the zero value does, the errors it returns, whether it is safe
 for concurrent use, its side effects. An unexported function may lose the
-comment instead.
+comment instead. A test's doc says what behaviour the test proves and why,
+or goes.
 
 ```go
 // Before
@@ -206,6 +245,25 @@ fmt.Printf("struct field %s\n", name)
 fmt.Printf("struct field %s\n", name)
 ```
 
+A hedge excusing an unused parameter goes with the parameter: drop it from
+the signature and its callers, or, when an interface or callback type fixes
+the signature, say which. A stub that answers success must fail until it is
+written:
+
+```go
+// Before
+// gc is a no-op stub (GC not yet implemented in the new store).
+func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"removed": 0})
+}
+
+// After
+// gc is not written yet for the new store; it answers 501.
+func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
+	http.Error(w, "gc is not implemented for the new store", http.StatusNotImplemented)
+}
+```
+
 ### `temporary`
 
 Link the issue that removes it, or write a `TODO(owner)` naming what ends
@@ -218,6 +276,18 @@ hedge.
 
 // After
 // Server mode is required until embedded mode returns (#5520).
+```
+
+Code kept for later is deleted, not tracked:
+
+```go
+// Before
+if tt.expectError {
+	// For now, we don't expect errors, but this is for future validation
+	return
+}
+
+// After: the branch and the expectError field no row sets are gone.
 ```
 
 ### `uncertain`

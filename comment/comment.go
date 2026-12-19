@@ -8,8 +8,12 @@
 // declaration), type, func (an interface method's doc too), field, value
 // and inline (inside a declaration, documenting nothing). What a block
 // documents comes from the AST. The checks split by fix: length (a doc
-// comment, or one attached to nothing), field, inline (outside a function
-// body), body (a long block above code a function could take) and narrates.
+// comment, or one attached to nothing; a test's doc says what it proves),
+// field, inline (outside a function body), body (a long block above code
+// a function could take), body-doc (one opening a function, for its doc),
+// body-why (one with nothing to extract, to trim), body-history (one
+// recounting history, to cut), narrates and narrates-test (numbered steps
+// in a test, for subtests). Swaggo's // @ annotation lines are not counted.
 //
 // One block is exempted with a directive line inside it, and the reason is
 // required:
@@ -17,7 +21,8 @@
 //	//gosloplint:comment-ok the grammar table below needs the room
 //
 // Files forking the Go standard library (under a go_templates directory, or
-// carrying the Go Authors' header) keep upstream's comments and are skipped.
+// whose header opens with the Go Authors' copyright) keep upstream's
+// comments and are skipped.
 //
 // Go directive lines (//go:generate, //nolint:x, the escape itself) are not
 // prose and are not counted, nor is the blank // gofmt puts before a
@@ -36,6 +41,7 @@ import (
 	"go/ast"
 	"go/token"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -65,7 +71,7 @@ func New(s Settings) *analysis.Analyzer {
 func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name: "comment",
-		Doc:  "comment: report comment blocks over a per-kind line limit, comments narrating each step, and packages whose function bodies are over a comment-density ceiling\n\nChecks: length (a doc comment: package 60, file 20, type 10, func 8, value 8 lines by default), field (4), inline (3, outside a function body), body (3, above code a function could take), narrates (3 step comments in a row) and density (20% of a package's lines, counting comments in function bodies). " + Escape + " <reason> exempts one block.",
+		Doc:  "comment: report comment blocks over a per-kind line limit, comments narrating each step, and packages whose function bodies are over a comment-density ceiling\n\nChecks: length (a doc comment: package 60, file 20, type 10, func 8, value 8 lines by default), field (4), inline (3, outside a function body), body (3, above code a function could take; body-doc, body-why and body-history where the fix is to move it to a doc, trim it or cut its history), narrates (3 step comments in a row; narrates-test for numbered steps in a test) and density (20% of a package's lines, counting comments in function bodies). " + Escape + " <reason> exempts one block.",
 		URL:  "https://github.com/chrisrob11/gosloplint#comment",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {
@@ -101,39 +107,36 @@ func run(pass *analysis.Pass, s Settings) {
 		}
 		lists := stmtLists(funcBodies(f))
 		length(pass, f, s, lists)
-		if s.enabled(Narrates) {
-			narrates(pass, f, lists)
-		}
+		narrates(pass, f, s, lists)
 	}
 	if s.enabled(Density) {
-		density(pass, s.density(), s.densityMinLines())
+		density(pass, s.density(), s.densityMinLines(), s.Limits.For(KindInline))
 	}
 }
 
 // forked reports whether f forks the Go standard library: it sits under a
-// go_templates directory, or carries the Go Authors' copyright header. It
-// keeps upstream's comments, which are not the author's to cut.
+// go_templates directory, or its header opens with the Go Authors'
+// copyright. It keeps upstream's comments, which are not the author's to
+// cut. A file of the project's own that credits borrowed code ("Portions
+// Copyright The Go Authors", "initially borrowed from the Go standard
+// library") is not a fork.
 func forked(fset *token.FileSet, f *ast.File) bool {
 	name := filepath.ToSlash(fset.Position(f.Package).Filename)
 	if slices.Contains(strings.Split(name, "/"), "go_templates") {
 		return true
 	}
-	for _, cg := range f.Comments {
-		if cg.Pos() >= f.Package {
-			break
-		}
-		if strings.Contains(cg.Text(), "The Go Authors") {
-			return true
-		}
-	}
-	return false
+	return len(f.Comments) > 0 && f.Comments[0].Pos() < f.Package && goAuthors.MatchString(f.Comments[0].Text())
 }
+
+// goAuthors matches a header opening with the Go Authors' copyright.
+var goAuthors = regexp.MustCompile(`^Copyright (?:\d{4}(?:-\d{4})? )?The Go Authors`)
 
 // length reports each block of f over its kind's limit, under the check
 // its fix belongs to; and, under length, each escape with no reason.
 func length(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
 	kinds, sections := classify(f)
 	bodies := funcBodies(f)
+	tests, owned := testDocs(pass.Fset, f), owners(f)
 	for _, cg := range f.Comments {
 		exempt := false
 		for _, c := range cg.List {
@@ -168,26 +171,57 @@ func length(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
 		case sections[cg]:
 			label = "section"
 		}
-		if !s.enabled(check) || check == Body && !extractable(pass.Fset, f.Comments, lists, cg) {
+		if check == Body {
+			b, ok := bodyFix(pass.Fset, f, lists, owned, cg)
+			if !ok || !s.enabled(b.check) {
+				continue
+			}
+			pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: b.check, Message: fmt.Sprintf(
+				"%s: comment in a function body is %d lines, limit %d: %s, or exempt the block with %s <reason>", b.check, n, limit, b.fix, Escape)})
 			continue
 		}
-		if check == Body {
-			pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: Body, Message: fmt.Sprintf(
-				"%s: comment in a function body is %d lines, limit %d: a long explanation above several statements says the code wants a name; "+
-					"move the lines it explains into a function whose name and doc comment carry it, and cut what narrates the next lines, "+
-					"or exempt the block with %s <reason>", Body, n, limit, Escape)})
+		if !s.enabled(check) {
 			continue
 		}
 		pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: check, Message: fmt.Sprintf(
 			"%s: %s comment is %d lines, limit %d: %s, or exempt the block with %s <reason>",
-			check, label, n, limit, fixFor(kind, label), Escape)})
+			check, label, n, limit, fixFor(kind, label, tests[cg]), Escape)})
 	}
 }
 
+// testDocs are the doc comments of f's Test, Benchmark, Fuzz and Example
+// functions, when f is a test file.
+func testDocs(fset *token.FileSet, f *ast.File) map[*ast.CommentGroup]bool {
+	out := map[*ast.CommentGroup]bool{}
+	if !strings.HasSuffix(fset.Position(f.Package).Filename, "_test.go") {
+		return out
+	}
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Doc != nil && testFunc(fn.Name.Name) {
+			out[fn.Doc] = true
+		}
+	}
+	return out
+}
+
+// testFunc reports whether name is that of a function go test runs.
+func testFunc(name string) bool {
+	for _, p := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // fixFor says what to cut and what to keep in a block of kind k, labelled
-// label in the message.
-func fixFor(k Kind, label string) string {
+// label in the message; test is true for the doc of a test function, which
+// has no contract to state.
+func fixFor(k Kind, label string, test bool) string {
 	switch {
+	case test:
+		return "say what behaviour the test proves and why it matters; cut the history, which belongs in the commit message, " +
+			"and the steps the body already shows"
 	case label == "section":
 		return "it is attached to no declaration; keep what the group's members share (a contract, an invariant) " +
 			"and move the rest to the type's doc or to the members it is about"
@@ -325,6 +359,10 @@ func inMember(m *ast.FieldList, cg *ast.CommentGroup) bool {
 func countedLines(fset *token.FileSet, cg *ast.CommentGroup) int {
 	n := fset.Position(cg.End()).Line - fset.Position(cg.Pos()).Line + 1
 	for i, c := range cg.List {
+		if annotation(c.Text) {
+			n--
+			continue
+		}
 		if !directive(c.Text) {
 			continue
 		}
@@ -334,6 +372,13 @@ func countedLines(fset *token.FileSet, cg *ast.CommentGroup) int {
 		}
 	}
 	return max(n, 0)
+}
+
+// annotation reports whether text is a line of input to a generator, as
+// swaggo reads, "// @Summary ...", "// @Param ...": not prose.
+func annotation(text string) bool {
+	rest, ok := strings.CutPrefix(text, "// @")
+	return ok && rest != "" && (rest[0] >= 'a' && rest[0] <= 'z' || rest[0] >= 'A' && rest[0] <= 'Z')
 }
 
 // directive reports whether text is a Go directive comment: //word:rest

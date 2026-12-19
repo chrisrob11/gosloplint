@@ -83,7 +83,7 @@ linters:
 | analyzer | reports |
 |---|---|
 | [cannotfail](docs/analyzers/cannotfail.md) | tests that cannot fail: assertions their literals make pass, tests and subtests with no way to fail, error values never read |
-| [comment](docs/analyzers/comment.md) | doc, field and inline comment blocks over a per-kind line limit, a long explanation in a function body above code that wants extracting, runs of comments narrating each step, and packages whose function bodies are past a comment-density ceiling; each finding says what to cut and what to keep |
+| [comment](docs/analyzers/comment.md) | doc, field and inline comment blocks over a per-kind line limit, a long explanation in a function body with the fix that fits where it sits (extract the code, move it to the doc, trim it to the why, cut the history), runs of comments narrating each step, and packages whose function bodies are past a comment-density ceiling; each finding says what to cut and what to keep |
 | [ctxthread](docs/analyzers/ctxthread.md) | a `context.Context` made from nothing (naming the ctx, `cmd.Context()`, `t.Context()` or `context.WithoutCancel` to use) or kept in an exported type, or read and set outside a small accessor or with a basic-typed key; or, configured, another capability (a transaction) opened again where one was received |
 | [decodeindex](docs/analyzers/decodeindex.md) | `tup[i]` on a decoded value whose guard exits silently, so a layout change skips every value |
 | [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside, but not the lists of one function or thin wrappers of one shared helper; a copy between test files (`test`) is fixed by a table-driven test |

@@ -2,6 +2,8 @@ package narration
 
 import (
 	"go/ast"
+	"go/constant"
+	"go/types"
 	"regexp"
 	"strings"
 
@@ -12,6 +14,23 @@ import (
 // stand-in for the real thing. A bare "placeholder" is not one: it is a
 // domain term.
 var hedgePhrases = regexp.MustCompile(`(?i)\b(for simplicity|simplified version|in a real implementation|in production,? you(?:'d| would| should)|placeholder implementation|not yet implemented)`)
+
+// cornerCut matches a sentence that says the code cuts a corner: "for
+// simplicity, we just scan", "not implementing indexing for simplicity".
+// Without one, "for simplicity" justifies a design choice ("a blockQuerier
+// is used for simplicity", "short circuit for simplicity").
+var cornerCut = regexp.MustCompile(`(?i)\b(?:just|we'll|we will|we'd|not (?:implement|handl|support)\w*|(?:do|does)(?:n't| not) (?:handle|support|implement|cover|check|track)|` +
+	`skip\w*|ignor\w*|assum\w*|hard-?cod\w*|approximat\w*|naive\w*|for now|instead of|rather than)\b`)
+
+// unused matches a sentence about a parameter the code does not use.
+var unused = regexp.MustCompile(`(?i)\bunused\b`)
+
+// later matches a sentence that keeps code for a need to come.
+var later = regexp.MustCompile(`(?i)\bfor (?:future|later) (?:use|validation|work|support|expansion)\b|\bin the future\b|\bfuture (?:use|validation)\b`)
+
+// sizing matches a sentence about a capacity hint, which "probably enough"
+// rightly guesses at: nothing can test it.
+var sizing = regexp.MustCompile(`(?i)\b(?:re)?alloc\w*|\bcapacity\b|\bcap\b|\bgrow\w*|\bpreallocat\w*|\bup front\b|\bsize hint\b`)
 
 // temporaryPhrases are the wordings of a comment that says the code will
 // change: "for now", "temporary workaround", "until we migrate".
@@ -34,6 +53,28 @@ var forNowSettled = regexp.MustCompile(`(?i)\b(?:because|since|until|unless|till
 // issue, a link, or a TODO with an owner.
 var tracked = regexp.MustCompile(`(?i)#\d+|https?://|\bissues?\b|\bTODO\(\w+\)`)
 
+// ownedTODO matches a TODO with an owner, which tracks a "for now" anywhere
+// in its block: "For now. TODO(bep)".
+var ownedTODO = regexp.MustCompile(`\bTODO\(\w+\)`)
+
+// codeSubject matches the clause before "temporarily disabled" when what is
+// disabled is code: a test, a check, or a declaration named first ("Batch
+// is"). Without one it is a state the program tracks: "the account is
+// temporarily disabled".
+var codeSubject = regexp.MustCompile(`(?i)\b(?:this|the|these|we)\b.*\b(?:tests?|checks?|features?|code|steps?|validations?|functions?|handlers?|endpoints?|jobs?|routes?|rules?|assertions?)\b|\bwe\b|^\s*(?-i:[A-Z])\w* (?:is|are|was|has been)\s*$`)
+
+// stateForNow matches a "for now" about a state something is in: "an
+// atelet that is only missing for now". The words a code takes ("only
+// supported for now") are in codeStates.
+var stateForNow = regexp.MustCompile(`(?i)\b(?:is|are|was|were|be|been|stays?|remains?)(?: only| just| still)? (\w+) for now`)
+
+// codeStates are the words of a "for now" that say what the code does.
+var codeStates = map[string]bool{
+	"disabled": true, "skipped": true, "stubbed": true, "hardcoded": true, "unused": true, "unsupported": true,
+	"unimplemented": true, "ignored": true, "supported": true, "handled": true, "implemented": true, "needed": true,
+	"required": true, "allowed": true, "enabled": true, "off": true, "on": true, "a": true, "an": true, "the": true,
+}
+
 // forNowCompany are the words that, in the clause of a "for now", make it
 // about the code rather than about a state the program is in.
 var forNowCompany = regexp.MustCompile(`(?i)\b(?:we|just|only|simplified|no-?op|no op|todo)\b`)
@@ -47,26 +88,150 @@ func hedge(pass *analysis.Pass, f *ast.File, s Settings) {
 		lines := prose(f, cg)
 		text, starts := joinProse(lines, false)
 		match := unquoted(text)
-		find := func(check string, re *regexp.Regexp, keep func(phrase string, at int) bool, msg string) {
+		find := func(check string, re *regexp.Regexp, msg func(phrase string, at int) (string, bool)) {
 			if !s.enabled(check) {
 				return
 			}
 			for _, m := range re.FindAllStringSubmatchIndex(match, -1) {
 				phrase := strings.TrimRight(text[m[2]:m[3]], " .,;:)!?'")
-				if keep(phrase, m[2]) {
-					pass.Report(analysis.Diagnostic{Pos: lines[lineAt(starts, m[2])].pos, Category: check, Message: check + `: "` + phrase + `" ` + msg})
+				if why, ok := msg(phrase, m[2]); ok {
+					pass.Report(analysis.Diagnostic{Pos: lines[lineAt(starts, m[2])].pos, Category: check, Message: check + `: "` + phrase + `" ` + why})
 					return
 				}
 			}
 		}
-		find(Hedge, hedgePhrases, func(string, int) bool { return true },
-			"hedges: write the code the comment promises, or say what it does and why it stops there")
-		find(Temporary, temporaryPhrases, func(p string, at int) bool { return temporary(match, p, at) },
-			"marks the code temporary with nothing tracking what ends it: link the issue that removes it, or write "+
-				"TODO(owner) naming what ends it; if this is how the code is meant to work, say that plainly")
-		find(Uncertain, uncertainPhrases, func(p string, _ int) bool { return !test || !strings.Contains(strings.ToLower(p), "should") },
-			"guesses: test the claim, then state it plainly; if it cannot be known, say what is unknown and why")
+		find(Hedge, hedgePhrases, func(p string, at int) (string, bool) { return hedgeFix(pass, f, cg, match, p, at) })
+		find(Temporary, temporaryPhrases, func(p string, at int) (string, bool) {
+			if !temporary(match, p, at) {
+				return "", false
+			}
+			if later.MatchString(match) {
+				return "keeps code for a need to come: if nothing exercises it today (a branch no case takes, a field no row sets), " +
+					"delete it, and add it back with the code that needs it", true
+			}
+			return "marks the code temporary with nothing tracking what ends it: link the issue that removes it, or write " +
+				"TODO(owner) naming what ends it; if this is how the code is meant to work, say that plainly", true
+		})
+		find(Uncertain, uncertainPhrases, func(p string, at int) (string, bool) {
+			lower := strings.ToLower(p)
+			if test && strings.Contains(lower, "should") || strings.HasPrefix(lower, "probably") && sizing.MatchString(sentenceAt(match, at)) {
+				return "", false
+			}
+			return "guesses: test the claim, then state it plainly; if it cannot be known, say what is unknown and why", true
+		})
 	}
+}
+
+// hedgeFix is the fix a hedge's message names, and false where phrase, at
+// offset at of text, is no hedge: a "for simplicity" justifying a design
+// choice, as no corner it cuts is named. A hedge about an unused parameter
+// is fixed by dropping it; a stub that answers success, by making it fail.
+func hedgeFix(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup, text, phrase string, at int) (string, bool) {
+	sentence := sentenceAt(text, at)
+	lower := strings.ToLower(phrase)
+	switch {
+	case unused.MatchString(sentence):
+		return "excuses a parameter the code does not use: drop it from the signature and its callers; " +
+			"if an interface or a callback type fixes the signature, say which instead", true
+	case lower == "for simplicity" && !cornerCut.MatchString(sentence):
+		return "", false
+	case lower == "not yet implemented" || lower == "placeholder implementation":
+		if name, ok := stubOf(pass, f, cg); ok {
+			return "hedges, and " + name + " reports success: a stub must fail until it is written, so no caller takes it for done: " +
+				"return an error, or 501 Not Implemented from an HTTP handler; or write the code", true
+		}
+	}
+	return "hedges: write the code the comment promises, or say what it does and why it stops there", true
+}
+
+// stubOf returns the name of the function cg documents or sits in when
+// that function can report a failure, by an error result or an
+// http.ResponseWriter, and never does: no panic, no error but nil
+// returned, no http.Error, no status of 400 or more.
+func stubOf(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup) (string, bool) {
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || fn.Doc != cg && (cg.Pos() < fn.Body.Lbrace || cg.End() > fn.Body.Rbrace) {
+			continue
+		}
+		return fn.Name.Name, canFail(pass, fn) && !fails(pass, fn.Body)
+	}
+	return "", false
+}
+
+// canFail reports whether fn returns an error or takes an
+// http.ResponseWriter, so it can report a failure without a new signature.
+func canFail(pass *analysis.Pass, fn *ast.FuncDecl) bool {
+	sig, ok := pass.TypesInfo.Defs[fn.Name].Type().(*types.Signature)
+	if !ok {
+		return false
+	}
+	if r := sig.Results(); r.Len() > 0 && types.Identical(r.At(r.Len()-1).Type(), types.Universe.Lookup("error").Type()) {
+		return true
+	}
+	for i := range sig.Params().Len() {
+		if named, ok := sig.Params().At(i).Type().(*types.Named); ok && named.Obj().Pkg() != nil &&
+			named.Obj().Pkg().Path() == "net/http" && named.Obj().Name() == "ResponseWriter" {
+			return true
+		}
+	}
+	return false
+}
+
+// fails reports whether body reports a failure: it panics, returns an
+// error that is not nil, calls http.Error, or names a status of 400 or
+// more.
+func fails(pass *analysis.Pass, body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "panic" {
+				found = true
+			}
+		case *ast.ReturnStmt:
+			for _, r := range n.Results {
+				if t := pass.TypesInfo.TypeOf(r); t != nil && types.Implements(t, errorType) && !isNil(r) {
+					found = true
+				}
+			}
+		case *ast.SelectorExpr:
+			found = isHTTP(pass, n) && (n.Sel.Name == "Error" || failStatus(pass, n))
+		case *ast.BasicLit:
+			found = failStatus(pass, n)
+		}
+		return !found
+	})
+	return found
+}
+
+// failStatus reports whether e is an integer constant from 400 to 599, an
+// HTTP status that reports a failure.
+func failStatus(pass *analysis.Pass, e ast.Expr) bool {
+	tv, ok := pass.TypesInfo.Types[e]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.Int {
+		return false
+	}
+	v, exact := constant.Int64Val(tv.Value)
+	return exact && v >= 400 && v < 600
+}
+
+// errorType is the error interface.
+var errorType = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+
+func isNil(e ast.Expr) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == "nil"
+}
+
+// isHTTP reports whether sel is a selector on the net/http package.
+func isHTTP(pass *analysis.Pass, sel *ast.SelectorExpr) bool {
+	id, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	pkg, ok := pass.TypesInfo.Uses[id].(*types.PkgName)
+	return ok && pkg.Imported().Path() == "net/http"
 }
 
 // temporary reports whether phrase, at offset at of text, marks the code
@@ -77,10 +242,15 @@ func hedge(pass *analysis.Pass, f *ast.File, s Settings) {
 func temporary(text, phrase string, at int) bool {
 	start, end := sentenceBounds(text, at)
 	sentence := text[start:end]
-	if tracked.MatchString(sentence) {
+	if tracked.MatchString(sentence) || ownedTODO.MatchString(text) {
 		return false
 	}
-	if !strings.EqualFold(phrase, "for now") {
+	lower := strings.ToLower(phrase)
+	if strings.HasPrefix(lower, "temporarily") {
+		before := sentence[strings.LastIndexAny(sentence[:at-start], clauseSeps)+1 : at-start]
+		return strings.TrimSpace(before) == "" || codeSubject.MatchString(before)
+	}
+	if lower != "for now" {
 		return true
 	}
 	if forNowSettled.MatchString(sentence) {
@@ -91,16 +261,25 @@ func temporary(text, phrase string, at int) bool {
 	opens := before == "" || strings.HasSuffix(before, ";") || strings.HasSuffix(before, ":") ||
 		strings.HasSuffix(before, "(") || strings.HasSuffix(before, "—") || strings.HasSuffix(before, "–") ||
 		strings.HasSuffix(before, ",") && after != "" && !strings.ContainsAny(after[:1], ".!?)")
-	return opens || forNowCompany.MatchString(clauseAt(sentence, at-start))
+	if opens {
+		return true
+	}
+	clause := clauseAt(sentence, at-start)
+	if m := stateForNow.FindStringSubmatch(clause); m != nil && !codeStates[strings.ToLower(m[1])] {
+		return false
+	}
+	return forNowCompany.MatchString(clause)
 }
+
+// clauseSeps are the marks that end a clause.
+const clauseSeps = ",;:()—–"
 
 // clauseAt is the clause of sentence holding offset at: from the last
 // comma, semicolon, colon, parenthesis or dash before it to the next.
 func clauseAt(sentence string, at int) string {
-	const seps = ",;:()—–"
-	start := strings.LastIndexAny(sentence[:at], seps) + 1
+	start := strings.LastIndexAny(sentence[:at], clauseSeps) + 1
 	end := len(sentence)
-	if i := strings.IndexAny(sentence[at:], seps); i >= 0 {
+	if i := strings.IndexAny(sentence[at:], clauseSeps); i >= 0 {
 		end = at + i
 	}
 	return sentence[start:end]

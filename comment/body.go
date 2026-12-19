@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -86,37 +87,172 @@ func commentBetween(comments []*ast.CommentGroup, from, to token.Pos) bool {
 	return false
 }
 
-// extractable reports whether a long comment in a body sits above code a
-// function could take: not on a case or select clause, and above two
-// statements or more, or one that holds more than one of its own (a guard
-// such as `if !ok { return }` holds one). Above a single statement the
-// comment is the why of that line, and there is nothing to extract.
-func extractable(fset *token.FileSet, comments []*ast.CommentGroup, lists []stmtList, cg *ast.CommentGroup) bool {
+// owner is what a function body belongs to: a declared function, or a
+// function literal a subtest runs.
+type owner struct {
+	decl    *ast.FuncDecl
+	subtest bool
+}
+
+// owners maps the opening brace of each body of f that has an owner to it.
+// A subtest is the function literal passed as the second argument of a
+// Run method, as t.Run and b.Run take it.
+func owners(f *ast.File) map[token.Pos]owner {
+	out := map[token.Pos]owner{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			if n.Body != nil {
+				out[n.Body.Lbrace] = owner{decl: n}
+			}
+		case *ast.CallExpr:
+			sel, ok := n.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Run" || len(n.Args) != 2 {
+				break
+			}
+			if lit, ok := n.Args[1].(*ast.FuncLit); ok {
+				out[lit.Body.Lbrace] = owner{subtest: true}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// pastStory matches the words of a comment that recounts how the code came
+// to be: "the previous code", "it used to", "this fixes the bug".
+var pastStory = regexp.MustCompile(`(?i)\b(?:the (?:previous|old|original|earlier|former) (?:code|implementation|version|approach|behaviou?r|logic)|` +
+	`previously,? (?:we|it|this|the code)|(?:we|it|this|the code) used to|(?:this|it) (?:fixes|fixed) (?:a|the) (?:bug|regression)|` +
+	`before (?:this|the) (?:fix|change))\b`)
+
+// fix is the check a long comment in a body falls under and the fix its
+// message names.
+type fix struct {
+	check, fix string
+}
+
+// bodyFix is the check and the fix for a long comment, cg, in a function
+// body, by where it sits; false where nothing is reported: on a case or
+// select clause, closing a block, or above one statement that holds at most
+// one of its own (a guard such as `if !ok { return }`), where the comment is
+// the why of that line. Above code a function could take, the fix is to
+// extract it; elsewhere it is to cut history, to move a comment opening a
+// function into its doc, or to trim the comment to its why.
+func bodyFix(fset *token.FileSet, f *ast.File, lists []stmtList, owned map[token.Pos]owner, cg *ast.CommentGroup) (fix, bool) {
 	l, between := innermost(lists, cg)
+	var next []ast.Stmt
+	if between {
+		next = following(fset, f.Comments, l, cg)
+		if len(next) == 0 {
+			return fix{}, false
+		}
+		switch next[0].(type) {
+		case *ast.CaseClause, *ast.CommClause:
+			return fix{}, false
+		}
+		if len(next) == 1 && nestedStmts(next[0]) <= 1 {
+			return fix{}, false
+		}
+	}
+	if m := pastStory.FindString(strings.Join(strings.Fields(cg.Text()), " ")); m != "" {
+		return fix{BodyHistory, fmt.Sprintf("it recounts history (%q): cut the story of the change, which belongs in the commit message, "+
+			"and keep the reason the code is written as it is", m)}, true
+	}
 	if !between {
-		return true
+		return fix{BodyWhy, "it sits inside " + enclosing(f, cg) + ", where there are no statements to extract: trim it to the why " +
+			"of the lines it sits on, and move the rest to the doc comment of the declaration that holds it"}, true
 	}
-	next := following(fset, comments, l, cg)
-	if len(next) == 0 {
-		return false
+	o, top := owned[l.open], !slices.ContainsFunc(l.list, func(s ast.Stmt) bool { return s.Pos() < cg.Pos() })
+	switch {
+	case top && o.subtest:
+		return fix{BodyWhy, "it opens a subtest, whose name already says what it checks: cut what the name says, " +
+			"keep the why in a line or two, or move it into the name"}, true
+	case top && o.decl != nil && o.decl.Recv == nil && o.decl.Name.Name == "main":
+		return fix{BodyDoc, "it opens main: a command's documentation belongs in its package doc, or in the doc of the file it is about; " +
+			"move it there and keep main for code"}, true
+	case top && o.decl != nil && (o.decl.Doc == nil || next[len(next)-1] == l.list[len(l.list)-1]):
+		return fix{BodyDoc, fmt.Sprintf("it opens %s and explains the whole function: move what a caller needs into %[1]s's doc comment, "+
+			"and cut what narrates the lines below", o.decl.Name.Name)}, true
 	}
-	switch next[0].(type) {
-	case *ast.CaseClause, *ast.CommClause:
-		return false
+	if rest := withoutDefers(next); guard(next[0]) || len(rest) == 1 && !loop(rest[0]) && nestedStmts(rest[0]) <= 2 {
+		return fix{BodyWhy, "it sits above one statement, where there is nothing to extract: trim it to the why of that statement, " +
+			"the constraint or invariant it keeps, and cut what narrates it"}, true
 	}
-	if len(next) > 1 {
-		return true
+	extract := "move the lines it explains into a function whose name and doc comment carry it"
+	if strings.HasSuffix(fset.Position(cg.Pos()).Filename, "_test.go") {
+		extract = "move the lines it explains into a helper, or a t.Run subtest, whose name carries it"
 	}
+	return fix{Body, "a long explanation above several statements says the code wants a name; " + extract +
+		", and cut what narrates the next lines"}, true
+}
+
+// nestedStmts counts the statements s holds, blocks aside: a guard
+// `if !ok { return }` holds one, `if err := f(); err != nil { return err }`
+// two.
+func nestedStmts(s ast.Stmt) int {
 	nested := 0
-	ast.Inspect(next[0], func(n ast.Node) bool {
-		if _, ok := n.(ast.Stmt); ok && n != next[0] {
+	ast.Inspect(s, func(n ast.Node) bool {
+		if _, ok := n.(ast.Stmt); ok && n != s {
 			if _, block := n.(*ast.BlockStmt); !block {
 				nested++
 			}
 		}
 		return true
 	})
-	return nested > 1
+	return nested
+}
+
+// guard reports whether s is an if with no else whose body is at most two
+// statements, the last a return or a branch: `if bad { report(); return }`.
+// A comment above a guard is the why of the guard, whatever follows it.
+func guard(s ast.Stmt) bool {
+	is, ok := s.(*ast.IfStmt)
+	if !ok || is.Else != nil || len(is.Body.List) == 0 || len(is.Body.List) > 2 {
+		return false
+	}
+	switch is.Body.List[len(is.Body.List)-1].(type) {
+	case *ast.ReturnStmt, *ast.BranchStmt:
+		return true
+	}
+	return false
+}
+
+// withoutDefers is stmts without its defer statements: a call and the
+// defer that undoes it are one step.
+func withoutDefers(stmts []ast.Stmt) []ast.Stmt {
+	var out []ast.Stmt
+	for _, s := range stmts {
+		if _, ok := s.(*ast.DeferStmt); !ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// loop reports whether s is a loop or a switch: a unit of code a function
+// could take, however short.
+func loop(s ast.Stmt) bool {
+	switch s.(type) {
+	case *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+		return true
+	}
+	return false
+}
+
+// enclosing names what holds cg inside a statement: a composite literal
+// (a table, a struct value) or another expression.
+func enclosing(f *ast.File, cg *ast.CommentGroup) string {
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok && lit.Lbrace < cg.Pos() && cg.End() <= lit.Rbrace {
+			found = true
+		}
+		return !found
+	})
+	if found {
+		return "a composite literal"
+	}
+	return "an expression"
 }
 
 // stepWord matches the opening of a comment that names a step: an ordinal
@@ -135,11 +271,16 @@ var why = regexp.MustCompile(`(?i)\b(?:because|since|so|otherwise|avoid|prevent|
 // minRun is the shortest run of step comments the narrates check reports.
 const minRun = 3
 
+// numbered matches a step comment that opens with its number.
+var numbered = regexp.MustCompile(`(?i)^(?:step \d+\b|\d+[.)])`)
+
 // narrates reports each run of minRun or more step comments in a row in a
 // statement list of f's function bodies, at its first: one-line comments,
 // each directly above the statement it names, that say what the next line
-// does and not why.
-func narrates(pass *analysis.Pass, f *ast.File, lists []stmtList) {
+// does and not why. In a test, numbered steps each state a rule the test
+// checks, and are reported under NarratesTest.
+func narrates(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
+	test := strings.HasSuffix(pass.Fset.Position(f.Package).Filename, "_test.go")
 	line := func(p token.Pos) int { return pass.Fset.Position(p).Line }
 	between := map[token.Pos][]*ast.CommentGroup{}
 	for _, cg := range f.Comments {
@@ -155,14 +296,26 @@ func narrates(pass *analysis.Pass, f *ast.File, lists []stmtList) {
 				continue
 			}
 			if len(run) >= minRun {
-				pass.Report(analysis.Diagnostic{Pos: run[0].Pos(), Category: Narrates, Message: fmt.Sprintf(
-					"%s: %d comments in a row narrate each step (%q, ...): the code already says what each step does; "+
-						"delete them, keep a comment only where it says why (a constraint, an invariant, an order that matters), "+
-						"and give a step that needs a name a function of its own",
-					Narrates, len(run), strings.TrimSpace(strings.TrimPrefix(run[0].List[0].Text, "//")))})
+				reportRun(pass, s, run, test)
 			}
 			run = nil
 		}
+	}
+}
+
+// reportRun reports a run of step comments, under NarratesTest when test
+// holds it and its first step is numbered.
+func reportRun(pass *analysis.Pass, s Settings, run []*ast.CommentGroup, test bool) {
+	first := strings.TrimSpace(strings.TrimPrefix(run[0].List[0].Text, "//"))
+	check, msg := Narrates, "%s: %d comments in a row narrate each step (%q, ...): the code already says what each step does; "+
+		"delete them, keep a comment only where it says why (a constraint, an invariant, an order that matters), "+
+		"and give a step that needs a name a function of its own"
+	if test && numbered.MatchString(first) {
+		check, msg = NarratesTest, "%s: %d numbered steps in a row (%q, ...) each state a rule the test checks: "+
+			"make each step a t.Run subtest named for its rule, so a failure names the rule that broke, and drop the numbers"
+	}
+	if s.enabled(check) {
+		pass.Report(analysis.Diagnostic{Pos: run[0].Pos(), Category: check, Message: fmt.Sprintf(msg, check, len(run), first)})
 	}
 }
 

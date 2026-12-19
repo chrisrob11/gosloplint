@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,8 +25,9 @@ type fileLines struct {
 // its code, unless the two hold fewer than minLines lines. Doc comments are
 // in no count: an API or schema package is rightly doc-heavy, and narration
 // lives in bodies. A file the pass cannot read, or that forks the standard
-// library, is left out.
-func density(pass *analysis.Pass, ceiling, minLines int) {
+// library, is left out. The message names, in the file with the most, the
+// comments to cut and the blocks over limit, the inline limit, to move.
+func density(pass *analysis.Pass, ceiling, minLines, limit int) {
 	var files []fileLines
 	for _, f := range pass.Files {
 		name := pass.Fset.Position(f.Package).Filename
@@ -50,10 +52,51 @@ func density(pass *analysis.Pass, ceiling, minLines int) {
 	at := densest(files)
 	pass.Report(analysis.Diagnostic{Pos: at.f.Package, Category: Density, Message: fmt.Sprintf(
 		"%s: package %s is %s comment in its function bodies (%d comment lines in bodies to %d of code), ceiling %d%%: "+
-			"start with %s, which has the most (%d lines); cut comments that narrate the next lines, restate the code or recount history, "+
-			"and keep the ones that say why",
+			"start with %s, which has the most (%d lines): %s",
 		Density, pass.Pkg.Name(), percent(comment, total), comment, code, ceiling,
-		filepath.Base(pass.Fset.Position(at.f.Package).Filename), at.comment)})
+		filepath.Base(pass.Fset.Position(at.f.Package).Filename), at.comment, densityFix(pass.Fset, at.f, limit))})
+}
+
+// densityFix says which comments in the bodies of f to cut, which to move
+// and which to keep: one-line comments that narrate the next line go; a
+// block over limit lines moves, with the code it explains, into a function
+// whose doc comment carries it, as doc comments are in no count; a short
+// why stays.
+func densityFix(fset *token.FileSet, f *ast.File, limit int) string {
+	bodies := funcBodies(f)
+	var steps, long []string
+	for _, cg := range f.Comments {
+		if !slices.ContainsFunc(bodies, func(b *ast.BlockStmt) bool { return b.Lbrace < cg.Pos() && cg.End() <= b.Rbrace }) {
+			continue
+		}
+		line := strconv.Itoa(fset.Position(cg.Pos()).Line)
+		switch {
+		case step(cg):
+			steps = append(steps, line)
+		case countedLines(fset, cg) > limit:
+			long = append(long, line)
+		}
+	}
+	var out []string
+	if len(steps) > 0 {
+		out = append(out, fmt.Sprintf("cut the %d comments that narrate the next line (%s)", len(steps), lines(steps)))
+	}
+	if len(long) > 0 {
+		out = append(out, fmt.Sprintf("move each of the %d blocks over %d lines (%s), with the code it explains, into a function "+
+			"whose doc comment carries the why, as doc comments are in no count", len(long), limit, lines(long)))
+	}
+	out = append(out, "cut comments that restate the code or recount history, and keep short ones that say why "+
+		"(a constraint, an invariant, a security reason)")
+	return strings.Join(out, "; ")
+}
+
+// lines lists the first five of ns as "line a, b, c", and how many more.
+func lines(ns []string) string {
+	const shown = 5
+	if len(ns) <= shown {
+		return "line " + strings.Join(ns, ", ")
+	}
+	return fmt.Sprintf("line %s and %d more", strings.Join(ns[:shown], ", "), len(ns)-shown)
 }
 
 // densest is the file with the most comment lines, preferring one that

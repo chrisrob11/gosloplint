@@ -16,21 +16,26 @@
 //     doc and body, or one spec of a grouped declaration, one struct field
 //     or interface method, or one row of a composite literal. One marker
 //     can say "a reader must not miss this"; a marker on every comment says
-//     nothing, so a unit keeps one, its first strong marker (any but NOTE:
-//     and NB:) or else its first, and every other is reported. A block
-//     counts once, however many of its paragraphs open with a marker.
+//     nothing, so a unit with more is reported once, naming every marker,
+//     and the reader keeps the one whose violation breaks something. A
+//     block counts once, however many of its paragraphs open with a marker;
+//     a stability banner ("This API is EXPERIMENTAL") and a note repeated
+//     on parallel arms of one switch are not counted.
 //   - restate: a one-line doc comment "// Name verbs ..." whose verb is the
 //     name's leading word (SetRaw sets, ResetFailureCount sets) and whose
 //     other words are the name's own, or filler such as "the", "relative
 //     key", "back to zero": "// SetRaw sets the relative key."
 //   - hedge: a comment that admits the code is a stand-in: "for
-//     simplicity", "simplified version", "in a real implementation", "in
-//     production you would", "placeholder implementation", "not yet
-//     implemented". A bare "placeholder" is not one.
+//     simplicity" naming a corner it cuts, "simplified version", "in a
+//     real implementation", "in production you would", "placeholder
+//     implementation", "not yet implemented". A bare "placeholder" is not
+//     one. A hedge about an unused parameter says to drop it; a stub that
+//     can fail and answers success says to make it fail.
 //   - temporary: a comment that says the code will change with nothing
 //     tracking it: "for now" opening a clause or beside we, just, only,
 //     simplified, no-op or TODO; "temporary workaround"; "until we
-//     migrate". An issue, a link or a TODO(owner) tracks it.
+//     migrate". An issue, a link or a TODO(owner) tracks it. One keeping
+//     code for a need to come says to delete it.
 //   - uncertain: a comment that guesses: "should work", "probably fine",
 //     "I think", "hopefully".
 //
@@ -38,7 +43,8 @@
 // (//go:build, //nolint:x, //gosloplint:ignore) are not prose, and a
 // comment above the package clause that is not its doc (a license
 // header, a build constraint), or any block naming a copyright or an
-// SPDX license, is skipped. Generated files are skipped. Test files are
+// SPDX license, is skipped. Generated files are skipped, and so are files
+// forking the standard library, whose comments are upstream's. Test files are
 // read like any other: the phrases need a change verb, so a test's
 // "regression for #123" or "the bug where" is not narration.
 package narration
@@ -46,7 +52,9 @@ package narration
 import (
 	"go/ast"
 	"go/token"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -81,7 +89,7 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 			return nil, err
 		}
 		for _, f := range pass.Files {
-			if ast.IsGenerated(f) {
+			if ast.IsGenerated(f) || forked(pass.Fset, f) {
 				continue
 			}
 			if s.enabled(History) {
@@ -101,6 +109,19 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 		a.Flags.Var(listflag.List{Items: &s.Disable}, "disable", "comma-separated checks not to run: "+strings.Join(Checks, ", "))
 	}
 	return a
+}
+
+// forked reports whether f forks the Go standard library: it sits under a
+// go_templates directory, or its header opens with the Go Authors'
+// copyright. Its comments are upstream's, not its author's to change; a
+// file that credits borrowed code ("Portions Copyright The Go Authors") is
+// the project's own.
+func forked(fset *token.FileSet, f *ast.File) bool {
+	if slices.Contains(strings.Split(filepath.ToSlash(fset.Position(f.Package).Filename), "/"), "go_templates") {
+		return true
+	}
+	return len(f.Comments) > 0 && f.Comments[0].Pos() < f.Package && strings.HasPrefix(f.Comments[0].Text(), "Copyright") &&
+		strings.Contains(strings.SplitN(f.Comments[0].Text(), "\n", 2)[0], "The Go Authors")
 }
 
 // line is one line of a comment block's prose.
@@ -157,7 +178,6 @@ func historyPhrases() []*regexp.Regexp {
 		plural  = `(?:this|these|this ` + noun + `|these ` + noun + `s|the ` + noun + `s?|` + noun + `s? (?:below|above))`
 		change  = `(?:changed|switched|updated|converted|renamed|moved|replaced|migrated)`
 		edit    = `(?:added|changed|removed|fixed|introduced|moved|renamed|replaced|reverted|updated)`
-		ref     = `(?:#|\bpr ?#?|\bissue ?#?|\bpull request ?#?)\d+`
 		rework  = `(?:refactor|refactoring|rewrite|rework)`
 		after   = `(?:$|[.,;:)!]| (?:this|it|we|the|that|there|nothing|every|all|each|only|no)\b)`
 	)
@@ -167,10 +187,13 @@ func historyPhrases() []*regexp.Regexp {
 		`\b(?:this|this ` + noun + `) (?:now|no longer|used to)\b`,
 		`\b(?:we|it) used to (?:be|have|return|call|take|use|live|do|work|panic|read|write|store|keep|log|run|check|need)\b`,
 		`\bnow (?:uses|delegates|lives|relies on|goes through)\b`,
+		`\b(?:changed|renamed|moved|added|removed|updated|split|inlined|extracted) per (?:code |pr )?review\b`,
 		`\bwe (?:replaced|refactored|rewrote|reworked|renamed|switched (?:from|to|over)|used to|changed (?:this|it|the ` + noun + `) to)\b`,
 		`(?:^|[.!?;:] )(previously(?:,| (?:this|it|we|the|these|they|that)\b))`,
 		`(\b(?:after|before|since|during|in|with) (?:the|this|that|my|our) ` + rework + `)` + after,
-		`\b(?:per|addressing|addresses|addressed) (?:the |a )?(?:code |pr )?review\b`,
+		`(?:^|[.!?;:,(] ?|\bas )(per (?:the |a )?(?:code |pr )?review)\b`,
+		`\b(?:addressing|addresses|addressed) (?:the |a )?(?:code |pr )?review\b`,
+		`\bper (?:the|a) (?:code |pr )?review\b`,
 		`\b(?:requested|suggested|asked for) (?:in|during|by) (?:the |a )?(?:code |pr )?review\b`,
 		`\breview feedback\b`,
 		`\b(?:fix|fixes|fixed) (?:the|a) (?:bug|issue|regression) (?:where|in which|that|when|with)\b`,
@@ -178,8 +201,8 @@ func historyPhrases() []*regexp.Regexp {
 		`\b(?-i:[A-Z]\w*) (?:was|has been) (renamed from)\b`,
 		`(?:^|[.!?;:(] ?|\b(?:this|it|these|they|was|were|been|` + noun + `s?) )(moved here from)\b`,
 		`\bformerly (?:called|named|known as)\b`,
-		`\b` + edit + ` (?:in|by|for|since|after|with) ` + ref + `\b`,
-		ref + `\)?:? ` + edit + `\b`,
+		`\b` + edit + ` (?:in|by|for|since|after|with) ` + citation + `\b`,
+		citation + `\)?:? ` + edit + `\b`,
 		oldCode[len(`(?i)`):],
 		`\b(?:added|introduced) to (?:fix|address|work around|resolve)\b`,
 	}
@@ -189,6 +212,10 @@ func historyPhrases() []*regexp.Regexp {
 	}
 	return out
 }
+
+// citation is a pull request or issue a phrase cites. A test that cites
+// the change that broke what it pins is traceable, not narration.
+const citation = `(?:#|\bpr ?#?|\bissue ?#?|\bpull request ?#?)\d+`
 
 // oldCode is the phrase naming a former version of the code, which a
 // benchmark uses for the baseline it compares against.

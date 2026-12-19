@@ -33,13 +33,26 @@ func restate(pass *analysis.Pass, f *ast.File) {
 			continue
 		}
 		fix := "say what the name does not, or drop it"
-		if fn.Name.IsExported() {
+		switch {
+		case fn.Recv == nil && testFunc(fn.Name.Name) && strings.HasSuffix(pass.Fset.Position(fn.Pos()).Filename, "_test.go"):
+			fix = "say what behaviour the test proves and why it matters, or drop the comment: a test needs no doc to say it tests"
+		case fn.Name.IsExported():
 			fix = "an exported name needs a doc, so say what the name does not: what nil or the zero value does, " +
 				"the errors it returns, whether it is safe for concurrent use, its side effects"
 		}
 		pass.Report(analysis.Diagnostic{Pos: fn.Doc.Pos(), Category: Restate,
 			Message: Restate + `: the comment restates the name ` + fn.Name.Name + `: ` + fix})
 	}
+}
+
+// testFunc reports whether name is that of a function go test runs.
+func testFunc(name string) bool {
+	for _, p := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func restates(name, text string) bool {
