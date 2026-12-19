@@ -14,6 +14,7 @@ import (
 	"github.com/chrisrob11/gosloplint/dupl"
 	"github.com/chrisrob11/gosloplint/internal/baseline"
 	"github.com/chrisrob11/gosloplint/internal/clone"
+	"github.com/chrisrob11/gosloplint/internal/header"
 	"github.com/chrisrob11/gosloplint/internal/ignore"
 )
 
@@ -101,6 +102,9 @@ func duplicates(pkgs []*packages.Package, cfg clone.Config) []duplicate {
 	pkgOf := map[string]string{}
 	var dirs []*ignore.Directive
 	for _, p := range pkgs {
+		if header.Forked(p.PkgPath, p.Syntax) {
+			continue
+		}
 		for _, f := range p.Syntax {
 			name := fset.File(f.Pos()).Name()
 			if _, seen := pkgOf[name]; seen || !cfg.Includes(p.PkgPath, name) {

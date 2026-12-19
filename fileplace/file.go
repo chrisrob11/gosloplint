@@ -5,6 +5,8 @@ import (
 	"go/token"
 	"slices"
 	"strings"
+
+	"github.com/chrisrob11/gosloplint/internal/header"
 )
 
 // file is one file of the pass, with what the rules read of its name.
@@ -16,9 +18,10 @@ type file struct {
 	test      bool
 	generated bool
 	lines     int
+	bytes     int // from the package clause on: no license header
 }
 
-func newFile(f *ast.File, name string, lines int) *file {
+func newFile(f *ast.File, name string, lines, bytes int) *file {
 	base := strings.TrimSuffix(name, ".go")
 	return &file{
 		ast:       f,
@@ -26,8 +29,9 @@ func newFile(f *ast.File, name string, lines int) *file {
 		base:      base,
 		stem:      dropPlatform(strings.TrimSuffix(base, "_test")),
 		test:      strings.HasSuffix(base, "_test"),
-		generated: ast.IsGenerated(f),
+		generated: header.Generated(f, name),
 		lines:     lines,
+		bytes:     bytes,
 	}
 }
 
@@ -98,6 +102,43 @@ func (f *file) onlyBlankImports() bool {
 	return len(f.ast.Decls) > 0
 }
 
+// onlyInit reports whether the file declares nothing but init functions
+// besides its imports: it registers something, and being a file of its own
+// is the point, so a build can leave it out or tag it.
+func (f *file) onlyInit() bool {
+	for _, d := range f.ast.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv != nil || d.Name.Name != "init" {
+				return false
+			}
+		case *ast.GenDecl:
+			if d.Tok != token.IMPORT {
+				return false
+			}
+		}
+	}
+	return len(f.ast.Decls) > 0 && slices.ContainsFunc(f.ast.Decls, func(d ast.Decl) bool {
+		_, ok := d.(*ast.FuncDecl)
+		return ok
+	})
+}
+
+// hasTests reports whether a test file declares a Test, Benchmark, Fuzz or
+// Example function: without one it holds fixtures and helpers that the
+// package's tests share.
+func (f *file) hasTests() bool {
+	return slices.ContainsFunc(f.ast.Decls, func(d ast.Decl) bool {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Recv != nil {
+			return false
+		}
+		return slices.ContainsFunc([]string{"Test", "Benchmark", "Fuzz", "Example"}, func(p string) bool {
+			return strings.HasPrefix(fd.Name.Name, p)
+		})
+	})
+}
+
 // oneDecl reports whether the file declares one thing besides its imports:
 // one function, or one var or const.
 func (f *file) oneDecl() bool {
@@ -113,24 +154,6 @@ func (f *file) oneDecl() bool {
 		}
 	}
 	return n == 1
-}
-
-// onlyTypes reports whether the file declares types and their methods
-// alone, besides its imports, and at least one type.
-func (f *file) onlyTypes() bool {
-	for _, d := range f.ast.Decls {
-		switch d := d.(type) {
-		case *ast.FuncDecl:
-			if d.Recv == nil {
-				return false
-			}
-		case *ast.GenDecl:
-			if d.Tok != token.IMPORT && d.Tok != token.TYPE {
-				return false
-			}
-		}
-	}
-	return f.declaresType()
 }
 
 // namedForItsTests reports whether a test file's stem spells a run of the

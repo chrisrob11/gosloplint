@@ -13,7 +13,20 @@ import (
 )
 
 func TestCopiesAreReportedAtTheLaterOccurrence(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), dupl.Analyzer, "copied", "renamed", "bare", "clauses", "calls", "blocks", "wrapped")
+	analysistest.Run(t, analysistest.TestData(), dupl.Analyzer, "copied", "renamed", "bare", "clauses", "calls", "blocks", "wrapped", "onecall")
+}
+
+// TestCopiesOneFunctionCannotShareAreClean: copies over two declared types
+// (typed), copies of data whose function would take six parameters
+// (literals), and a fork of the standard library beside upstream's code
+// (example.com/fork) are left alone, as one function both call would read
+// worse or break the fork's sync.
+func TestCopiesOneFunctionCannotShareAreClean(t *testing.T) {
+	for _, pkg := range []string{"typed", "literals", "example.com/fork"} {
+		if got := diagnostics(t, dupl.Analyzer, pkg); len(got) != 0 {
+			t.Errorf("%s: %q, want none", pkg, got)
+		}
+	}
 }
 
 // TestACopyBetweenTestsIsTheTestCheck: two tests that differ in a value

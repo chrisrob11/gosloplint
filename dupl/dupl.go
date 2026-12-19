@@ -15,6 +15,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/chrisrob11/gosloplint/internal/clone"
+	"github.com/chrisrob11/gosloplint/internal/header"
 )
 
 // Directive is the line that, followed by a reason, in a function's doc
@@ -93,6 +94,9 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 }
 
 func run(pass *analysis.Pass, cfg clone.Config) {
+	if header.Forked(pass.Pkg.Path(), pass.Files) {
+		return
+	}
 	d := clone.NewDetector(pass.Fset, cfg)
 	for _, f := range pass.Files {
 		if cfg.Includes(pass.Pkg.Path(), pass.Fset.File(f.Pos()).Name()) {

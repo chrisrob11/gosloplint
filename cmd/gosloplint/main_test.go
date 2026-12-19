@@ -61,7 +61,7 @@ func TestTheBinaryHonoursIgnoreAcrossPackages(t *testing.T) {
 	bin := build(t)
 	module(t)
 	const directive = "//gosloplint:ignore dupl:cross b keeps its own copy of a\n"
-	write(t, "b/b.go", strings.ReplaceAll(header, "%s", "b")+"\n"+directive+"func Second(in input) (int, error) {\n"+body)
+	write(t, "b/b.go", strings.ReplaceAll(pkgHeader, "%s", "b")+"\n"+directive+"func Second(in input) (int, error) {\n"+body)
 	if out, err := exec.Command(bin, "dupl", "./...").CombinedOutput(); exitCode(err) != 0 || len(out) != 0 {
 		t.Errorf("gosloplint dupl ./... = %d, %q, want 0: the copy is ignored", exitCode(err), out)
 	}

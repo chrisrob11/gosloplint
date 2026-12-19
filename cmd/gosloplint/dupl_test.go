@@ -28,7 +28,7 @@ const body = `	a := in.x + in.y*2
 }
 `
 
-const header = "package %s\n\ntype input struct{ x, y, z int }\n\nfunc check(int) error { return nil }\n"
+const pkgHeader = "package %s\n\ntype input struct{ x, y, z int }\n\nfunc check(int) error { return nil }\n"
 
 // module writes a module whose packages a and b share a copy, c holds code
 // of another shape, and c's test file a copy of a; and moves into it. a has a
@@ -38,11 +38,11 @@ func module(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	write(t, "go.mod", "module example.com/m\n\ngo 1.22\n")
-	write(t, "a/a.go", strings.ReplaceAll(header, "%s", "a")+"\nfunc First(in input) (int, error) {\n"+body)
-	write(t, "b/b.go", strings.ReplaceAll(header, "%s", "b")+"\nfunc Second(in input) (int, error) {\n"+body)
+	write(t, "a/a.go", strings.ReplaceAll(pkgHeader, "%s", "a")+"\nfunc First(in input) (int, error) {\n"+body)
+	write(t, "b/b.go", strings.ReplaceAll(pkgHeader, "%s", "b")+"\nfunc Second(in input) (int, error) {\n"+body)
 	write(t, "a/a_test.go", "package a\n")
 	write(t, "c/c.go", "package c\n\nfunc Sum(xs []int) int {\n\tn := 0\n\tfor _, x := range xs {\n\t\tn += x\n\t}\n\treturn n\n}\n")
-	write(t, "c/c_test.go", strings.ReplaceAll(header, "%s", "c")+"\nfunc third(in input) (int, error) {\n"+body)
+	write(t, "c/c_test.go", strings.ReplaceAll(pkgHeader, "%s", "c")+"\nfunc third(in input) (int, error) {\n"+body)
 }
 
 func write(t *testing.T, path, content string) {
@@ -70,6 +70,16 @@ func TestDuplReportsCopiesAcrossPackages(t *testing.T) {
 	}
 	if code, out, _ := duplCmd(); code != 1 || out != want {
 		t.Errorf("dupl with no packages = %d, %q, want ./..., %q", code, out, want)
+	}
+}
+
+// TestDuplLeavesForksOfTheStandardLibraryOut: b, half of whose files are under the
+// Go Authors' copyright, is a fork, its copies of upstream kept on purpose.
+func TestDuplLeavesForksOfTheStandardLibraryOut(t *testing.T) {
+	module(t)
+	write(t, "b/upstream.go", "// Copyright 2011 The Go Authors. All rights reserved.\n\npackage b\n")
+	if code, out, errOut := duplCmd("./a", "./b"); code != 0 || out != "" {
+		t.Errorf("dupl ./a ./b = %d, %q (stderr %q), want 0 and nothing", code, out, errOut)
 	}
 }
 

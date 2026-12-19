@@ -2,6 +2,7 @@ package clone
 
 import (
 	"cmp"
+	"go/ast"
 	"go/token"
 )
 
@@ -15,6 +16,11 @@ type Span struct {
 	// more of one shape.
 	fn   token.Pos
 	list bool
+	// fd is the run's function declaration, stmts its statements, and at
+	// the index of the first in its block.
+	fd    *ast.FuncDecl
+	stmts []ast.Stmt
+	at    int
 }
 
 // lists reports whether s and t are lists of one function, such as the

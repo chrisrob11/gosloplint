@@ -22,17 +22,19 @@ func (c *calc) first(in input) (int, error) {
 	return a + b + in.x, nil
 }
 
+// second renames every local, the parameter and the fields it reads, and
+// changes two limits: one function taking the limits would serve both.
 func second(p input) (int, error) {
-	total := p.y + p.z*7 // want `lines 26-38 duplicate lines 10-22 of a.go \(calc.first\)`
+	total := p.y + p.z*2 // want `lines 28-40 duplicate lines 10-22 of a.go \(calc.first\)`
 	if total > 99 {
 		return total, nil
 	}
 	rest := p.x + total
-	for k := 3; k < rest; k++ {
+	for k := 0; k < rest; k++ {
 		total += k
 	}
 	if failure := check(total); failure != nil {
-		return 7, failure
+		return 0, failure
 	}
 	rest += total * 11
 	return total + rest + p.x, nil

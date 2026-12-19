@@ -1,0 +1,52 @@
+package fixture
+
+import (
+	"fmt"
+	"sync"
+)
+
+type config struct{ models []string }
+
+type handler struct {
+	mu   sync.Mutex
+	path string
+}
+
+func load(string) (*config, error)           { return &config{}, nil }
+func normalizeProviders(*config)             {}
+func normalizeNames(*config)                 {}
+func fail(w *[]string, msg string, code int) { *w = append(*w, fmt.Sprint(code, msg)) }
+
+// update and remove share a preamble but for the normalizing call: one of
+// them is likely the wrong one, and the finding says so.
+func (h *handler) update(w *[]string, idx int, name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cfg, err := load(h.path)
+	if err != nil {
+		fail(w, fmt.Sprintf("Failed to load config: %v", err), 500)
+		return
+	}
+	normalizeProviders(cfg)
+	if idx < 0 || idx >= len(cfg.models) {
+		fail(w, fmt.Sprintf("Index %d out of range (0-%d)", idx, len(cfg.models)-1), 404)
+		return
+	}
+	cfg.models[idx] = name
+}
+
+func (h *handler) remove(w *[]string, idx int) {
+	h.mu.Lock() // want `lines 39-50 duplicate lines 23-34 of a.go \(handler.update\), but for one call, normalizeNames here and normalizeProviders there: a near-copy that differs in one call is where a mismatch hides, so check each copy calls the one it needs, then move the shared statements into one function both call`
+	defer h.mu.Unlock()
+	cfg, err := load(h.path)
+	if err != nil {
+		fail(w, fmt.Sprintf("Failed to load config: %v", err), 500)
+		return
+	}
+	normalizeNames(cfg)
+	if idx < 0 || idx >= len(cfg.models) {
+		fail(w, fmt.Sprintf("Index %d out of range (0-%d)", idx, len(cfg.models)-1), 404)
+		return
+	}
+	cfg.models = append(cfg.models[:idx], cfg.models[idx+1:]...)
+}
