@@ -489,6 +489,13 @@ func buildFileSignBody(path string, expiresIn int) fileSignBody {
 }
 ```
 
+Where the map goes into another map, the message says so and names the
+functions of the module that walk maps key by key, as a lookup of the path
+`"data.to.preset"` does. Read them first: such a walk asserts each value on the
+way to `map[string]any` and passes over a struct in silence. If one can reach
+this map, keep it, with a `//gosloplint:ignore steer:returns-any-shape` that
+names the reader; if the outer map is only encoded as JSON, the struct is safe.
+
 `returns-any-shape`, a Kubernetes object: build the kind's typed struct
 from `k8s.io/api`, which has every field and its json tag already, and
 convert it where a client takes a map.

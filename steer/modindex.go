@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,13 +23,15 @@ import (
 // every package-qualified name and selector its files read: "path.Name"
 // for an import's, with inInterface before it in an interface type,
 // ".Name" for any, and asMap and the name of a field or parameter asserted to
-// a map[string]any outside the tests.
+// a map[string]any outside the tests. walkers are the
+// functions outside the tests that walk nested maps key by key.
 type modPkg struct {
 	dir, name string
 	imports   map[string]bool
 	methods   map[string]map[string]bool
 	embeds    map[string]bool
 	names     map[string]bool
+	walkers   []string
 }
 
 // modules caches each module's packages by its root directory: read once
@@ -171,8 +174,74 @@ const asMap = "as map "
 
 func mapParam(fn string, i int) string { return fn + " " + strconv.Itoa(i) }
 
+func hasMapWalk(body *ast.BlockStmt) bool {
+	for n := range ast.Preorder(body) {
+		switch n := n.(type) {
+		case *ast.ForStmt:
+			if walksMaps(n.Body) {
+				return true
+			}
+		case *ast.RangeStmt:
+			if walksMaps(n.Body) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// walksMaps reports whether loop goes down nested maps by keys known only
+// when it runs: it asserts a variable to a map[string]any, indexes that map
+// by something other than a literal, and sets the variable for the next round.
+func walksMaps(loop *ast.BlockStmt) bool {
+	from := map[string]string{} // the map's name -> the variable asserted
+	set, stepped := map[string]bool{}, map[string]bool{}
+	for n := range ast.Preorder(loop) {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if ta, ok := ast.Unparen(n.Rhs[0]).(*ast.TypeAssertExpr); ok && stringMapType(ta.Type) {
+				from[identName(n.Lhs[0])] = identName(ta.X)
+			}
+			if n.Tok == token.ASSIGN {
+				for _, l := range n.Lhs {
+					set[identName(l)] = true
+				}
+			}
+		case *ast.TypeSwitchStmt:
+			bind, ok := n.Assign.(*ast.AssignStmt)
+			if !ok {
+				continue
+			}
+			for _, s := range n.Body.List {
+				if slices.ContainsFunc(s.(*ast.CaseClause).List, stringMapType) {
+					from[identName(bind.Lhs[0])] = identName(bind.Rhs[0].(*ast.TypeAssertExpr).X)
+				}
+			}
+		case *ast.IndexExpr:
+			if _, literal := n.Index.(*ast.BasicLit); !literal {
+				stepped[identName(n.X)] = true
+			}
+		}
+	}
+	for m, v := range from {
+		if m != "" && v != "" && stepped[m] && set[v] {
+			return true
+		}
+	}
+	return false
+}
+
+// stringMapType reports whether e spells map[string]any.
+func stringMapType(e ast.Expr) bool {
+	t, ok := e.(*ast.MapType)
+	return ok && identName(t.Key) == "string" && anyName(t.Value)
+}
+
 func (p *modPkg) addMapReads(f *ast.File) {
 	for _, decl := range f.Decls {
+		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil && hasMapWalk(fd.Body) {
+			p.walkers = append(p.walkers, funcName(fd))
+		}
 		params := map[string]string{}
 		if fd, ok := decl.(*ast.FuncDecl); ok {
 			i := 0
@@ -188,7 +257,7 @@ func (p *modPkg) addMapReads(f *ast.File) {
 			if !ok {
 				continue
 			}
-			if t, ok := ta.Type.(*ast.MapType); !ok || identName(t.Key) != "string" || !anyName(t.Value) {
+			if !stringMapType(ta.Type) {
 				continue
 			}
 			if sel, ok := ta.X.(*ast.SelectorExpr); ok {

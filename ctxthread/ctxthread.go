@@ -228,7 +228,7 @@ func run(pass *analysis.Pass, s *Settings) {
 	ins := inspector.New(files)
 	ins.Preorder([]ast.Node{(*ast.StructType)(nil)}, func(n ast.Node) {
 		x := n.(*ast.StructType)
-		checkStruct(pass, x, names[x], sent, st.methods, made, st.fieldReported)
+		checkStruct(pass, x, names[x], sent, made, st)
 	})
 	kinds := []ast.Node{(*ast.CallExpr)(nil), (*ast.Ident)(nil)}
 	ins.WithStack(kinds, func(n ast.Node, push bool, stack []ast.Node) bool {
