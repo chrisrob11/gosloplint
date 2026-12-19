@@ -13,12 +13,16 @@
 //
 // A `//emptyskip:ok <reason>` comment on the line above the skip records a
 // stub that is empty on purpose. The reason is required: a bare marker is
-// itself reported.
+// itself reported. So does a skip message that says the test is pending
+// and why ("pending: finalization lives in the JS action; assert here once
+// it lands"): the skip itself is the record, and a marker would repeat it.
 package emptyskip
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/types"
+	"regexp"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -114,6 +118,7 @@ func check(pass *analysis.Pass, file *ast.File, body *ast.BlockStmt, name string
 	}
 	why, marked := exemption(pass, file, expr)
 	switch {
+	case !marked && pending(pass, call):
 	case !marked:
 		pass.Reportf(expr.Pos(), "%s: test body is only a skip: it reports green and runs nothing. Write the test, or delete it; if the behaviour cannot be tested, say why with %s <reason> above the skip", name, Marker)
 	case why == "":
@@ -122,6 +127,29 @@ func check(pass *analysis.Pass, file *ast.File, body *ast.BlockStmt, name string
 		pass.Reportf(expr.Pos(), "%s: %s %q is no reason, it would fit any test: say why this behaviour cannot be tested, or write the test; until then it exempts nothing",
 			name, Marker, why)
 	}
+}
+
+// pendingWord is the word a skip message uses for work tracked to land.
+var pendingWord = regexp.MustCompile(`(?i)\bpending\b`)
+
+// pending reports whether call's message, a string constant, says the test
+// is pending and gives a reason beyond the word: what it waits for, which
+// a reader can check. "pending" alone, or with a reason that would fit any
+// test ("pending: todo"), is none.
+func pending(pass *analysis.Pass, call *ast.CallExpr) bool {
+	if len(call.Args) == 0 {
+		return false
+	}
+	tv := pass.TypesInfo.Types[call.Args[0]]
+	if tv.Value == nil || tv.Value.Kind() != constant.String {
+		return false
+	}
+	msg := constant.StringVal(tv.Value)
+	if !pendingWord.MatchString(msg) {
+		return false
+	}
+	why := strings.Trim(pendingWord.ReplaceAllString(msg, ""), " \t\n-—:;,.()")
+	return why != "" && !reason.Vacuous(why)
 }
 
 // conditionallyCreated reports whether the nearest enclosing statement that

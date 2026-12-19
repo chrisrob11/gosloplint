@@ -111,9 +111,6 @@ func carriedSubstring(err error) int {
 	return strings.Index(err.Error(), "busy") // want `the text of err matched by strings.Index: no sentinel`
 }
 
-func otherText(err, other error) bool {
-	return err.Error() == other.Error() // want `the text of err compared with ==: translate the producer's error once into a sentinel or typed error, and match it with errors.Is or errors.As`
-}
 
 // A sentinel of an imported package, read from its fact, names it: by its
 // message, or by a long enough part of it.

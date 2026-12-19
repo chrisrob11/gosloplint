@@ -53,6 +53,23 @@ func TestErrtextReportsSentinelMessagesDeclaredInTwoPackages(t *testing.T) {
 	}
 }
 
+// TestErrtextLeavesGenericPublicSentinelsApart: g and h, public packages
+// no package matches together, each say "not found" on their own, and
+// merging them would break their callers; internal/x and internal/y say "session not
+// found" too, but one module owns both, so they are reported.
+func TestErrtextLeavesGenericPublicSentinelsApart(t *testing.T) {
+	sentinelModule(t)
+	write(t, "g/g.go", "package g\n\nimport \"errors\"\n\nvar ErrNotFound = errors.New(\"not found\")\n")
+	write(t, "h/h.go", "package h\n\nimport \"errors\"\n\nvar ErrNotFound = errors.New(\"not found\")\n")
+	write(t, "internal/x/x.go", "package x\n\nimport \"errors\"\n\nvar ErrSessionNotFound = errors.New(\"session not found\")\n")
+	write(t, "internal/y/y.go", "package y\n\nimport \"errors\"\n\nvar ErrSessionNotFound = errors.New(\"session not found\")\n")
+	want := `internal/x/x.go:5:5: ErrSessionNotFound has the message "session not found" of example.com/m/internal/y.ErrSessionNotFound: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own` + "\n" +
+		`internal/y/y.go:5:5: ErrSessionNotFound has the message "session not found" of example.com/m/internal/x.ErrSessionNotFound: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own` + "\n"
+	if code, out, errOut := errtextCmd("./g", "./h", "./internal/..."); code != 1 || out != want {
+		t.Errorf("errtext ./g ./h ./internal/... = %d, %q (stderr %q), want only the internal pair:\n%s", code, out, errOut, want)
+	}
+}
+
 func TestErrtextHonoursIgnoreDirectives(t *testing.T) {
 	sentinelModule(t)
 	write(t, "b/b.go", "package b\n\nimport \"fmt\"\n\n//gosloplint:ignore errtext:dup b's callers never see this error\nvar errGone = fmt.Errorf(\"Record gone.\")\n")

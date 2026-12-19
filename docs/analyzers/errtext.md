@@ -37,14 +37,28 @@ this order:
    `fmt.Errorf` (its format's literal parts), a function that passes its
    first parameter on to one of those as the message or format (a wrapper
    such as `errfmt.Errorf(format string, a ...any) error`, exported as the
-   fact `Builder`), or an `Error` method. The fix is at that producer: a
-   sentinel or error type, returned (wrapped with `%w`), matched with
-   `errors.Is` or `errors.As`. The shorter of the text and the built part
-   needs three words, and a text two packages build names neither. A
-   producer in this module comes before the standard library: the
-   package's own "workspace %d out of range" is what a match of "out of
-   range" reads, not `strconv.ErrRange`.
-3. **A client library's predicate reports it**: the error was last set by
+   fact `Builder`), any other call returning an error that is given the
+   text as a string constant (`plainError("budget_exhausted")`,
+   `pkgerrors.Wrap(err, "open config")`), or an `Error` method. The fix is
+   at that producer: a sentinel or error type, returned (wrapped with
+   `%w`), matched with `errors.Is` or `errors.As`. The shorter of the text
+   and the built part needs three words, unless the two are one code of 6
+   characters or more, a word joined by `_`, `-`, `.` or `/`
+   (`external_read_budget_exhausted`; a plain word such as "removing" is
+   not one), and a text two packages build names neither. In the package that
+   matches, a text of four letters or more that is whole words of a
+   format with verbs it builds counts too: `"exceeds"` and `"limit"` of
+   `fmt.Errorf("archive exceeds %d MiB limit", n)`, an error no sentinel
+   can be. A producer in this module comes before the standard library:
+   the package's own "workspace %d out of range" is what a match of "out
+   of range" reads, not `strconv.ErrRange`.
+3. **An AWS error code**: the package imports the AWS SDK (a path under
+   `github.com/aws/`) and the text is one CamelCase word, as AWS spells
+   its codes (`ExpiredToken`, `InvalidGrantException`). The SDK's errors
+   carry the code in `smithy.APIError`, which `errors.As` reaches through
+   any wrapping: `var ae smithy.APIError; errors.As(err, &ae) &&
+   ae.ErrorCode() == "ExpiredToken"`, from `github.com/aws/smithy-go`.
+4. **A client library's predicate reports it**: the error was last set by
    a call into the Kubernetes client (a package under `k8s.io/`, or a
    package of this module that imports one) or the Docker client
    (`github.com/docker/docker/client`, `github.com/moby/moby/client`, or a
@@ -61,7 +75,7 @@ this order:
    | Docker | `Cannot connect to the Docker daemon`, `Is the docker daemon running` | `client.IsErrConnectionFailed(err)` |
 
    `apierrors` is `k8s.io/apimachinery/pkg/api/errors`.
-4. **The standard library carries it**: an exported sentinel of a
+5. **The standard library carries it**: an exported sentinel of a
    standard library package whose whole message the text is
    (`sql.ErrNoRows` for "sql: no rows in result set"), or its message
    after the package's `sql: ` prefix when the text has four words or
@@ -70,17 +84,13 @@ this order:
    an `Error` method returns. A part of a message names none: "out of
    range" is in `strconv.ErrRange`'s "value out of range", and in many
    other producers' words.
-5. **Nothing carries it**: the check `errtext:fragile`. Another program's
+6. **Nothing carries it**: the check `errtext:fragile`. Another program's
    wording (a database server, a CLI's output, a browser) or a package's
    that has no sentinel cannot be matched any other way, but each copy of
    the match repeats the guess. Put the match in one named helper and call
    that everywhere. When the text is in fact built in this module (a short
    text such as "not found" is not traced), declare a sentinel there
    instead.
-
-A match against another error's text that is not a sentinel's,
-`err.Error() == other.Error()`, keeps the general advice: translate the
-producer's error once into a sentinel or typed error.
 
 The standard library texts, each matched whole (case aside):
 
@@ -109,6 +119,14 @@ Not reported:
 - a match against a variable or parameter: a file name or a user's search
   looked for in a message says nothing of which error it is;
 - a comparison with `""`, which asks whether there is text;
+- two errors' texts compared with each other, `e.Err.Error() !=
+  o.Err.Error()`, when neither is a package-level sentinel's: merging or
+  deduplicating two errors by their text names no error to match with
+  `errors.Is`;
+- a regexp that pulls pieces out of the text, `FindAll...` or
+  `Find...Submatch...` (`verifyDirRe.FindAllStringSubmatch(err.Error(),
+  -1)` for the paths a tool reports): it reads data from the message, it
+  does not decide which error it is;
 - anything inside an `Error() string` or `String() string` method, which
   builds a value's text and may read a wrapped error's;
 - an `Error` method that is not `func() string` on an `error`;
@@ -192,6 +210,20 @@ func parseSort(v string) (sortKey, error) {
 	if errors.Is(sortErr, errInvalidSort) {
 		writeError(w, http.StatusBadRequest, sortErr.Error())
 	}
+```
+
+An AWS error code: match the code the SDK's error carries.
+
+```go
+// Before
+case strings.Contains(msg, "ExpiredTokenException"):
+	return fmt.Errorf("credentials expired: %w", err)
+
+// After
+var ae smithy.APIError
+if errors.As(err, &ae) && ae.ErrorCode() == "ExpiredTokenException" {
+	return fmt.Errorf("credentials expired: %w", err)
+}
 ```
 
 ### `fragile`: a match on a text no error carries
@@ -295,14 +327,24 @@ the error the other package returns. It is reported at each such
 declaration, naming the others: an unexported copy should return or wrap
 the exported one; of two exported ones, keep one. Two unexported sentinels
 with one message are not reported: no caller outside their packages can
-match either, so only the text repeats. Nor is an unexported sentinel of a
-generic message, four words or fewer ("invalid size", "not a regular
-file"), against an exported one its errors never meet: neither package
-imports the other, directly or not, and no package that matches the
-exported one with `errors.Is` imports the unexported one's package. Each
-says the same short thing on its own, and wrapping the other's would
-couple two packages that share nothing else. Test files and generated
-files are not read.
+match either, so only the text repeats. For a generic message, four words
+or fewer ("invalid size", "not found"), two more cases are not reported:
+
+- an unexported sentinel against an exported one its errors never meet:
+  neither package imports the other, directly or not, and no package that
+  matches the exported one with `errors.Is` imports the unexported one's
+  package. Each says the same short thing on its own;
+- two exported sentinels of public packages (no `internal` element in
+  either path) that no package matches together with `errors.Is`:
+  `storage.ErrNotFound` and `tsdb/record.ErrNotFound` of one library each
+  say the same short thing as their own package's API, and merging them
+  breaks their callers for no gain. Once one package matches both, its
+  callers mix them, and they are reported.
+
+Exported sentinels of one message in `internal` packages are reported
+whoever matches them: one module owns them all, and a caller that holds
+one never matches the others. Test files and generated files are not
+read.
 
 A package sees only what it imports, and two packages that declare one
 message usually import neither, so no analysis pass reports dup. The

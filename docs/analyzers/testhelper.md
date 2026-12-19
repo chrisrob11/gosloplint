@@ -20,10 +20,15 @@ Not reported:
 - a setup helper over a function whose error cases a test asserts directly:
   a test function (not a `must` helper) calls it and checks that it fails,
   with `err == nil`, `(err != nil) != tc.wantErr`, an assertion named for
-  errors (`require.Error`, `assert.ErrorIs`, `assert.EqualError`), or
-  `errors.Is`/`errors.As`. Then the helper hides nothing, and is the
-  idiomatic way to keep the other tests short (`t.Helper()` and
+  errors (`require.Error`, `assert.ErrorIs`, `assert.EqualError`),
+  `errors.Is`/`errors.As`, or a type assertion or type switch on the error
+  (`ue, ok := err.(*UnsupportedError)`). Then the helper hides nothing, and
+  is the idiomatic way to keep the other tests short (`t.Helper()` and
   `t.Fatalf` on the setup call);
+- a helper whose doc says the error is an invariant no test can reach
+  ("fails the test on its error, which only a broken internal invariant can
+  produce"; also "unreachable", "cannot fail", "never fails"): there are no
+  error cases to assert, and the doc says so to the reader;
 
 - a fixture builder whose errors all come from outside the package under
   test: `mustJSON` over `json.Marshal`, `mustParseURL` over `url.Parse`,
@@ -62,8 +67,16 @@ func TestPrepareRejectsAnEmptyRequest(t *testing.T) {
 ```
 
 If the error cases cannot be reached from a test (the function cannot fail
-on any input a test can build), return `(T, error)` from the helper instead,
-so the one caller that can see a failure checks it.
+on any input a test can build: it fails only when the system's random
+source does, or on a broken internal invariant), say so in the helper's
+doc, which the finding then leaves alone, or return `(T, error)` from the
+helper instead, so each caller that can see a failure checks it.
+
+```go
+// mustCyclePaths runs CyclePaths and fails the test on its error, which
+// only a broken internal invariant can produce.
+func mustCyclePaths(t *testing.T, g Graph) [][]string {
+```
 
 The rule keys on the `must` prefix, so renaming a helper to dodge it
 (`mustGit` to `git`) silences the finding and keeps the defect. Fix the

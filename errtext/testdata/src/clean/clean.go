@@ -168,3 +168,21 @@ func isPushRace(err error) bool {
 	}
 	return pushRace.MatchString(err.Error())
 }
+
+// Comparing two errors' texts with each other, to merge or deduplicate
+// them, names no error to match with errors.Is.
+func sameText(err, other error) bool {
+	return err.Error() == other.Error()
+}
+
+// Pulling pieces out of a tool's output with submatches is reading data,
+// not deciding which error it is.
+var verifyDir = regexp.MustCompile(`dir has been modified \((.*?)\)`)
+
+func modifiedDirs(err error) []string {
+	var dirs []string
+	for _, m := range verifyDir.FindAllStringSubmatch(err.Error(), -1) {
+		dirs = append(dirs, m[1])
+	}
+	return dirs
+}

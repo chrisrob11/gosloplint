@@ -40,7 +40,11 @@ Checks:
   the shape changes is its point.
 - `empty-subtest`: a `t.Run` literal that can neither fail nor skip, by the
   same rules. A subtest that assigns a variable of the test around it, or
-  sends on a channel, is not reported: the parent checks what it did.
+  sends on a channel, is not reported: the parent checks what it did. Nor
+  is a subtest of a test whose name or doc says it guards against a panic
+  or crash (`TestWrappedNilColourDoesNotPanic`): each subtest is a case of
+  that guard. Nor is one whose whole body is compile-time assertions
+  (`var _ HarnessProvider = engine`), which fail the build when broken.
 - `dead-err`: in a test file, an error variable assigned and then
   overwritten before anything reads it, or never read at all; and one
   declared by `var err error`, never assigned, then asserted nil. A variable
@@ -99,7 +103,19 @@ smoke test; a test or subtest whose name holds the word nil
 safe on nil, and can fail only by the panic it guards against; and an
 `os/exec` helper process, a test whose first statement is
 `if os.Getenv(...) != "1" { return }` (or `==`): the test that runs it as a
-subprocess asserts on what it did. Generated files are skipped.
+subprocess asserts on what it did. Nor a test or subtest that starts
+goroutines (a `go` statement, or a `Go` method) and waits for them (a
+`Wait` method): run under `-race`, the race detector is its assertion.
+Nor one that only builds a literal list of an interface's values and
+calls their methods with no results (`shapes := []shape{square{},
+circle{}}`): each element compiles only if its type implements the
+interface, so the build checks the closed set. Generated files are
+skipped.
+
+The finding names the escape that fits: name the parameter `_` when the
+test does not use it; when it does (`t.Parallel()`, `t.TempDir()`), say
+in a comment on it that it must not panic, or assert the side effect the
+code must not have.
 
 Flags:
 
@@ -155,6 +171,14 @@ func TestRecordToolResult_Error(t *testing.T) {
 
 // ...or, when surviving is the point, say so with _.
 func TestRecordToolResult_NoPanicOnError(_ *testing.T) { ... }
+
+// ...or, when the test uses t, in a comment.
+
+// Must not panic on a cache with no entries.
+func TestCacheWarmEmpty(t *testing.T) {
+	t.Parallel()
+	newCache(t.TempDir()).Warm()
+}
 ```
 
 `no-assert` on a compile-time interface check: move the line beside the
@@ -172,7 +196,10 @@ var _ FS = OsFs{}
 
 ### `empty-subtest`
 
-Assert inside the subtest, or drop it.
+Assert inside the subtest, or drop it. When the subtest only checks that
+its case does not panic, say so: name its parameter `_`, put "panic" in
+its name or a comment, or name the test around it for the panic it
+guards against.
 
 ### `dead-err`
 

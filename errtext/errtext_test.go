@@ -15,7 +15,7 @@ import (
 )
 
 func TestTextMatchesAreReported(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), errtext.Analyzer, "match")
+	analysistest.Run(t, analysistest.TestData(), errtext.Analyzer, "match", "bedrock")
 }
 
 func TestIdentityMatchesSearchesAndFormattersAreClean(t *testing.T) {
@@ -73,7 +73,7 @@ func TestSentinelsAreConstantMessagesOfPackageLevelVars(t *testing.T) {
 
 func TestDuplicatesShareAMessageWithAnExportedSentinelElsewhere(t *testing.T) {
 	var got []string
-	for _, d := range errtext.Duplicates(sentinels(t, "dupa", "dupb", "dupc"), nil) {
+	for _, d := range errtext.Duplicates(sentinels(t, "dupa", "dupb", "dupc"), nil, nil) {
 		got = append(got, d.Qualified()+": "+d.Text())
 	}
 	want := []string{

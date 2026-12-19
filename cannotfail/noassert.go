@@ -24,17 +24,16 @@ var smokeWords = regexp.MustCompile(`(?i)\b(panic|panics|panicked|panicking|cras
 var nilName = regexp.MustCompile(`(?i)\bnil\b`)
 
 // noAsserts reports the Test functions and t.Run literals of f that can
-// neither fail nor skip. A body holding a subtest is judged by its subtests.
-// A parameter spelled _ or left unnamed, or a comment or a test or subtest
-// name saying the test is for a panic, crash, race or hang, says it only
-// checks the code survives. A test that returns at once unless an
-// environment variable is set is os/exec's helper process: the test that
-// runs it as a subprocess asserts on what it did.
+// neither fail nor skip; a body holding a subtest is judged by its
+// subtests. Left alone, as the docs list: a test that says it only checks
+// the code survives (a parameter _, a smoke word, a panic-guard parent), an
+// os/exec helper process, goroutines waited for (-race asserts), and a
+// compile-time check of a closed set.
 func noAsserts(c *checker, f *ast.File) {
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok || fd.Body == nil || !c.isTest(fd) || !named(fd.Type) || judged(c, fd.Body) || smoke(c, f, fd, fd.Body) ||
-			smokeName(fd.Name.Name) || helperProcess(c, fd.Body) || nilReceiver(c, fd.Body) {
+			smokeName(fd.Name.Name) || helperProcess(c, fd.Body) || nilReceiver(c, fd.Body) || raced(fd.Body) || closedSet(c, fd.Body) {
 			continue
 		}
 		switch compileTimeOnly(c, fd.Body) {
@@ -49,16 +48,28 @@ func noAsserts(c *checker, f *ast.File) {
 			continue
 		}
 		c.report(fd.Name, NoAssert, fd.Name.Name+" calls no t.Error, t.Fatal or assertion, directly or through a helper, so it passes "+
-			"whatever the code does: assert on a result, or name the parameter _ to say it only checks for a panic")
+			"whatever the code does: assert on a result"+panicEscape(c, fd.Type, fd.Body))
 	}
-	ast.Inspect(f, func(n ast.Node) bool {
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Body == nil || c.isTest(fd) && panicGuard(fd) {
+			continue
+		}
+		emptySubtests(c, f, fd.Body)
+	}
+}
+
+// emptySubtests reports the t.Run literals in body that can neither fail
+// nor skip.
+func emptySubtests(c *checker, f *ast.File, body *ast.BlockStmt) {
+	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
 		lit, ok := c.subtest(call)
 		if !ok || !named(lit.Type) || judged(c, lit.Body) || feedsParent(c, lit) || smoke(c, f, call, lit.Body) ||
-			nilReceiver(c, lit.Body) {
+			nilReceiver(c, lit.Body) || raced(lit.Body) || closedSet(c, lit.Body) || compileTimeOnly(c, lit.Body) != notCompileTime {
 			return true
 		}
 		name := "subtest"
@@ -69,9 +80,82 @@ func noAsserts(c *checker, f *ast.File) {
 			name += " " + b.Value
 		}
 		c.report(call, EmptySubtest, name+" calls no t.Error, t.Fatal or assertion, directly or through a helper, so it passes "+
-			"whatever the code does: assert on a result, or drop it")
+			"whatever the code does: assert on a result, or drop it"+panicEscape(c, lit.Type, lit.Body))
 		return true
 	})
+}
+
+// panicEscape is how a test with its one parameter ft says it only checks
+// for a panic: by naming the parameter _ when body does not use it, else
+// (t.Parallel, t.TempDir) by saying so in a comment, or by asserting the
+// side effect the code must not have.
+func panicEscape(c *checker, ft *ast.FuncType, body *ast.BlockStmt) string {
+	param := c.pass.TypesInfo.Defs[ft.Params.List[0].Names[0]]
+	used := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && !used {
+			used = c.pass.TypesInfo.Uses[id] == param
+		}
+		return !used
+	})
+	if !used {
+		return "; if it only checks for a panic, name the parameter _ to say so"
+	}
+	return "; if it only checks for a panic, say so in a comment on it (\"must not panic\"), or assert the side effect the code must not have"
+}
+
+// raced reports whether body starts goroutines (a go statement, or a Go
+// method of a sync.WaitGroup or errgroup) and waits for them: such a test
+// asserts under -race that the code shares nothing unguarded.
+func raced(body *ast.BlockStmt) bool {
+	spawns, waits := false, false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.GoStmt:
+			spawns = true
+		case *ast.CallExpr:
+			if sel, ok := ast.Unparen(n.Fun).(*ast.SelectorExpr); ok {
+				spawns = spawns || sel.Sel.Name == "Go"
+				waits = waits || sel.Sel.Name == "Wait"
+			}
+		}
+		return true
+	})
+	return spawns && waits
+}
+
+// closedSet reports whether body only builds a composite literal of an
+// interface's values ([]typedValueShape{typedStringShape{}, ...}) and calls
+// methods with no results on them: each element compiles only if its type
+// implements the interface, so the build is the check of the closed set.
+func closedSet(c *checker, body *ast.BlockStmt) bool {
+	info := c.pass.TypesInfo
+	lit, calls := false, true
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CompositeLit:
+			var elem types.Type
+			switch u := info.TypeOf(n).Underlying().(type) {
+			case *types.Slice:
+				elem = u.Elem()
+			case *types.Array:
+				elem = u.Elem()
+			}
+			if elem != nil && types.IsInterface(elem) && elem.Underlying().(*types.Interface).NumMethods() > 0 && len(n.Elts) > 0 {
+				lit = true
+				return false
+			}
+		case *ast.CallExpr:
+			if tv := info.Types[n.Fun]; tv.IsType() || tv.IsBuiltin() {
+				return true
+			}
+			sel, ok := ast.Unparen(n.Fun).(*ast.SelectorExpr)
+			s := info.Selections[sel]
+			calls = calls && ok && s != nil && types.IsInterface(s.Recv()) && s.Obj().(*types.Func).Signature().Results().Len() == 0
+		}
+		return true
+	})
+	return lit && calls
 }
 
 // judged reports whether body can fail or skip, or holds a subtest that is
@@ -113,6 +197,17 @@ func feedsParent(c *checker, lit *ast.FuncLit) bool {
 		return !found
 	})
 	return found
+}
+
+// panicWords in a test's name or doc say it guards against a panic or a
+// crash: each of its subtests is a case of that guard.
+var panicWords = regexp.MustCompile(`(?i)\b(panic|panics|panicked|panicking|crash|crashes|crashed)\b`)
+
+// panicGuard reports whether the test fd's name or doc says it guards
+// against a panic (TestWrappedNilColourDoesNotPanic), so a subtest of it
+// that asserts nothing checks only that its case does not panic.
+func panicGuard(fd *ast.FuncDecl) bool {
+	return panicWords.MatchString(strings.Join(camel.Words(fd.Name.Name), " ")) || fd.Doc != nil && panicWords.MatchString(fd.Doc.Text())
 }
 
 // smoke reports whether a comment in body, or ending on the line above at,

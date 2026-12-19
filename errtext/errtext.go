@@ -15,9 +15,14 @@
 //     package). The finding names the errors.Is call to write;
 //   - this module builds the text, by errors.New, fmt.Errorf, a wrapper
 //     passing its first parameter on to them (errfmt.Errorf, marked by
-//     the fact Builder) or an Error method, here or in a package of the
-//     module: the fix is at the producer, a sentinel or error type matched
-//     with errors.Is or errors.As;
+//     the fact Builder), another call returning an error given it as a
+//     constant (plainError("budget_exhausted")) or an Error method, here
+//     or in a package of the module; in the package itself, whole words of
+//     a format with verbs count: the fix is at the producer, a sentinel or
+//     error type matched with errors.Is or errors.As;
+//   - the package imports the AWS SDK and the text is a CamelCase error
+//     code: smithy.APIError carries it, matched with errors.As and
+//     ErrorCode;
 //   - the error comes from the Kubernetes or Docker client, whose
 //     predicate reports the case the text names (apierrors.IsNotFound,
 //     client.IsErrConnectionFailed);
@@ -31,7 +36,9 @@
 //
 // Not reported: a match against a variable (a file name or a user's search
 // is looked for in a message, which says nothing of which error it is), a
-// comparison with "", which asks whether there is text, a match inside an
+// comparison with "", which asks whether there is text, two errors' texts
+// compared with each other, a regexp that pulls submatches out of the
+// text (data, not a decision on which error it is), a match inside an
 // Error or String method, which builds a value's text, a match that is a
 // fallback to errors.Is or errors.As on the same error (in one || chain
 // with it, or right after an if on it that returns), a fragile match
@@ -43,8 +50,10 @@
 //
 // Its second check, dup, is a message declared as a package-level sentinel
 // (errors.New or fmt.Errorf of a constant) in two packages: errors.Is
-// against one never matches the other. An unexported sentinel of a generic
-// message, four words or fewer, is not a dup of one its errors never meet.
+// against one never matches the other. Of a generic message, four words or
+// fewer, an unexported sentinel is not a dup of one its errors never meet,
+// nor are two exported ones of public packages that no package matches
+// together.
 // Two packages that do not import each other never meet in an analysis
 // pass, so `gosloplint errtext ./...` reports it, never the Analyzer.
 package errtext
@@ -182,7 +191,7 @@ func (c *checker) call(call *ast.CallExpr) {
 			c.report(call.Pos(), call.Args[1], call.Args[0:1], how)
 		}
 	case "regexp":
-		if !strings.HasPrefix(fn.Name(), "Match") && !strings.HasPrefix(fn.Name(), "Find") {
+		if !strings.HasPrefix(fn.Name(), "Match") && !strings.HasPrefix(fn.Name(), "Find") || extracts(fn.Name()) {
 			return
 		}
 		how := "matched by regexp." + fn.Name()
@@ -201,6 +210,14 @@ func (c *checker) call(call *ast.CallExpr) {
 			}
 		}
 	}
+}
+
+// extracts reports whether the regexp func or method name pulls pieces out
+// of the text (FindAllString, FindStringSubmatch) rather than asking
+// whether it matches: a path out of a tool's output is data, not a guess
+// at which error it is.
+func extracts(name string) bool {
+	return strings.HasPrefix(name, "FindAll") || strings.Contains(name, "Submatch")
 }
 
 // fixedRegexp reports whether fun, a method value re.M, has a receiver
@@ -233,7 +250,7 @@ const (
 // wording declared once, as a wire message the code that sends it and the
 // code that matches it share.
 func (c *checker) report(pos token.Pos, e ast.Expr, others []ast.Expr, how string) {
-	if c.fallback[e] {
+	if c.fallback[e] || c.textsAlone(others) {
 		return
 	}
 	src := source(c.text(e))
@@ -246,6 +263,22 @@ func (c *checker) report(pos token.Pos, e ast.Expr, others []ast.Expr, how strin
 		d.Category = Fragile
 	}
 	c.pass.Report(d)
+}
+
+// textsAlone reports whether others are each another error's text, none a
+// package-level sentinel's: two errors' texts compared with each other, to
+// merge or deduplicate them, name no error to match with errors.Is.
+func (c *checker) textsAlone(others []ast.Expr) bool {
+	for _, o := range others {
+		call := c.text(o)
+		if call == nil {
+			return false
+		}
+		if v := varOf(c.pass.TypesInfo, call.Fun.(*ast.SelectorExpr).X); v != nil && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+			return false
+		}
+	}
+	return len(others) > 0
 }
 
 // namedConstants reports whether others are package-level constants of
@@ -302,6 +335,11 @@ func (c *checker) fix(call *ast.CallExpr, src string, others []ast.Expr) (string
 	for _, t := range texts {
 		if where := c.builder(t); where != "" {
 			return where + atBuilder, false
+		}
+	}
+	for _, t := range texts {
+		if msg := c.awsCode(src, t); msg != "" {
+			return msg, false
 		}
 	}
 	for _, t := range texts {
