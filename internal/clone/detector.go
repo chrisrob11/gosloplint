@@ -45,6 +45,10 @@ type Detector struct {
 	cfg    Config
 	byHash map[uint64][]Span
 	group  func(file string) string
+	// methods are the methods the files declare, and fields the types of
+	// each struct's fields, as written; both by directory and name.
+	methods map[string]bool
+	fields  map[string][]string
 }
 
 // GroupBy sets the groups Clones prefers when it picks the copy a later
@@ -57,7 +61,7 @@ func (d *Detector) GroupBy(group func(file string) string) {
 // NewDetector returns a Detector reading positions from fset, with cfg's
 // minimums.
 func NewDetector(fset *token.FileSet, cfg Config) *Detector {
-	return &Detector{fset: fset, cfg: cfg, byHash: map[uint64][]Span{}}
+	return &Detector{fset: fset, cfg: cfg, byHash: map[uint64][]Span{}, methods: map[string]bool{}, fields: map[string][]string{}}
 }
 
 // Add reads the function bodies of f. A generated file is skipped; which
@@ -67,6 +71,7 @@ func (d *Detector) Add(f *ast.File) {
 	if header.Generated(f, d.fset.Position(f.Package).Filename) {
 		return
 	}
+	d.declare(f)
 	for _, decl := range f.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
 		if !ok || fd.Body == nil || exempt(fd) {
@@ -83,7 +88,8 @@ func (d *Detector) Add(f *ast.File) {
 // side widened by the runs of the same two blocks (the earlier by the
 // counterpart run, see counterpart); a run of another block is one more
 // copy (see Clone.more), never a widening. Sides never overlap, and a
-// clone one function cannot share well is dropped (see shareable).
+// clone one function cannot share well is narrowed to the part it can, or
+// dropped (see shareable and worth).
 func (d *Detector) Clones() []Clone {
 	var pairs []Clone
 	for _, ws := range d.byHash {
@@ -121,11 +127,15 @@ func (d *Detector) Clones() []Clone {
 			out[k].A, out[k].B = a, b
 		}
 	}
-	out = slices.DeleteFunc(out, func(c Clone) bool { return !c.shareable() || c.perType(d.fset) })
-	for i := range out {
-		out[i].settleMore()
-		d.advise(&out[i])
+	out = slices.DeleteFunc(out, func(c Clone) bool { return !c.shareable() || c.perType(d.fset) || c.deliberate() })
+	kept := out[:0]
+	for _, c := range out {
+		c.settleMore()
+		if d.advise(&c) {
+			kept = append(kept, c)
+		}
 	}
+	out = kept
 	slices.SortFunc(out, func(p, q Clone) int {
 		return cmp.Or(p.B.compare(q.B), p.A.compare(q.A))
 	})
@@ -447,8 +457,9 @@ func shape(s ast.Stmt) (uint64, int) {
 	put := func(s string) { h.Write([]byte(s)) }
 	tables := clauseBlocks(s)
 	ast.Inspect(s, func(x ast.Node) bool {
-		if x == nil {
-			return false
+		switch x.(type) {
+		case nil, *ast.CommentGroup:
+			return false // a comment beside a declaration is not its shape
 		}
 		n++
 		put(fmt.Sprintf("%T", x))

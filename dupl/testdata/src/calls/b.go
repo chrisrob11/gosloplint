@@ -10,21 +10,21 @@ func routes(fs flags, o *options) {
 }
 
 func lift(c counts) {
-	set(c.g*2 + 1) // want `lines 13-20 duplicate lines 28-35 of a.go \(bump\)`
-	set(c.f*2 + 1)
-	set(c.e*2 + 1)
-	set(c.d*2 + 1)
-	set(c.c*2 + 1)
+	set(c.a*2 + 1) // want `lines 13-20 duplicate lines 28-35 of a.go \(bump\)`
 	set(c.b*2 + 1)
-	set(c.a*2 + 1)
+	set(c.c*2 + 1)
+	set(c.d*2 + 1)
+	set(c.e*2 + 1)
+	set(c.f*2 + 1)
+	set(c.f*2 + 1)
 	c.run[0](c.a)
 }
 
 func again(fs flags, p *options) {
-	fs.StringVar(&p.dir, "name", "", "the name") // want `lines 24-29 duplicate lines 12-17 of a.go \(register\)`
-	fs.StringVar(&p.name, "dir", ".", "the directory")
-	fs.StringVar(&p.user, "mode", "fast", "the mode")
-	fs.StringVar(&p.mode, "user", "", "the user")
+	fs.StringVar(&p.name, "name", "", "the name") // want `lines 24-29 duplicate lines 12-17 of a.go \(register\)`
+	fs.StringVar(&p.dir, "dir", ".", "the directory")
+	fs.StringVar(&p.mode, "mode", "fast", "the mode")
+	fs.StringVar(&p.user, "user", "", "the user")
 	fs.StringVar(&p.port, "host", "localhost", "the host")
 	fs.Sub().Handle(p.host, []string{"a"}, func() {})
 }

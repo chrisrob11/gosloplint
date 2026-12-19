@@ -43,7 +43,7 @@ func (m *manifest) setRun(class, reason string) error {
 }
 
 func (m *manifest) setPending(class, reason string) error {
-	if m == nil { // want `lines 46-63 duplicate lines 24-41 of a.go \(manifest.setRun\): move lines 54-63 into one function both call, and leave .defer m.mu.Unlock\(\). \(line 53\) in each copy: in a shared function it would run when that function returns, before the statements that need it; the return at line 59 must still end each caller, so also return a bool each caller checks; the copies differ at line 57 \(.pending. here, .run. there\) and one more place: take each as a parameter, never one copy's for both$`
+	if m == nil { // want `lines 46-63 duplicate lines 24-41 of a.go \(manifest.setRun\): move lines 54-63 into one function both call, and leave .defer m.mu.Unlock\(\). \(line 53\) in each copy: in a shared function it would run when that function returns, before the statements that need it; the return at line 59 must still end each caller, so also return what is returned there and a bool each caller checks; the copies differ at line 57 \(.pending. here, .run. there\) and one more place: take each as a parameter .a field of, or a value built from, a variable of these lines as a func., never one copy's for both; leave the nil test of .pending. .line 57. in each copy unless both are of one type: a nil pointer passed as an interface is not nil$`
 		return errors.New("nil")
 	}
 	if class == "" {
@@ -66,7 +66,7 @@ func (m *manifest) setPending(class, reason string) error {
 }
 
 // readName and readTrailer open, check and defer a close, and little more:
-// no side of the defer is worth a function, so the rest goes in as a func.
+// no side of the defer is worth a function, so they are not reported.
 func (m *manifest) readName(dir string) (string, error) {
 	m.mu.Lock()
 	f, err := os.Open(dir + "/name")
@@ -87,7 +87,7 @@ func (m *manifest) readName(dir string) (string, error) {
 }
 
 func (m *manifest) readTrailer(dir string) (string, error) {
-	m.mu.Lock() // want `lines 90-99 duplicate lines 71-80 of a.go \(manifest.readName\): move the shared statements into one function that takes what follows them in each copy as a func and calls it last: the defer \(line 92\) runs when its function returns, so a function of these lines alone would run it before the statements that need it$`
+	m.mu.Lock()
 	f, err := os.Open(dir + "/name")
 	defer func() {
 		if cerr := f.Close(); cerr != nil {

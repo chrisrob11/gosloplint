@@ -2,22 +2,11 @@ package clone
 
 import (
 	"bytes"
-	"fmt"
 	"go/ast"
 	"go/printer"
 	"go/token"
 	"strings"
 	"unicode"
-)
-
-// maxParams is the fewest values two copies may differ in that make a
-// shared function's parameter list, rather than the copies, the harder
-// read, once there is a parameter for every linesPerParam lines or fewer.
-// Field names are not counted: a field is not a value a parameter carries,
-// and copies that differ in the fields they touch are still copies.
-const (
-	maxParams     = 5
-	linesPerParam = 3
 )
 
 // leaf is a name, literal or opaque node of a run, in the order shape
@@ -30,19 +19,25 @@ type leaf struct {
 	field  bool // the X of x.f, f not called: a value whose field is read
 	sel    bool // the f of x.f, not called: a field
 	str    bool // a string literal
+	// pkg is set on the X of a call x.f(...), f being sub: x may be a
+	// package.
+	pkg     bool
+	sub     string
+	nilTest bool // compared with nil, or the field of a value that is
+	// node is what text spells when that is more than a name or a literal.
+	node ast.Node
 }
 
 // difference is what two copies differ in: the pairs of leaves that
 // differ, each "a\x00b", but fields and the names each copy declares (a
-// local renamed); called, the pairs that name the function a call calls;
-// fields, the pairs of fields that differ; and typed, the fields the runs
-// read of a value whose declared type differs between them.
+// local renamed); fields, the pairs of fields that differ; and typed, the
+// fields the runs read of a value whose declared type differs between them.
 type difference struct {
-	pairs, called, fields, typed map[string]bool
+	pairs, fields, typed map[string]bool
 }
 
 func newDifference() *difference {
-	return &difference{pairs: map[string]bool{}, called: map[string]bool{}, fields: map[string]bool{}, typed: map[string]bool{}}
+	return &difference{pairs: map[string]bool{}, fields: map[string]bool{}, typed: map[string]bool{}}
 }
 
 // overTypes reports whether the copies read two fields or more of values of
@@ -82,76 +77,7 @@ func (d *difference) add(fset *token.FileSet, a, b Span) {
 			continue
 		}
 		d.pairs[key] = true
-		if x.called && y.called {
-			d.called[key] = true
-		}
 	}
-}
-
-// place is a line of the later copy where the two differ; said is how, ""
-// when the statements there are of two shapes.
-type place struct {
-	line int
-	said string
-}
-
-// drift is the note naming what copies a and b, which a shared function must
-// be told apart by, spell differently: "" when that is only the names of
-// each function's own variables, one for one, which are its arguments.
-func drift(a, b run) string {
-	if len(a.stmts) != len(b.stmts) {
-		return "the copies do not match statement for statement, so diff them first and leave what only one does in that one"
-	}
-	places := differences(a, b)
-	if len(places) == 0 {
-		return ""
-	}
-	where := fmt.Sprintf("line %d", places[0].line)
-	if places[0].said != "" {
-		where += " (" + places[0].said + ")"
-	}
-	switch n := len(places) - 1; n {
-	case 0:
-	case 1:
-		where += " and one more place"
-	default:
-		where += fmt.Sprintf(" and %d more places", n)
-	}
-	return "the copies differ at " + where + ": take each as a parameter, never one copy's for both"
-}
-
-// differences lists where a and b, of as many statements, differ in more
-// than each function's own names, each pair of spellings once.
-func differences(a, b run) []place {
-	la, lb := locals(a.fd), locals(b.fd)
-	renamed := map[string]string{}
-	seen := map[string]bool{}
-	var out []place
-	for i := range a.stmts {
-		xs, ys := leaves(a.fset, a.stmts[i:i+1]), leaves(b.fset, b.stmts[i:i+1])
-		ha, _ := shape(a.stmts[i])
-		hb, _ := shape(b.stmts[i])
-		if ha != hb || len(xs) != len(ys) {
-			out = append(out, place{line: b.line(b.stmts[i].Pos())})
-			continue
-		}
-		for k, x := range xs {
-			y := ys[k]
-			same := x.text == y.text
-			if x.ident && y.ident && !x.sel && !y.sel && la[x.text] && lb[y.text] {
-				was, ok := renamed[x.text]
-				if !ok {
-					renamed[x.text], was = y.text, y.text
-				}
-				same = was == y.text
-			}
-			if key := x.text + "\x00" + y.text; !same && !seen[key] {
-				seen[key] = true
-				out = append(out, place{b.line(y.pos), "`" + brief(y.text) + "` here, `" + brief(x.text) + "` there"})
-			}
-		}
-	}
-	return out
 }
 
 // locals are the names fd declares: its receiver, parameters, results and
@@ -259,29 +185,14 @@ func squash(s string) string {
 	}, s)
 }
 
-// params is how many parameters a function both copies call would take:
-// one per pair of values they differ in.
-func (d *difference) params() int { return len(d.pairs) }
-
-// oneCall returns the names of the functions the copies call, when that one
-// call is all they differ in.
-func (d *difference) oneCall() (a, b string, ok bool) {
-	if d == nil || len(d.pairs) != 1 || len(d.called) != 1 || len(d.fields) > 0 {
-		return "", "", false
-	}
-	for k := range d.called {
-		a, b, _ = strings.Cut(k, "\x00")
-	}
-	return a, b, true
-}
-
 // leaves lists the names, literals and opaque nodes (a composite literal, a
 // switch's block of clauses) of stmts, in shape's order.
 func leaves(fset *token.FileSet, stmts []ast.Stmt) []leaf {
 	var out []leaf
 	for _, s := range stmts {
 		tables := clauseBlocks(s)
-		called, fields, sels := map[*ast.Ident]bool{}, map[*ast.Ident]bool{}, map[*ast.Ident]bool{}
+		called, fields, sels, nils := map[*ast.Ident]bool{}, map[*ast.Ident]bool{}, map[*ast.Ident]bool{}, map[*ast.Ident]bool{}
+		on := map[*ast.Ident]string{}
 		ast.Inspect(s, func(x ast.Node) bool {
 			switch x := x.(type) {
 			case *ast.CallExpr:
@@ -290,6 +201,18 @@ func leaves(fset *token.FileSet, stmts []ast.Stmt) []leaf {
 					called[f] = true
 				case *ast.SelectorExpr:
 					called[f.Sel] = true
+					if id, ok := f.X.(*ast.Ident); ok {
+						on[id] = f.Sel.Name
+					}
+				}
+			case *ast.BinaryExpr:
+				if (x.Op == token.EQL || x.Op == token.NEQ) && isIdent(x.Y, "nil") {
+					switch v := x.X.(type) {
+					case *ast.Ident:
+						nils[v] = true
+					case *ast.SelectorExpr:
+						nils[v.Sel] = true
+					}
 				}
 			case *ast.SelectorExpr:
 				// A call is seen before its function, so called is set.
@@ -303,15 +226,16 @@ func leaves(fset *token.FileSet, stmts []ast.Stmt) []leaf {
 		ast.Inspect(s, func(x ast.Node) bool {
 			switch x := x.(type) {
 			case *ast.Ident:
-				out = append(out, leaf{pos: x.Pos(), text: x.Name, ident: true, called: called[x], field: fields[x], sel: sels[x] && !called[x]})
+				out = append(out, leaf{pos: x.Pos(), text: x.Name, ident: true, called: called[x], field: fields[x], sel: sels[x] && !called[x],
+					pkg: on[x] != "", sub: on[x], nilTest: nils[x]})
 			case *ast.BasicLit:
 				out = append(out, leaf{pos: x.Pos(), text: x.Value, str: x.Kind == token.STRING})
 			case *ast.CompositeLit:
-				out = append(out, leaf{pos: x.Pos(), text: source(fset, x)})
+				out = append(out, leaf{pos: x.Pos(), text: source(fset, x), node: x})
 				return false
 			case *ast.BlockStmt:
 				if tables[x] {
-					out = append(out, leaf{pos: x.Pos(), text: source(fset, x)})
+					out = append(out, leaf{pos: x.Pos(), text: source(fset, x), node: x})
 					return false
 				}
 			}

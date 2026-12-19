@@ -5,10 +5,10 @@ import (
 	"go/ast"
 	"go/token"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// advice is what moving a clone's run into one function must not change:
 // extend adds to both sides of c the statements after them that are alike
 // but for each function's own names: a run is recorded at the size that
 // reaches the minimum, so the return that ends two copied functions can
@@ -31,12 +31,15 @@ func (d *Detector) extend(c *Clone, a, b *run) {
 	}
 }
 
+// advice is what moving a clone's run into one function must not change:
 // cut is the fix of a run whose defer would run too early, "" for a run
 // that moves whole, and notes are what else each caller relies on.
 type advice struct {
 	cut   string
-	rest  bool // cut hands the function what follows the run as a func
 	notes []string
+	// oneCall is the call that is all the copies differ in, nil when they
+	// differ in anything else.
+	oneCall *place
 }
 
 // run is one side of a clone read as code to move: stmts, consecutive
@@ -215,49 +218,77 @@ func earlyDefer(s ast.Stmt) *ast.DeferStmt {
 }
 
 // advise sets what sharing c's statements must keep: where its defers go,
-// and what each caller needs back.
-func (d *Detector) advise(c *Clone) {
+// and what each caller needs back. It narrows c to the part one function
+// can take, and reports false when there is none (see worth).
+func (d *Detector) advise(c *Clone) bool {
 	a, b := d.newRun(c.A), d.newRun(c.B)
 	if len(a.stmts) == 0 || len(b.stmts) == 0 {
-		return
+		return true
 	}
 	d.extend(c, &a, &b)
+	if !d.worth(a, b) && !d.narrow(c, &a, &b) {
+		return false
+	}
 	for i := range c.more {
 		m := &c.more[i]
 		if ma, mb := d.newRun(m.A), d.newRun(m.B); len(ma.stmts) > 0 && len(mb.stmts) > 0 {
 			d.extend(m, &ma, &mb)
 		}
 	}
+	rest := false
 	if at, first := b.early(); first != nil && (!a.ends(true) || !b.ends(true)) {
-		c.advice.cut, c.advice.rest = d.cut(c, &a, &b, at, first)
+		if c.advice.cut, rest = d.cut(c, &a, &b, at, first); c.advice.cut == "" {
+			return false
+		}
 	}
 	if n := bareRecover(b.stmts); n != nil {
 		c.advice.notes = append(c.advice.notes, fmt.Sprintf("call recover (line %d) in each deferred function and pass "+
 			"its result in, as it returns nil in a function that one calls", b.line(n.Pos())))
 	}
-	follows := !c.advice.rest && (!a.ends(false) || !b.ends(false))
+	follows := !a.ends(false) || !b.ends(false)
 	if follows {
 		c.advice.notes = append(c.advice.notes, b.exits()...)
 	}
-	if names := b.results(follows); len(names) > 0 {
-		c.advice.notes = append(c.advice.notes, "return "+list(names)+", which later statements of the caller read")
+	if names := b.results(follows); len(names) > 0 && rest {
+		if slices.ContainsFunc(names, func(n string) bool { return b.sharedWithLiteral(n, true) }) {
+			// A deferred cleanup of what the rest of the caller adds to: the
+			// func's copy would hide it from the cleanup.
+			return false
+		}
+		c.advice.notes = append(c.advice.notes, "pass "+list(names)+" to that func, which reads what these lines set")
+	} else if len(names) > 0 {
+		c.advice.notes = append(c.advice.notes, d.giveBack(b, names))
 	}
-	_, _, oneCall := c.diff.oneCall()
-	if note := drift(a, b); note != "" && !oneCall {
+	if note := d.takes(b); note != "" {
 		c.advice.notes = append(c.advice.notes, note)
 	}
+	places := differences(a, b)
+	if len(places) == 1 && places[0].kind == call {
+		c.advice.oneCall = &places[0]
+	} else if note := drift(places); note != "" {
+		c.advice.notes = append(c.advice.notes, note)
+	}
+	return true
 }
 
 // cut is the fix of a run whose defer, first, has statements after it that
 // count on it: share the larger part of the run on one side of its defers,
-// narrowing a and b to it, or, with rest, take what follows as a func.
+// narrowing a and b to it. When that part is under two thirds of the
+// minimum size, a run of twice the minimum or more is a function that takes
+// the rest of each caller as a func, rest; of a smaller one too little is
+// left to share, and the fix is "". A test's helper can take the defer with
+// it, as t.Cleanup runs at the test's end.
 func (d *Detector) cut(c *Clone, a, b *run, at []int, first *ast.DeferStmt) (fix string, rest bool) {
 	text := "`defer " + brief(source(d.fset, first.Call)) + "`"
 	if _, ok := first.Call.Fun.(*ast.FuncLit); ok {
 		text = "the defer"
 	}
 	text += fmt.Sprintf(" (line %d)", b.line(first.Pos()))
-	lo, hi, most := 0, 0, 0
+	lo, hi, most, all := 0, 0, 0, 0
+	for _, s := range b.stmts {
+		_, size := shape(s)
+		all += size
+	}
 	from := 0
 	for _, end := range append(slices.Clone(at), len(b.stmts)) {
 		n := 0
@@ -270,14 +301,17 @@ func (d *Detector) cut(c *Clone, a, b *run, at []int, first *ast.DeferStmt) (fix
 		}
 		from = end + 1
 	}
-	if most < d.cfg.minNodes()/2 || len(a.stmts) != len(b.stmts) {
+	if 3*most < 2*d.cfg.minNodes() {
 		if c.Check(false) == Test {
 			return "move the shared steps into a helper that calls t.Helper() and registers " + text +
 				" with t.Cleanup instead: a defer runs when the helper returns, before the rest of the test", false
 		}
-		return "move the shared statements into one function that takes what follows them in each copy as a func and " +
-			"calls it last: " + text + " runs when its function returns, so a function of these lines alone would " +
-			"run it before the statements that need it", true
+		if all < 2*d.cfg.minNodes() {
+			return "", false
+		}
+		return "move the shared statements into one function that takes what follows them in each copy as a func, calls it last and " +
+			"returns its error: " + text + " runs when its function returns, so a function of these lines alone would run it before " +
+			"the statements that need it", true
 	}
 	a.stmts, b.stmts = a.stmts[lo:hi], b.stmts[lo:hi]
 	return fmt.Sprintf("move lines %d-%d into one function both call, and leave %s in each copy: in a shared function "+
@@ -299,18 +333,27 @@ func bareRecover(stmts []ast.Stmt) ast.Node {
 
 // exits are the notes for the ways r leaves its function or a loop around
 // r early, which a function r moves to cannot do for its caller. A return
-// of an error is not one: a caller checks the error it gets back.
+// of an error that is not nil there is not one: a caller checks the error it
+// gets back.
 func (r run) exits() []string {
 	var out []string
-	var ret *ast.ReturnStmt
+	var lines []string
+	values := false
 	own(r.stmts, func(n ast.Node) {
-		if x, ok := n.(*ast.ReturnStmt); ok && ret == nil && !r.fails(x) {
-			ret = x
+		if x, ok := n.(*ast.ReturnStmt); ok && !r.fails(x) {
+			lines = append(lines, strconv.Itoa(r.line(x.Pos())))
+			values = values || len(x.Results) > 0
 		}
 	})
-	if ret != nil {
-		out = append(out, fmt.Sprintf("the return at line %d must still end each caller, so also return a bool each caller checks",
-			r.line(ret.Pos())))
+	if len(lines) > 0 {
+		at, back := "return at line "+lines[0], "a bool each caller checks"
+		if len(lines) > 1 {
+			at = "returns at lines " + list(lines)
+		}
+		if values {
+			back = "what is returned there and " + back
+		}
+		out = append(out, "the "+at+" must still end each caller, so also return "+back)
 	}
 	if b := r.jump(); b != nil {
 		out = append(out, fmt.Sprintf("the %s at line %d must stay in each caller, so return a bool that says when to",
@@ -319,13 +362,86 @@ func (r run) exits() []string {
 	return out
 }
 
-// fails reports whether ret returns an error its function declares.
+// fails reports whether ret returns an error its function declares, one
+// the code shows is not nil there: made on the spot, a sentinel, or tested
+// by the if around it. `return d.replyError(msg)` is nil once the reply is
+// sent, and `return err` after a write nil when it worked: the caller a
+// shared function returns that to goes on where the copy stopped.
 func (r run) fails(ret *ast.ReturnStmt) bool {
 	res := r.ft.Results
-	if res == nil || len(res.List) == 0 || len(ret.Results) == 0 {
+	if res == nil || len(res.List) == 0 || len(ret.Results) == 0 || !isIdent(res.List[len(res.List)-1].Type, "error") {
 		return false
 	}
-	return isIdent(res.List[len(res.List)-1].Type, "error") && !isIdent(ret.Results[len(ret.Results)-1], "nil")
+	switch e := ast.Unparen(ret.Results[len(ret.Results)-1]).(type) {
+	case *ast.CallExpr:
+		name := source(r.fset, e.Fun)
+		return name == "fmt.Errorf" || name == "errors.New"
+	case *ast.UnaryExpr:
+		_, lit := e.X.(*ast.CompositeLit)
+		return e.Op == token.AND && lit
+	case *ast.CompositeLit:
+		return true
+	case *ast.SelectorExpr:
+		return sentinelName(e.Sel.Name)
+	case *ast.Ident:
+		return sentinelName(e.Name) && !locals(r.fd)[e.Name] || r.notNil(e.Name, ret)
+	}
+	return false
+}
+
+// sentinelName reports whether name is spelled as an error variable of a
+// package: ErrNotFound, errClosed.
+func sentinelName(name string) bool {
+	rest, ok := strings.CutPrefix(name, "Err")
+	if !ok {
+		rest, ok = strings.CutPrefix(name, "err")
+	}
+	return ok && rest != "" && rest[0] >= 'A' && rest[0] <= 'Z'
+}
+
+// notNil reports whether the innermost if around ret whose condition names
+// the error name returns only when it is not nil, with no assignment to it
+// in between.
+func (r run) notNil(name string, ret *ast.ReturnStmt) bool {
+	ok := false
+	ast.Inspect(r.body, func(n ast.Node) bool {
+		if n == nil || n.Pos() > ret.Pos() || n.End() < ret.End() {
+			return false
+		}
+		if is, isIf := n.(*ast.IfStmt); isIf && is.Body.Pos() <= ret.Pos() && ret.End() <= is.Body.End() && testsNotNil(is.Cond, name) {
+			ok = !assigns(is.Body, name, ret.Pos())
+		}
+		return true
+	})
+	return ok
+}
+
+// testsNotNil reports whether cond holds only when name is not nil.
+func testsNotNil(cond ast.Expr, name string) bool {
+	switch e := ast.Unparen(cond).(type) {
+	case *ast.BinaryExpr:
+		if e.Op == token.LAND {
+			return testsNotNil(e.X, name) || testsNotNil(e.Y, name)
+		}
+		return e.Op == token.NEQ && isIdent(e.X, name) && isIdent(e.Y, "nil")
+	case *ast.CallExpr:
+		// errors.Is(err, ErrX) and errors.As(err, &x) are false for nil.
+		sel, ok := e.Fun.(*ast.SelectorExpr)
+		return ok && isIdent(sel.X, "errors") && (sel.Sel.Name == "Is" || sel.Sel.Name == "As") && len(e.Args) == 2 && isIdent(e.Args[0], name)
+	}
+	return false
+}
+
+// assigns reports whether a statement under n before end assigns name.
+func assigns(n ast.Node, name string, end token.Pos) bool {
+	found := false
+	ast.Inspect(n, func(x ast.Node) bool {
+		if as, ok := x.(*ast.AssignStmt); ok && as.Pos() < end {
+			found = found || slices.ContainsFunc(as.Lhs, func(e ast.Expr) bool { return isIdent(e, name) })
+		}
+		return !found
+	})
+	return found
 }
 
 // jump is a break, continue or goto of r to a statement outside r.

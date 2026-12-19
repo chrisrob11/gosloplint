@@ -125,25 +125,19 @@ func (c Clone) Message(file, check string) string {
 	if len(c.advice.notes) > 0 {
 		fix += "; " + strings.Join(c.advice.notes, "; ")
 	}
-	if a, b, ok := c.diff.oneCall(); ok {
-		return prefix + lines + ", but for one call, " + b + " here and " + a + " there: a near-copy that differs in " +
-			"one call is where a mismatch hides, so check each copy calls the one it needs, then " + fix + "; if both are right, pass that call in as a func"
+	if p := c.advice.oneCall; p != nil {
+		return prefix + lines + ", but for one call, " + p.here + " here and " + p.there + " there: a near-copy that differs in " +
+			"one call is where a mismatch hides, so check each copy calls the one it needs, then " + fix + "; if both are right, pass that call in as a func" + returning
 	}
 	return prefix + lines + ": " + fix
 }
 
-// shareable reports whether one function both copies call reads better
-// than c's copies. It does not when the copies read two fields or more of
-// values of two declared types, as an int and a float histogram's builders
-// or a StatefulSet's and a DaemonSet's diff do: sharing them needs an
-// interface of getters or generics over fields Go has not got. Nor does it
-// when they differ in maxParams values or more, one for every
-// linesPerParam lines or fewer: the copies are data, and the function's
-// parameter list would be harder to read than they are.
-func (c Clone) shareable() bool {
-	n := c.diff.params()
-	return !c.diff.overTypes() && (n < maxParams || n*linesPerParam <= c.B.End-c.B.Start+1)
-}
+// shareable reports whether a function can read the values c's copies do.
+// It can not when they read two fields or more of values of two declared
+// types, as an int and a float histogram's builders or a StatefulSet's and a
+// DaemonSet's diff do: sharing them needs an interface of getters or
+// generics over fields Go has not got.
+func (c Clone) shareable() bool { return !c.diff.overTypes() }
 
 // perType reports whether c's copies are one short step written once per
 // type: perTypeLines or fewer, in functions whose signatures name

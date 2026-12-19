@@ -23,7 +23,7 @@ func TestMessageNamesWhatAMoveWouldChange(t *testing.T) {
 		{"a value written before it is read", work + "@\nx = 2\ng(x)\nreturn 0", nil, "; return"},
 		{"a parameter set and read later", work + "n = f(x, y)\n@\ng(n)\nreturn 0", []string{"; return n, which later"}, ""},
 		{"a named result and a naked return", work + "out = f(x, y)\n@\nreturn", []string{"; return out, which later"}, ""},
-		{"an early return", work + "if y > 3 { return 0 }\n@\nreturn 1", []string{"the return at line ", "also return a bool each caller checks"}, ""},
+		{"an early return", work + "if y > 3 { return 0 }\n@\nreturn 1", []string{"the return at line ", "also return what is returned there and a bool each caller checks"}, ""},
 		{"an early return in a literal", work + "g(func() int { return 2 })\n@\nreturn 1", nil, "the return at"},
 		{"a continue", "for range n {\n" + work + "if y > 3 { continue }\n@\n}\nreturn 1", []string{"the continue at line ", "must stay in each caller"}, ""},
 		{"a break of a loop inside", "for range n {\n" + work + "for { break }\n@\n}\nreturn 1", nil, "must stay"},
@@ -63,15 +63,15 @@ func TestMessageNamesWhatAMoveWouldChange(t *testing.T) {
 // rest. A function's own names are its arguments, unless one copy swaps
 // them.
 func TestMessageNamesWhereTheCopiesDiffer(t *testing.T) {
-	const run = "x := f(p, 1) + f(q, 2)\ny := f(x, 3) + f(q, 4)\nif x > y { x = f(p, 5) }\nreturn f(x, y)\n"
+	const run = "x := f(p, 1) + f(q, 2)\ny := f(x, 3) + f(q, 4)\nif x > y { x = f(p, 5) }\nz := f(x, y) + f(y, x)\nfor z > x { z -= f(x, y) }\nreturn f(z, y)\n"
 	for _, tc := range []struct {
 		name, b, want string
 	}{
-		{"renamed alone", strings.NewReplacer("p", "r", "x", "z").Replace(run), ""},
-		{"a literal", strings.Replace(run, "3", "30", 1), "differ at line 12 (`30` here, `3` there): take each as a parameter"},
+		{"renamed alone", strings.NewReplacer("p", "r", "x", "w").Replace(run), ""},
+		{"a literal", strings.Replace(run, "3", "30", 1), "differ at line 14 (`30` here, `3` there): take each as a parameter"},
 		{"two literals", strings.NewReplacer("3", "30", "5", "50").Replace(run), "(`30` here, `3` there) and one more place:"},
 		{"three literals", strings.NewReplacer("3", "30", "4", "40", "5", "50").Replace(run), "(`30` here, `3` there) and 2 more places:"},
-		{"swapped arguments", strings.Replace(run, "f(p, 5)", "f(q, 5)", 1), "differ at line 13 (`q` here, `p` there):"},
+		{"swapped arguments", strings.Replace(run, "f(p, 5)", "f(q, 5)", 1), "differ at line 15 (`q` here, `p` there):"},
 	} {
 		fset := token.NewFileSet()
 		d := clone.NewDetector(fset, clone.Config{MinNodes: 30})

@@ -78,8 +78,8 @@ func TestDuplReportsCopiesAcrossPackages(t *testing.T) {
 // never into a _test.go file.
 func TestACopyAcrossPackagesNamesAHomeWithoutACycle(t *testing.T) {
 	for _, tc := range []struct{ file, src, want string }{
-		{"a/uses.go", "package a\n\nimport _ \"example.com/m/b\"\n", "in this package, which example.com/m/a already imports,"},
-		{"b/uses.go", "package b\n\nimport _ \"example.com/m/c\"\n", "in package example.com/m/a, which this one already imports,"},
+		{"a/uses.go", "package a\n\nimport _ \"example.com/m/b\"\n", "in this package, which example.com/m/a already depends on,"},
+		{"b/uses.go", "package b\n\nimport _ \"example.com/m/c\"\n", "in package example.com/m/a, which this one already depends on,"},
 		{"b/b_test.go", "package b\n\nimport _ \"example.com/m/a\"\n", "in a package both already import or a new internal one"},
 	} {
 		module(t)

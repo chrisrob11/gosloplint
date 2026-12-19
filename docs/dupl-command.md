@@ -20,7 +20,7 @@ error. It takes the dupl flags, unprefixed: `-min-nodes`, `-min-statements`,
 by the dupl analyzer. The package patterns default to `./...`. It compares
 code as the analyzer does, so what the analyzer leaves out (lists of one
 function, runs of bare calls spelled differently, copies over two types,
-copies of data, forks of the standard library, and generated files) it
+copies that differ in too much for one function, forks of the standard library, and generated files) it
 leaves out too.
 
 Each copy is reported once, against the earliest copy before it in its own
@@ -45,7 +45,7 @@ of the check `dupl:test`, as the analyzer reports it.
 
 A `dupl:cross` copy names the earlier copy's file and function, and where
 the shared function can go without an import cycle: the package of the two
-that the other already imports, or, when neither imports the other, one both
+that the other already depends on, or, when neither imports the other, one both
 already import or a new internal package for the concept the statements
 share. A copy in a `_test.go` file needs a package of test helpers, since no
 package can import a `_test.go` file. Call the function from both places,

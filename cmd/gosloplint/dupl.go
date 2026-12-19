@@ -176,16 +176,16 @@ func reaches(graph map[string]map[string]bool, from, to string) bool {
 }
 
 // home is where the function c's copies, in packages a and b, share can
-// live: the one of the two the other imports already, or a package below
+// live: the one of the two the other depends on already, or a package below
 // both. No package imports what a _test.go file declares.
 func home(graph map[string]map[string]bool, c clone.Clone, a, b string) string {
 	switch {
 	case strings.HasSuffix(c.A.File, "_test.go") || strings.HasSuffix(c.B.File, "_test.go"):
 		return "a package of test helpers both import, in a file not named _test.go"
 	case reaches(graph, b, a):
-		return "package " + a + ", which this one already imports"
+		return "package " + a + ", which this one already depends on"
 	case reaches(graph, a, b):
-		return "this package, which " + a + " already imports"
+		return "this package, which " + a + " already depends on"
 	}
 	return clone.Below
 }
