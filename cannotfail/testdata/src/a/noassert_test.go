@@ -365,3 +365,64 @@ func TestGatedOnALocalGetenv(t *testing.T) { // want `no-assert: TestGatedOnALoc
 	}
 	_ = query()
 }
+
+// A test that uses t cannot name it _: it is told the other ways to say
+// what it checks (the want below spells the word with a dot, as a comment
+// in the body naming it would mark the test as one that checks only that).
+
+func TestUsesT(t *testing.T) { // want `no-assert: TestUsesT calls no t.Error, t.Fatal or assertion, directly or through a helper, so it passes whatever the code does: assert on a result; if it only checks for a .anic, say so in a comment on it \("must not .anic"\), or assert the side effect the code must not have`
+	t.Parallel()
+	_ = query()
+}
+
+// Not reported: the subtests of a test that guards against a panic each
+// check only that their case does not panic.
+func TestWrappedNilDoesNotPanic(t *testing.T) {
+	t.Run("hash", func(t *testing.T) { _ = query() })
+}
+
+// Not reported: a subtest that is a compile-time interface assertion
+// fails the build when broken.
+func TestEngine(t *testing.T) {
+	t.Run("implements stringer", func(t *testing.T) {
+		var _ stringer = osFS{}
+	})
+}
+
+// Not reported: building a list of an interface's implementations is a
+// compile-time check of the closed set.
+type shape interface{ shape() }
+
+type square struct{}
+
+func (square) shape() {}
+
+type circle struct{}
+
+func (circle) shape() {}
+
+func TestShapeClosedSet(t *testing.T) {
+	shapes := []shape{square{}, circle{}}
+	for _, s := range shapes {
+		s.shape()
+	}
+}
+
+// Not reported: goroutines that run and are waited for assert under -race.
+type waitGroup struct{}
+
+func (*waitGroup) Add(int) {}
+func (*waitGroup) Done()   {}
+func (*waitGroup) Wait()   {}
+
+func TestSpecThreadSafetyTimeLocation(t *testing.T) {
+	var wait waitGroup
+	for range 20 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			_ = query()
+		}()
+	}
+	wait.Wait()
+}

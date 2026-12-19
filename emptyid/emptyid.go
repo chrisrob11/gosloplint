@@ -24,9 +24,14 @@
 // for a pointer, map, slice or interface with no error beside it; len(x) ==
 // 0 on a collection; a guard in a function literal; a bare return from a
 // function that removes (Clear, Release, ...), or a nil error from one that
-// removes on a condition (clearIfMatches); a function whose doc calls an
-// empty input a no-op, or named Try... or Maybe...; id == "" || seen[id];
-// and a body that reports before leaving.
+// removes on a condition (clearIfMatches) or takes a missing target as done
+// (it reads a NotFound or NotExist); a function whose doc calls an empty
+// input a no-op, or named Try... or Maybe...; id == "" || seen[id]; and a
+// body that reports before leaving. Nor, but for fail-open, a guard whose
+// empty value is meant (see meantEmpty): a default named beside it, a flag
+// joined to it, all inputs empty, a comment saying what empty means; and a
+// no-op in a function that drops when full, enriches a result it has begun,
+// or records a parsed name as a map key.
 //
 // An identifier is a name whose last camelCase or snake_case word is in
 // -suffixes (default id,ids,key,keys,name), so "valid" and "grid" stay out.
@@ -124,6 +129,8 @@ func (s *suffixList) add(w string) {
 type checker struct {
 	pass     *analysis.Pass
 	suffixes suffixList
+	// file is the file being read, for the comments around a guard.
+	file *ast.File
 }
 
 func (c *checker) run() {
@@ -132,6 +139,7 @@ func (c *checker) run() {
 		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
 			continue
 		}
+		c.file = file
 		ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
 			switch st := n.(type) {
 			case *ast.IfStmt:
@@ -153,7 +161,7 @@ func (c *checker) checkIf(st *ast.IfStmt, fn funcInfo) {
 	if !ok || c.alreadyDone(st.Cond, name) {
 		return
 	}
-	if check, silent := c.silentExit(fn, st.Body.List); silent {
+	if check, silent := c.silentExit(fn, st.Body.List); silent && !c.meantEmpty(st, name, check, fn) {
 		c.report(st.Pos(), check, name, fn)
 	}
 }
@@ -189,9 +197,13 @@ func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
 		msg = fmt.Sprintf("guard on empty %s exits silently with a nil error, so a call that lost its ID reports success: "+
 			"return an error such as fmt.Errorf(%q), or have the caller validate the ID", name, fn.name+": empty "+name)
 	case FailOpen:
+		fix := fmt.Sprintf("deny it (return false), or reject it where it is read so it never reaches %s", fn.name)
+		if fn.limiter() {
+			fix = fmt.Sprintf("check the empty %s like any other, so all calls with none share one bucket, "+
+				"or reject it where it is read so it never reaches %s", name, fn.name)
+		}
 		msg = fmt.Sprintf("guard on empty %s exits silently by granting permission, so %s lets every call with no %s "+
-			"through unchecked: check the empty %s like any other (a rate limiter gives it one shared bucket), "+
-			"or reject it where it is read so it never reaches %s", name, fn.name, name, name, fn.name)
+			"through unchecked: %s", name, fn.name, name, fix)
 	default:
 		msg = fmt.Sprintf("guard on empty %s exits silently: %s returns early and tells no one, so a caller that lost "+
 			"the ID never learns the call did nothing: return an error, log it, or validate the ID at the caller and drop the guard", name, fn.name)
@@ -299,11 +311,13 @@ func rootIdent(e ast.Expr) *ast.Ident {
 // map.
 func (c *checker) alreadyDone(cond ast.Expr, name string) bool {
 	bin, ok := ast.Unparen(cond).(*ast.BinaryExpr)
-	if !ok || bin.Op != token.LOR {
-		return false
-	}
+	return ok && bin.Op == token.LOR && c.keysMap(bin, name)
+}
+
+// keysMap reports whether n indexes a map with the value named name.
+func (c *checker) keysMap(n ast.Node, name string) bool {
 	found := false
-	ast.Inspect(bin, func(n ast.Node) bool {
+	ast.Inspect(n, func(n ast.Node) bool {
 		ix, ok := n.(*ast.IndexExpr)
 		if !ok || found {
 			return !found

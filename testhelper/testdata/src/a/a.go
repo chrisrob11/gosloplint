@@ -43,3 +43,17 @@ func mustProd(t *testing.T) int {
 }
 
 var _ = mustProd
+
+// UnsupportedError is ParseSchema's error for a construct it rejects.
+type UnsupportedError struct{ Path string }
+
+func (e *UnsupportedError) Error() string { return "unsupported " + e.Path }
+
+// ParseSchema parses a schema.
+func ParseSchema(s string) (*Doc, error) { return &Doc{Body: s}, nil }
+
+// CyclePaths fails only on a broken internal invariant.
+func CyclePaths(s string) ([]string, error) { return []string{s}, nil }
+
+// NewGrant fails only when the system's random source does.
+func NewGrant() (*Doc, error) { return &Doc{}, nil }

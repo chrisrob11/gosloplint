@@ -1,10 +1,12 @@
 package errtext
 
 import (
+	"fmt"
 	"go/ast"
 	"go/types"
 	"slices"
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -54,6 +56,38 @@ func (c *checker) predicate(call *ast.CallExpr, src, text string) string {
 		}
 	}
 	return ""
+}
+
+// smithy is the module whose APIError carries an AWS service's error code.
+const smithy = "github.com/aws/smithy-go"
+
+// awsCode is the fix for text when it is an AWS error code (ExpiredToken,
+// InvalidGrantException: one word in CamelCase) and the package imports
+// the AWS SDK: the SDK's errors carry the code in smithy.APIError, which
+// errors.As reaches through any wrapping. "" otherwise.
+func (c *checker) awsCode(src, text string) string {
+	if !codeShaped(text) || !slices.ContainsFunc(c.pass.Pkg.Imports(), func(p *types.Package) bool {
+		return strings.HasPrefix(p.Path(), "github.com/aws/")
+	}) {
+		return ""
+	}
+	return fmt.Sprintf("%q is an AWS error code, which the SDK's errors carry in smithy.APIError: match it with var ae smithy.APIError; errors.As(%s, &ae) && ae.ErrorCode() == %q, from %s",
+		text, src, text, smithy)
+}
+
+// codeShaped reports whether text is one CamelCase word of letters and
+// digits with two capitals or more, as AWS spells its error codes.
+func codeShaped(text string) bool {
+	upper := 0
+	for _, r := range text {
+		switch {
+		case unicode.IsUpper(r):
+			upper++
+		case !unicode.IsLetter(r) && !unicode.IsDigit(r):
+			return false
+		}
+	}
+	return upper >= 2 && text != "" && unicode.IsUpper(rune(text[0]))
 }
 
 // clientPath is the import path of client's predicates when p is of

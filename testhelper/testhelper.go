@@ -7,13 +7,16 @@
 // Helpers over other packages build fixtures, and a helper over a function
 // whose error cases a test asserts directly (calls it and checks err == nil,
 // (err != nil) != wantErr, require.Error, errors.Is) is the idiomatic setup
-// helper, so neither is reported.
+// helper, so neither is reported. Nor is a helper whose doc says the error
+// is an invariant no test can reach ("only a broken internal invariant can
+// produce").
 package testhelper
 
 import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -47,19 +50,25 @@ func run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 			sig := obj.Signature()
-			if !takesTesting(sig.Params()) || !returnsNonError(sig.Results()) || !callsFatal(pass, fn.Body) {
+			if !takesTesting(sig.Params()) || !returnsNonError(sig.Results()) || !callsFatal(pass, fn.Body) ||
+				fn.Doc != nil && unreachable.MatchString(fn.Doc.Text()) {
 				continue
 			}
 			wrapped := ownErrorCall(pass, fn.Body)
 			if wrapped == nil || errorCasesTested(pass, wrapped) {
 				continue
 			}
-			pass.Reportf(fn.Name.Pos(), "%s fails the test on the error of %s, and no test in this package asserts %s's error cases: add a test of %s's error cases (call it with bad input and check the error with require.Error or errors.Is); the helper can stay for setup",
-				fn.Name.Name, wrapped.Name(), wrapped.Name(), wrapped.Name())
+			pass.Reportf(fn.Name.Pos(), "%s fails the test on the error of %s, and no test in this package asserts %s's error cases: add a test of %s's error cases (call it with bad input and check the error with require.Error or errors.Is); the helper can stay for setup. "+
+				"If no input a test can build makes %s fail, say in the helper's doc that the error is an unreachable invariant, or return (T, error) from the helper so each caller checks it",
+				fn.Name.Name, wrapped.Name(), wrapped.Name(), wrapped.Name(), wrapped.Name())
 		}
 	}
 	return nil, nil
 }
+
+// unreachable in a helper's doc says its error cannot happen on any input
+// a test builds: an invariant, unreachable, cannot fail.
+var unreachable = regexp.MustCompile(`(?i)\b(invariants?|unreachable|cannot (fail|happen|error)|can't (fail|happen|error)|never (fails|errors|happens))\b`)
 
 // errorCasesTested reports whether a function in a test file of this pass,
 // other than a must helper, calls fn and checks that it fails: it compares
@@ -108,6 +117,10 @@ func checksFailure(pass *analysis.Pass, body *ast.BlockStmt, fn *types.Func) boo
 			found = found || expectsError(pass, n, isErr)
 		case *ast.CallExpr:
 			found = found || assertsError(pass, n, isErr)
+		case *ast.TypeAssertExpr:
+			// err.(*UnsupportedError), or a type switch on err: the test
+			// checks which error it got.
+			found = found || isErr(n.X)
 		}
 		return !found
 	})

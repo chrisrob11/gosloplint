@@ -31,6 +31,16 @@ skip, and the reason is required:
 t.Skip("unreachable")
 ```
 
+A skip whose message says the test is pending, and why, is not reported
+either: the message is the record, and a marker above it would repeat it.
+"pending" alone, or with a reason that would fit any test ("pending:
+todo"), is none.
+
+```go
+t.Skip("pending: finalization lives in the JS action, not this package; " +
+	"replace the skip with assertions once it lands")
+```
+
 Flags: none.
 
 ## How to fix

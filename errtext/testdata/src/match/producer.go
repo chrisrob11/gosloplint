@@ -1,6 +1,7 @@
 package match
 
 import (
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -100,4 +101,39 @@ func hint(err error, verbose bool) string {
 		return "close the action"
 	}
 	return "see the template docs"
+}
+
+// A text given to a helper that returns an error is built here, though
+// the helper wraps it in a struct rather than errors.New.
+type inputError struct{ Message string }
+
+func (e *inputError) Error() string { return e.Message }
+
+func plainError(message string) error { return &inputError{Message: message} }
+
+func permissionOf(login string) error {
+	if login == "" {
+		return plainError("external_read_budget_exhausted")
+	}
+	return nil
+}
+
+func dependency(login string) error {
+	if err := permissionOf(login); err != nil {
+		if err.Error() == "external_read_budget_exhausted" { // want `the text of err compared with ==: this package builds this text`
+			return err
+		}
+	}
+	return nil
+}
+
+// So is a word of a format with verbs this package builds: no sentinel
+// can carry such an error, so the fix is at the producer.
+func extract(n int) error { return fmt.Errorf("archive exceeds %d MiB limit", n) }
+
+func reason(err error) string {
+	if strings.Contains(err.Error(), "exceeds") && strings.Contains(err.Error(), "limit") { // want `this package builds this text` `this package builds this text`
+		return "archive exceeds size limit"
+	}
+	return "connection failed"
 }

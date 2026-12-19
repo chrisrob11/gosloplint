@@ -21,6 +21,8 @@ func TestPiecesSplitAFormatAtItsVerbs(t *testing.T) {
 	}
 }
 
+// TestBuildsNeedsThreeWordsOnTheShorterSide: or one joined code built
+// whole, never a plain word.
 func TestBuildsNeedsThreeWordsOnTheShorterSide(t *testing.T) {
 	for _, tc := range []struct {
 		piece, text string
@@ -31,6 +33,9 @@ func TestBuildsNeedsThreeWordsOnTheShorterSide(t *testing.T) {
 		{"issue not found", "not found", false},
 		{"not found", "task 7 not found", false},
 		{"remote already exists", "already exists", false},
+		{"external_read_budget_exhausted", "external_read_budget_exhausted", true},
+		{"removing", "removing", false},
+		{"rate_limited", "rate_limited: retry", false},
 	} {
 		if got := builds(tc.piece, tc.text); got != tc.want {
 			t.Errorf("builds(%q, %q) = %v, want %v", tc.piece, tc.text, got, tc.want)

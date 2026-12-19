@@ -103,7 +103,10 @@ func TestBaselineRecordsDuplicateSentinels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for pkg, want := range map[string]int{"a": 1, "b": 2, "c": 1, "d": 0} {
+	// b's ErrAlsoGone is public, of a generic message, and no package
+	// matches it beside another: it is not a dup. Its errGone, which e's
+	// errors.Is against a's ErrGone can meet, is.
+	for pkg, want := range map[string]int{"a": 1, "b": 1, "c": 1, "d": 0} {
 		if got := counts["example.com/m/"+pkg]["errtext:dup"]; got != want {
 			t.Errorf("%s's errtext:dup = %d, want %d", pkg, got, want)
 		}

@@ -40,8 +40,9 @@ type env struct {
 	own map[string][]string
 	// imported are the exported sentinels of the packages it imports.
 	imported []imported
-	// built is the folded text of the errors the package builds.
-	built []string
+	// built is the folded text of the errors the package builds, and
+	// formatted the pieces of those built from a format with verbs.
+	built, formatted []string
 	// module is the built texts of the other packages of its module, read
 	// from their facts when first needed.
 	module map[*types.Package][]string
@@ -57,7 +58,8 @@ func newEnv(pass *analysis.Pass) *env {
 	exportBuilders(pass)
 	sentinels := Sentinels(pass.Fset, pass.Files, pass.TypesInfo)
 	builder := func(fn *types.Func) bool { return isBuilder(pass, fn) }
-	e := &env{pass: pass, own: map[string][]string{}, built: builtTexts(pass.Fset, pass.Files, pass.TypesInfo, builder)}
+	e := &env{pass: pass, own: map[string][]string{}}
+	e.built, e.formatted = builtTexts(pass.Fset, pass.Files, pass.TypesInfo, builder)
 	for _, s := range sentinels {
 		e.own[Normalize(s.Message)] = append(e.own[Normalize(s.Message)], s.Name)
 	}
@@ -154,7 +156,7 @@ func (e *env) builder(text string) string {
 	has := func(built []string) bool {
 		return slices.ContainsFunc(built, func(p string) bool { return builds(p, text) })
 	}
-	if has(e.built) {
+	if has(e.built) || slices.ContainsFunc(e.formatted, func(p string) bool { return wordOf(p, text) }) {
 		return "this package"
 	}
 	if e.module == nil {

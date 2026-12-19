@@ -89,9 +89,9 @@ func layoutCmd(args ...string) (int, string, string) {
 
 const (
 	staleGone = "auth/go.mod:9:1: stalereplace: replace of github.com/acme/gone, which is not in the module graph, so the go command ignores it: delete it\n"
-	tinyPair  = "pair/go.mod:1:1: tinymodule: module github.com/acme/kit/pair is 2 packages of 2 lines in all, under -min-lines 30, and requires no module its neighbours do not: make it a package of module github.com/acme/kit rather than versioning and releasing it apart\n"
+	tinyPair  = "pair/go.mod:1:1: tinymodule: module github.com/acme/kit/pair is 2 packages of 2 lines in all, under -min-lines 30: make it a package of module github.com/acme/kit, which already requires every module it requires, rather than versioning and releasing it apart\n"
 	oneEntry  = "entry/entry.go:1:1: oneimporter: github.com/acme/kit/entry is imported only by github.com/acme/app, of module github.com/acme/app: fold it into that package, or move it below it as internal/, so module github.com/acme/kit stops releasing a package only another module uses\n"
-	tinyTiny  = "tiny/go.mod:1:1: tinymodule: module github.com/acme/kit/tiny is one package of 3 lines and requires no module its neighbours do not: make it a package of module github.com/acme/kit rather than versioning and releasing it apart\n"
+	tinyTiny  = "tiny/go.mod:1:1: tinymodule: module github.com/acme/kit/tiny is one package of 3 lines: make it a package of module github.com/acme/kit, which already requires every module it requires, rather than versioning and releasing it apart\n"
 	oneVerify = "verify/verify.go:2:1: oneimporter: github.com/acme/kit/verify is imported only by github.com/acme/kit/auth, of module github.com/acme/kit/auth: fold it into that package, or move it below it as internal/, so module github.com/acme/kit stops releasing a package only another module uses\n"
 	oneSolo   = "solo/solo.go:1:1: oneimporter: github.com/acme/kit/solo is imported only by github.com/acme/kit: fold it into that package, or move it below it as internal/\n"
 )
@@ -180,13 +180,13 @@ func TestLayoutAFailedConsumerNeverMakesADirectiveStale(t *testing.T) {
 func TestLayoutMinLinesAndNeighbours(t *testing.T) {
 	layoutTree(t)
 	code, out, _ := layoutCmd()
-	if code != 1 || !strings.Contains(out, "auth/go.mod:1:1: tinymodule: module github.com/acme/kit/auth is 2 packages of 42 lines in all, under -min-lines 1000,") {
+	if code != 1 || !strings.Contains(out, "auth/go.mod:1:1: tinymodule: module github.com/acme/kit/auth is 2 packages of 42 lines in all, under -min-lines 1000:") {
 		t.Errorf("layout at the default -min-lines = %d, %q, want auth reported too", code, out)
 	}
 	if strings.Contains(out, "go.mod:1:1: tinymodule: module github.com/acme/kit is") {
 		t.Errorf("layout at the default -min-lines reported kit, which holds the other modules: %q", out)
 	}
-	if code, out, _ := layoutCmd("-modules", "tiny,pair", "./tiny"); code != 1 || !strings.Contains(out, "make it a package of module github.com/acme/kit/pair rather") {
+	if code, out, _ := layoutCmd("-modules", "tiny,pair", "./tiny"); code != 1 || !strings.Contains(out, "make it a package of module github.com/acme/kit/pair,") {
 		t.Errorf("tiny beside pair = %d, %q, want pair named, the module sharing its directory", code, out)
 	}
 	if code, out, _ := layoutCmd("-modules", "tiny"); code != 0 || out != "" {
@@ -437,6 +437,59 @@ func TestLayoutOnTheExample(t *testing.T) {
 	}
 	if code, out, errOut := layoutCmd(); code != 1 || out != string(want) {
 		t.Errorf("layout in example/ = %d, %q (stderr %q), want 1 and\n%s", code, out, errOut, want)
+	}
+}
+
+// appTree writes the app module and what it requires: clip, a fork of
+// github.com/upstream/clip swapped in by a replace under third_party;
+// acme.dev/ui, whose packages rule (its doc says another repository uses
+// it), suitetest (a test kit) and plain the app alone imports; ui/tea, which
+// requires github.com/ext/tea as the app does but ui does not; and
+// acme.dev/cellstr, a library with its own README and LICENSE that the app
+// and ui both require.
+func appTree(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	for path, content := range map[string]string{
+		"go.mod": "module github.com/acme/app\n\ngo 1.22\n\nrequire (\n\tgithub.com/upstream/clip v1.0.0\n\tacme.dev/ui v0.0.0\n\tacme.dev/cellstr v0.0.0\n\tgithub.com/ext/tea v1.0.0\n)\n\n" +
+			"replace github.com/upstream/clip => ./third_party/clip\n\nreplace acme.dev/ui => ./ui\n\nreplace acme.dev/cellstr => ./cellstr\n\nreplace github.com/ext/tea => ./_tea\n",
+		"app.go":                    "// Package app is the app.\npackage app\n\nimport (\n\t\"acme.dev/cellstr\"\n\t\"acme.dev/ui/plain\"\n\t\"acme.dev/ui/rule\"\n\t\"github.com/ext/tea\"\n\t\"github.com/upstream/clip\"\n)\n\nvar _ = cellstr.X + plain.X + rule.X + tea.X + clip.X\n" + filler,
+		"app_test.go":               "package app\n\nimport \"acme.dev/ui/suitetest\"\n\nvar _ = suitetest.X\n",
+		"_tea/go.mod":               "module github.com/ext/tea\n\ngo 1.22\n",
+		"_tea/tea.go":               "package tea\n\nvar X = 1\n",
+		"third_party/clip/go.mod":   "module github.com/upstream/clip\n\ngo 1.22\n",
+		"third_party/clip/clip.go":  "// Package clip copies to the clipboard.\npackage clip\n\nvar X = 1\n",
+		"third_party/clip/LICENSE":  "MIT\n",
+		"ui/go.mod":                 "module acme.dev/ui\n\ngo 1.22\n\nrequire acme.dev/cellstr v0.0.0\n\nreplace acme.dev/cellstr => ../cellstr\n",
+		"ui/ui.go":                  "package ui\n\nimport \"acme.dev/cellstr\"\n\nvar _ = cellstr.X\n",
+		"ui/rule/rule.go":           "// Package rule holds pure routing rules,\n// shared with Acme Hub.\npackage rule\n\nvar X = 1\n",
+		"ui/suitetest/suitetest.go": "// Package suitetest is the conformance suite every server runs.\npackage suitetest\n\nvar X = 1\n",
+		"ui/plain/plain.go":         "// Package plain is plain.\npackage plain\n\nvar X = 1\n",
+		"ui/tea/go.mod":             "module acme.dev/ui/tea\n\ngo 1.22\n\nrequire github.com/ext/tea v1.0.0\n\nreplace github.com/ext/tea => ../../_tea\n",
+		"ui/tea/tea.go":             "package tea\n\nimport \"github.com/ext/tea\"\n\nvar _ = tea.X\n",
+		"cellstr/go.mod":            "module acme.dev/cellstr\n\ngo 1.22\n",
+		"cellstr/cellstr.go":        "// Package cellstr measures cell strings.\npackage cellstr\n\nvar X = 1\n",
+		"cellstr/README.md":         "# cellstr\n",
+		"cellstr/LICENSE":           "MIT\n",
+	} {
+		write(t, path, content)
+	}
+}
+
+// TestLayoutLeavesAloneWhatHasAReasonToStandApart: the fork is imported
+// by its upstream path, so folding it in would break its dependencies;
+// rule and suitetest are used outside the repository; ui/tea would add
+// github.com/ext/tea to ui, the module it is told to join; cellstr is a
+// library released on its own. Only plain is reported.
+func TestLayoutLeavesAloneWhatHasAReasonToStandApart(t *testing.T) {
+	appTree(t)
+	want := "ui/plain/plain.go:2:1: oneimporter: acme.dev/ui/plain is imported only by github.com/acme/app, of module github.com/acme/app: fold it into that package, or move it below it as internal/, so module acme.dev/ui stops releasing a package only another module uses\n"
+	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 1 || out != want {
+		t.Errorf("layout in app = %d, %q (stderr %q), want only plain:\n%s", code, out, errOut, want)
+	}
+	write(t, "ui/go.mod", "module acme.dev/ui\n\ngo 1.22\n\nrequire (\n\tacme.dev/cellstr v0.0.0\n\tgithub.com/ext/tea v1.0.0\n)\n\nreplace acme.dev/cellstr => ../cellstr\n\nreplace github.com/ext/tea => ../_tea\n")
+	if code, out, _ := layoutCmd("-min-lines", "30", "./ui/tea"); code != 1 || !strings.Contains(out, "tinymodule: module acme.dev/ui/tea is one package of 5 lines: make it a package of module acme.dev/ui,") {
+		t.Errorf("ui/tea once ui requires its dependency = %d, %q, want it told to join ui", code, out)
 	}
 }
 

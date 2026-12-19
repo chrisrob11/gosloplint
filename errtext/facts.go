@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -106,6 +107,18 @@ func isBuilder(pass *analysis.Pass, fn *types.Func) bool {
 	return pass.ImportObjectFact(fn, new(Builder))
 }
 
+// returnsAnError reports whether sig's one result is an error: error, or
+// a type that implements it (plainError(msg string) *inputError). The
+// string constants such a call is given are the texts of the error it
+// builds, as pkgerrors.Wrap(err, "open config") and status.Error(code,
+// "quota exhausted") build theirs.
+func returnsAnError(sig *types.Signature) bool {
+	if sig.Results().Len() != 1 {
+		return false
+	}
+	return types.Implements(sig.Results().At(0).Type(), errorType)
+}
+
 // returnsError reports whether sig's one result is error.
 func returnsError(sig *types.Signature) bool {
 	return sig.Results().Len() == 1 && types.Identical(sig.Results().At(0).Type(), types.Universe.Lookup("error").Type())
@@ -165,14 +178,21 @@ func modulePath(pass *analysis.Pass) string {
 
 // builtTexts is the literal pieces, folded, of the errors files build: the
 // message of errors.New, the format of fmt.Errorf or of a function builder
-// reports (errfmt.Errorf), split at its verbs, and each string literal in
-// an Error method. Test files and generated files are not read.
-func builtTexts(fset *token.FileSet, files []*ast.File, info *types.Info, builder func(*types.Func) bool) []string {
-	seen := map[string]bool{}
+// reports (errfmt.Errorf), split at its verbs, each string constant given
+// to another call returning an error (plainError("budget_exhausted")), and
+// each string literal in an Error method. formatted is the pieces of the
+// formats with a verb, whose errors no sentinel can be. Test files and
+// generated files are not read.
+func builtTexts(fset *token.FileSet, files []*ast.File, info *types.Info, builder func(*types.Func) bool) (built, formatted []string) {
+	seen, verbs := map[string]bool{}, map[string]bool{}
 	add := func(s string) {
-		for _, p := range pieces(s) {
+		ps := pieces(s)
+		for _, p := range ps {
 			if len(p) >= minText {
 				seen[p] = true
+			}
+			if len(ps) > 1 && p != "" {
+				verbs[p] = true
 			}
 		}
 	}
@@ -192,21 +212,24 @@ func builtTexts(fset *token.FileSet, files []*ast.File, info *types.Info, builde
 					})
 				}
 			case *ast.CallExpr:
-				if fn, ok := typeutil.Callee(info, n).(*types.Func); ok && fn.Pkg() != nil && len(n.Args) > 0 {
-					if tv := info.Types[n.Args[0]]; (stdBuilder(fn) || builder(fn)) && tv.Value != nil && tv.Value.Kind() == constant.String {
-						add(constant.StringVal(tv.Value))
+				fn, ok := typeutil.Callee(info, n).(*types.Func)
+				if !ok || fn.Pkg() == nil || len(n.Args) == 0 {
+					break
+				}
+				if tv := info.Types[n.Args[0]]; (stdBuilder(fn) || builder(fn)) && tv.Value != nil && tv.Value.Kind() == constant.String {
+					add(constant.StringVal(tv.Value))
+				} else if returnsAnError(fn.Signature()) {
+					for _, a := range n.Args {
+						if tv := info.Types[a]; tv.Value != nil && tv.Value.Kind() == constant.String {
+							add(constant.StringVal(tv.Value))
+						}
 					}
 				}
 			}
 			return true
 		})
 	}
-	out := make([]string, 0, len(seen))
-	for p := range seen {
-		out = append(out, p)
-	}
-	slices.Sort(out)
-	return out
+	return slices.Sorted(maps.Keys(seen)), slices.Sorted(maps.Keys(verbs))
 }
 
 // pieces is format split at its verbs, each piece folded.
@@ -239,7 +262,40 @@ func fold(s string) string {
 }
 
 // builds reports whether piece, built by an error, is where text comes
-// from: one of them lies in the other, and the shorter has minWords.
+// from: one of them lies in the other, and the shorter has minWords, or
+// they are one code of minText or more, a word joined by _, -, . or /
+// ("external_read_budget_exhausted"), which no other producer spells. A
+// plain word ("removing") is not one: many formats start with it.
 func builds(piece, text string) bool {
-	return words(text) >= minWords && strings.Contains(piece, text) || words(piece) >= minWords && strings.Contains(text, piece)
+	return words(text) >= minWords && strings.Contains(piece, text) || words(piece) >= minWords && strings.Contains(text, piece) ||
+		piece == text && len(text) >= minText && words(text) == 1 && strings.ContainsAny(text, "_-./")
+}
+
+// minWordOf is the shortest text wordOf finds in a piece.
+const minWordOf = 4
+
+// wordOf reports whether text, of minWordOf letters or more, is whole
+// words of piece: "exceeds" and "limit" of "archive exceeds %d MiB limit".
+// It is asked only of the pieces of the formats with verbs of the package
+// that matches the text: its own errors, which no sentinel can be.
+func wordOf(piece, text string) bool {
+	if len(text) < minWordOf {
+		return false
+	}
+	for i := 0; ; {
+		j := strings.Index(piece[i:], text)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(text)
+		if (start == 0 || !wordByte(piece[start-1])) && (end == len(piece) || !wordByte(piece[end])) {
+			return true
+		}
+		i = start + 1
+	}
+}
+
+// wordByte reports whether b is part of a word: a letter, digit or _.
+func wordByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }

@@ -142,6 +142,9 @@ type layoutModule struct {
 	file      *modfile.File
 	tf        *token.File
 	consumer  bool
+	// fork is set for a third-party module a scanned go.mod swaps in for
+	// upstream by a replace with its directory (see markForks).
+	fork bool
 	// dirs is the layout directives of its go.mod.
 	dirs []*ignore.Directive
 	// pkgs is its packages, by path, test variants left out; imports is
@@ -163,6 +166,9 @@ type layoutPackage struct {
 	// of them in a package doc comment, the ones that cover the package.
 	dirs  []*ignore.Directive
 	inDoc map[*ignore.Directive]bool
+	// shared is set when its package doc says code outside the scanned
+	// modules uses it (see sharedDoc).
+	shared bool
 }
 
 // layoutRun is the state of one run: the file set holding every position
@@ -239,6 +245,7 @@ func findLayout(cfg layoutConfig, patterns []string, warn func(string)) ([]layou
 	for _, s := range skipped {
 		warn(run.holdBack(s))
 	}
+	markForks(mods)
 	match, err := newLayoutMatcher(wd, patterns, mods)
 	if err != nil {
 		return nil, err
@@ -517,6 +524,7 @@ func (r *layoutRun) readFiles(p *layoutPackage, files []string) error {
 		if f.Doc != nil && withDoc == token.NoPos {
 			withDoc = f.Package
 		}
+		p.shared = p.shared || f.Doc != nil && sharedDoc(f.Doc.Text())
 		if ast.IsGenerated(f) {
 			continue
 		}
@@ -631,11 +639,11 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 	}
 	var out []layoutFinding
 	for _, m := range mods {
-		if m.consumer || r.held.of(m.path) {
+		if m.consumer || m.fork || r.held.of(m.path) {
 			continue
 		}
 		for _, p := range m.pkgs {
-			if p.files == 0 || p.name == "main" || isInternal(p.path) || !match.matches(p.dir, p.path) {
+			if p.files == 0 || p.name == "main" || isInternal(p.path) || p.shared || isTestKit(p.name) || !match.matches(p.dir, p.path) {
 				continue
 			}
 			code := g.Importers(p.path)
@@ -681,6 +689,24 @@ func isInternal(path string) bool {
 	return slices.Contains(strings.Split(path, "/"), "internal")
 }
 
+// sharedPhrases are what a package doc says when another repository uses
+// the package: "shared with Radar Hub", "also used by the CLI repo".
+var sharedPhrases = []string{"shared with", "also used by", "used by other", "used outside", "another repo", "other repo", "other module", "another module", "downstream"}
+
+// sharedDoc reports whether a package doc says code outside the module
+// uses the package, which no scan of this repository sees.
+func sharedDoc(doc string) bool {
+	doc = strings.ToLower(strings.Join(strings.Fields(doc), " "))
+	return slices.ContainsFunc(sharedPhrases, func(s string) bool { return strings.Contains(doc, s) })
+}
+
+// isTestKit reports whether name is a test kit's, as testing/fstest and
+// net/http/httptest: a package other modules' tests import to run its
+// conformance suite or fakes, whatever imports it here.
+func isTestKit(name string) bool {
+	return len(name) > len("test") && strings.HasSuffix(name, "test")
+}
+
 // docIgnores reports whether a layout directive in a package doc comment
 // of p suppresses check, marking it used.
 func (r *layoutRun) docIgnores(p *layoutPackage, check string) bool {
@@ -708,18 +734,15 @@ func (r *layoutRun) modIgnores(m *layoutModule, check string, pos token.Pos) boo
 // tinyModules is the tinymodule findings: each scanned module, when
 // another was scanned too, with a path the go command can fetch and a
 // package another module could import, that holds one package or fewer
-// than minLines lines, and requires no module that no other scanned module
-// requires (a module isolating a dependency has a reason to stand apart).
+// than minLines lines, and requires no module that the neighbour it would
+// join does not (a module isolating a dependency has a reason to stand
+// apart). A fork swapped in by a replace and a library released on its own
+// are left alone.
 func (r *layoutRun) tinyModules(mods []*layoutModule, match layoutMatcher, minLines int) []layoutFinding {
 	var scanned []*layoutModule
-	requiredBy := map[string]int{}
 	for _, m := range mods {
-		if m.consumer {
-			continue
-		}
-		scanned = append(scanned, m)
-		for _, req := range m.file.Require {
-			requiredBy[req.Mod.Path]++
+		if !m.consumer && !m.fork {
+			scanned = append(scanned, m)
 		}
 	}
 	if len(scanned) < 2 {
@@ -730,6 +753,7 @@ func (r *layoutRun) tinyModules(mods []*layoutModule, match layoutMatcher, minLi
 		if !match.matches(m.dir, m.path) || !fetchable(m.path) {
 			continue
 		}
+		target := neighbour(m, scanned)
 		pkgs, lines, importable := 0, 0, false
 		for _, p := range m.pkgs {
 			if p.files > 0 {
@@ -738,7 +762,7 @@ func (r *layoutRun) tinyModules(mods []*layoutModule, match layoutMatcher, minLi
 				importable = importable || p.name != "main" && !isInternal(p.path)
 			}
 		}
-		if !importable || pkgs > 1 && lines >= minLines || isolates(m, scanned, requiredBy) || encloses(m, scanned) || r.enclosesSkipped(m) {
+		if !importable || pkgs > 1 && lines >= minLines || isolates(m, target, scanned) || encloses(m, scanned) || r.enclosesSkipped(m) || standalone(m, target, scanned) {
 			continue
 		}
 		pos := m.pos(m.file.Module.Syntax)
@@ -747,11 +771,11 @@ func (r *layoutRun) tinyModules(mods []*layoutModule, match layoutMatcher, minLi
 		}
 		size := fmt.Sprintf("one package of %d lines", lines)
 		if pkgs > 1 {
-			size = fmt.Sprintf("%d packages of %d lines in all, under -min-lines %d,", pkgs, lines, minLines)
+			size = fmt.Sprintf("%d packages of %d lines in all, under -min-lines %d", pkgs, lines, minLines)
 		}
 		out = append(out, layoutFinding{owner: m.path, check: tinyModuleCheck, pos: r.fset.Position(pos),
-			msg: fmt.Sprintf("module %s is %s and requires no module its neighbours do not: make it a package of module %s rather than versioning and releasing it apart",
-				m.path, size, neighbour(m, scanned).path)})
+			msg: fmt.Sprintf("module %s is %s: make it a package of module %s, which already requires every module it requires, rather than versioning and releasing it apart",
+				m.path, size, target.path)})
 	}
 	return out
 }
@@ -777,15 +801,92 @@ func fetchable(path string) bool {
 }
 
 // isolates reports whether m directly requires a module that is not
-// scanned and that no other scanned module requires: a dependency it keeps
-// out of its neighbours' builds.
-func isolates(m *layoutModule, scanned []*layoutModule, requiredBy map[string]int) bool {
+// scanned and that target, the module it would join, does not require: a
+// dependency merging would add to target's build.
+func isolates(m, target *layoutModule, scanned []*layoutModule) bool {
 	for _, req := range m.file.Require {
-		if !req.Indirect && requiredBy[req.Mod.Path] == 1 && !slices.ContainsFunc(scanned, func(s *layoutModule) bool { return s.path == req.Mod.Path }) {
+		if !req.Indirect && !requires(target, req.Mod.Path) && !slices.ContainsFunc(scanned, func(s *layoutModule) bool { return s.path == req.Mod.Path }) {
 			return true
 		}
 	}
 	return false
+}
+
+// requires reports whether m's go.mod requires path, directly or not.
+func requires(m *layoutModule, path string) bool {
+	return slices.ContainsFunc(m.file.Require, func(req *modfile.Require) bool { return req.Mod.Path == path })
+}
+
+// standalone reports whether m is a library released on its own: two or
+// more other scanned modules require it directly, it has its own README
+// and LICENSE, and its path is not under target's owner (a vanity path,
+// tuios.dev/cellstr beside github.com/acme/tuios). Merging it into target
+// would make every module that requires it require target.
+func standalone(m, target *layoutModule, scanned []*layoutModule) bool {
+	if pathRoot(m.path) == pathRoot(target.path) || !hasFile(m.dir, "readme") || !hasFile(m.dir, "license") {
+		return false
+	}
+	n := 0
+	for _, s := range scanned {
+		if s != m && slices.ContainsFunc(s.file.Require, func(req *modfile.Require) bool { return !req.Indirect && req.Mod.Path == m.path }) {
+			n++
+		}
+	}
+	return n >= 2
+}
+
+// hasFile reports whether dir holds a file whose name, case aside, starts
+// with prefix: README.md, LICENSE.
+func hasFile(dir, prefix string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return !e.IsDir() && strings.HasPrefix(strings.ToLower(e.Name()), prefix)
+	})
+}
+
+// codeHosts are the hosts whose second path element is the owner, so two
+// modules of different owners there are different projects.
+var codeHosts = []string{"github.com", "gitlab.com", "bitbucket.org", "codeberg.org"}
+
+// pathRoot is the part of a module path that names its owner: the host,
+// with the owner on a code host (github.com/acme).
+func pathRoot(path string) string {
+	elems := strings.Split(path, "/")
+	n := 1
+	if slices.Contains(codeHosts, elems[0]) {
+		n = 2
+	}
+	return strings.Join(elems[:min(n, len(elems))], "/")
+}
+
+// markForks marks each scanned module that a loaded go.mod replaces with
+// its directory and whose owner (pathRoot) is no other scanned module's: a
+// fork of a third-party module, as third_party/clipboard for
+// github.com/atotto/clipboard. Its dependencies import it by the upstream
+// path, so folding it into a module of the repository breaks them.
+func markForks(mods []*layoutModule) {
+	for _, m := range mods {
+		if m.consumer || slices.ContainsFunc(mods, func(s *layoutModule) bool {
+			return s != m && !s.consumer && pathRoot(s.path) == pathRoot(m.path)
+		}) {
+			continue
+		}
+		for _, r := range mods {
+			for _, rep := range r.file.Replace {
+				dir := rep.New.Path
+				if rep.Old.Path != m.path || !modfile.IsDirectoryPath(dir) {
+					continue
+				}
+				if !filepath.IsAbs(dir) {
+					dir = filepath.Join(r.dir, dir)
+				}
+				m.fork = m.fork || filepath.Clean(dir) == m.dir
+			}
+		}
+	}
 }
 
 // enclosesSkipped reports whether m's directory holds a module that failed

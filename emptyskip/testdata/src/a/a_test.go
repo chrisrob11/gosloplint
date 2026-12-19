@@ -117,3 +117,19 @@ func cases() []c   { return nil }
 func query() []int { return nil }
 
 var _ = helperSkip
+
+// Not reported: the skip says the test is pending and what it waits for.
+func TestShutdownKeepsMirror(t *testing.T) {
+	t.Skip("pending: shutdown ordering lives in the JS action, not this package; " +
+		"replace the skip with assertions once it lands")
+}
+
+// Reported: "pending" alone, or with a reason that fits any test, says
+// nothing.
+func TestPendingAlone(t *testing.T) {
+	t.Skip("pending") // want `TestPendingAlone: test body is only a skip`
+}
+
+func TestPendingTodo(t *testing.T) {
+	t.Skip("pending: todo") // want `TestPendingTodo: test body is only a skip`
+}
