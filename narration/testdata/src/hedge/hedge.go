@@ -106,3 +106,10 @@ func readLocal(log func(string)) {
 	// I'm not sure we should even warn, but let's do that. // want `uncertain: "I'm not sure" doubts a choice, which no test settles: say what the code does, why, and what would change it`
 	log("no local Git log")
 }
+
+// root is a package var only so tests can point it at a temporary fixture,
+// or at a temporary codebase. From beads: neither says the code will go.
+var root = "/var/lib"
+
+// Holds keeps two temporary hacks. // want `temporary: "temporary hacks"`
+func Holds() string { return root }

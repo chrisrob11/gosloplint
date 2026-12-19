@@ -35,7 +35,7 @@ var sizing = regexp.MustCompile(`(?i)\b(?:re)?alloc\w*|\bcapacity\b|\bcap\b|\bgr
 
 // temporaryPhrases are the wordings of a comment that says the code will
 // change: "for now", "temporary workaround", "until we migrate".
-var temporaryPhrases = regexp.MustCompile(`(?i)\b(for now(?:\b[^(]|$)|temporary (?:workaround|hack|fix|solution|measure|implementation|code|patch|stopgap|shim)|` +
+var temporaryPhrases = regexp.MustCompile(`(?i)\b(for now(?:\b[^(]|$)|temporary (?:workaround|hack|fix|solution|measure|implementation|code|patch|stopgap|shim)(?:e?s)?\b|` +
 	`temporarily (?:disabled|skipped|hard-?coded|stubbed|removed|commented out|turned off)|this is temporary|` +
 	`until we (?:add|implement|support|migrate|fix|switch|move|finish|land|ship|refactor|replace|remove|drop|wire|port|upgrade|rewrite|clean up))`)
 
@@ -210,11 +210,18 @@ func wrapperDoc(f *ast.File, cg *ast.CommentGroup) bool {
 	return false
 }
 
-// skipsBelow reports whether a call within the three lines below cg skips
-// the test (t.Skip, or a helper named for skipping): the comment says why
-// the test is skipped, a fact about the product, not a hedge.
+// skipsBelow reports whether a call within the three lines below cg, or
+// anywhere below it in the test cg sits in, skips the test (t.Skip, or a
+// helper named for skipping): the comment says why the test, or the case a
+// table lists, is skipped, a fact about the product, not a hedge.
 func skipsBelow(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup) bool {
 	end := pass.Fset.Position(cg.End()).Line
+	last := end + 3
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && strings.HasPrefix(fn.Name.Name, "Test") && fn.Pos() < cg.Pos() && cg.End() < fn.End() {
+			last = pass.Fset.Position(fn.End()).Line
+		}
+	}
 	found := false
 	ast.Inspect(f, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -222,7 +229,7 @@ func skipsBelow(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup) bool {
 			return !found
 		}
 		line := pass.Fset.Position(call.Pos()).Line
-		if line <= end || line > end+3 {
+		if line <= end || line > last {
 			return true
 		}
 		name := ""

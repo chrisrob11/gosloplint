@@ -119,12 +119,14 @@ Checks:
   saying what it leaves out ("a simplified version without mouse
   movement"); `not yet implemented` in a sentence naming the requirement or
   ticket to come (`R17`, `ENG-204`); and `not yet implemented` above a call that skips the test (`t.Skip`, a
-  `skipIfNoServer` helper) within three lines, which says why the test
-  skips, a fact about the product.
+  `skipIfNoServer` helper), within three lines or further down the same
+  test, which says why the test, or a case of its table, skips, a fact about
+  the product.
 
 - `temporary`: a comment that says the code will change, with nothing
   tracking what ends it: `for now`, `temporary workaround` (or hack, fix,
-  solution, shim, ...), `temporarily disabled` (or skipped, hard-coded,
+  solution, shim, ..., as whole words: a `temporary fixture` is none),
+  `temporarily disabled` (or skipped, hard-coded,
   stubbed, ...), `this is temporary`, `until we` migrate (or add,
   implement, support, fix, switch, replace, remove, ...). An issue (`#123`,
   "issue") or a link in the sentence tracks it, and so does a `TODO(owner)`
