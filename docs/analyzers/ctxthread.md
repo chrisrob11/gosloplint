@@ -673,6 +673,39 @@ type PriorityQueue struct {
 func (q *PriorityQueue) Dequeue(ctx context.Context) (string, error) { return q.dequeue(ctx) }
 ```
 
+Pass `ctx` on to everything in the method that waits. A helper that makes its
+own context still waits when the caller's has ended; the message names those it
+finds:
+
+```go
+// Before
+func waitDeleted(c *v3.Client, key string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+
+// After
+func waitDeleted(ctx context.Context, c *v3.Client, key string) error {
+	ctx, cancel := context.WithCancel(ctx)
+```
+
+A method that could not be cancelled now can be, halfway. Undo what it has done
+by then that others wait on, under a context that has not ended:
+
+```go
+// Lock puts its key in the queue, then waits for the keys before it.
+func (m *Mutex) Lock(ctx context.Context) error {
+	if err := m.enqueue(ctx); err != nil {
+		return err
+	}
+	if err := m.waitForTurn(ctx); err != nil {
+		// Left behind, the key would block every later Lock.
+		undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return errors.Join(err, m.dequeue(undo))
+	}
+	return nil
+}
+```
+
 In a package that code outside the module can import, a new parameter breaks
 its callers. Keep each exported signature, add a variant that takes `ctx`, and
 mark the old one `Deprecated:`:

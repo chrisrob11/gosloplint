@@ -206,7 +206,7 @@ func (c *checker) anyShape(rc resultCtx, res ast.Expr, pos int, v anyValue) {
 	case len(shape.keys) == 1 && c.readAtOnce(rc.obj):
 		c.report(res, AnyShape, fmt.Sprintf(msgAnyOneKey, rc.site, typ, quoteKeys(shape.keys)))
 	default:
-		c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, rc.site, typ, quoteKeys(shape.keys), fields))
+		c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, rc.site, typ, quoteKeys(shape.keys), fields+c.insideMap(rc.obj)))
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/types"
 	"slices"
+	"strconv"
 
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -48,12 +49,18 @@ func (c *checker) readAsMap(obj types.Object) bool {
 			from, _ = called("", sig)
 		}
 	}
+	return c.maps.flows(from, func(s slot) bool { return c.maps.reads[s] || c.readElsewhere(s) })
+}
+
+// flows reports whether from, or a slot its value goes on to, is one that at
+// accepts.
+func (m *mapFlow) flows(from slot, at func(slot) bool) bool {
 	seen := map[slot]bool{from: true}
 	for work := []slot{from}; len(work) > 0; work = work[1:] {
-		if c.maps.reads[work[0]] || c.readElsewhere(work[0]) {
+		if at(work[0]) {
 			return true
 		}
-		for _, s := range c.maps.to[work[0]] {
+		for _, s := range m.to[work[0]] {
 			if !seen[s] {
 				seen[s] = true
 				work = append(work, s)
@@ -61,6 +68,38 @@ func (c *checker) readAsMap(obj types.Object) bool {
 		}
 	}
 	return false
+}
+
+// nested is the slot of every value put into a map under a key.
+const nested = "nested"
+
+// insideMap is what to check before obj's map becomes a struct when the
+// package puts that map into another one: code that walks the outer map
+// asserts each value on the way, and goes past a struct in silence. From
+// tuios' lessons, which look up "data.to.preset" in events built two
+// packages away. It names the functions of the module that walk maps.
+func (c *checker) insideMap(obj types.Object) string {
+	if obj == nil || !c.maps.flows(obj, func(s slot) bool { return s == nested }) {
+		return ""
+	}
+	var walkers []string
+	pkgs, _ := c.module()
+	for _, p := range pkgs {
+		for _, fn := range p.walkers {
+			walkers = append(walkers, p.name+"."+fn)
+		}
+	}
+	slices.Sort(walkers)
+	const more = 3
+	if n := len(walkers) - more; n > 0 {
+		walkers = append(walkers[:more], strconv.Itoa(n)+" more")
+	}
+	where := ""
+	if len(walkers) > 0 {
+		where = " (here " + list(walkers) + " walk maps key by key)"
+	}
+	return ". This map goes into another map under a key: if code asserts the values of that one to map[string]any" + where +
+		", a struct is passed over in silence, so then keep the map"
 }
 
 // elsewhere is parameter i of the function fn, of another package.
@@ -191,6 +230,12 @@ func (m *mapFlow) read(n ast.Node, self slot) {
 						m.add(e, f)
 					}
 				}
+			} else if stringMapOfAny(info.TypeOf(n)) {
+				for _, e := range n.Elts {
+					if kv, ok := e.(*ast.KeyValueExpr); ok {
+						m.add(kv.Value, nested)
+					}
+				}
 			}
 		case *ast.CallExpr:
 			m.arguments(n)
@@ -285,6 +330,9 @@ func (m *mapFlow) assign(e, l ast.Expr) {
 		}
 		m.add(e, to)
 		return
+	}
+	if stringMapOfAny(m.c.pass.TypesInfo.TypeOf(ix.X)) {
+		m.add(e, nested)
 	}
 	v, ok := m.place(ix.X).(*types.Var)
 	if ok && (v.IsField() || v.Kind() == types.ParamVar || m.shared[v]) {

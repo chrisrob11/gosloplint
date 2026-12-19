@@ -7,23 +7,24 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
-// checkStruct reports each named context.Context field of st, of the
+// checkStruct reports each named context.Context field of typ, of the
 // exported type name, that made says the package fills with a context made
 // from nothing: its methods run under a context no caller can cancel.
 // Options, a struct holding its cancel func or sent on a channel (sent),
 // one embedding a Context (a context type of its own, as caddy.Context
 // is), and one that stores by design (see storesByDesign) are skipped.
-// Each field reported is added to reported.
-func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, sent map[*types.TypeName]bool, methods map[*types.TypeName][]*ast.FuncDecl, made map[*types.Var]string, reported map[*types.Var]bool) {
-	if name == nil || !name.Exported() || optionsName(name.Name()) || sent[name] || holdsCancel(pass, st) {
+// Each field reported is added to st.fieldReported.
+func checkStruct(pass *analysis.Pass, typ *ast.StructType, name *types.TypeName, sent map[*types.TypeName]bool, made map[*types.Var]string, st *state) {
+	if name == nil || !name.Exported() || optionsName(name.Name()) || sent[name] || holdsCancel(pass, typ) {
 		return
 	}
-	if storesByDesign(pass, st, name, methods[name]) {
+	if storesByDesign(pass, typ, name, st.methods[name]) {
 		return
 	}
-	for _, field := range st.Fields.List {
+	for _, field := range typ.Fields.List {
 		if !isContextType(pass.TypesInfo.TypeOf(field.Type)) {
 			continue
 		}
@@ -36,16 +37,70 @@ func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, 
 			if root == "" {
 				continue
 			}
-			reported[v] = true
+			st.fieldReported[v] = true
 			msg := name.Name() + " keeps " + root + " in its field " + id.Name +
 				", so its methods run under a context no caller can cancel or bound: take ctx as the first parameter of each method that needs it and delete the field"
+			if own := st.ownContext(pass, name); len(own) > 0 {
+				msg += ". A cancel would not reach " + listed(own) + ", called here without ctx: each such function makes its own context, so pass ctx on to it too"
+			}
+			msg += ". A call can now end early, so before a method returns because ctx ended, have it undo what it already did that others wait on (a lock, a key, a claim), under a context that has not ended"
+			if goHas(pass, id.Pos(), "go1.21") {
+				msg += ", context.WithoutCancel(ctx) under a context.WithTimeout"
+			}
 			if importable(pass) {
-				msg += ". Other modules can import this package: if code outside this one calls such an exported method, keep its signature, " +
+				msg += ". Other modules can import this package: if code outside this one calls an exported function you change, keep its signature, " +
 					"add a variant that takes ctx, have the old method call it with context.Background(), and mark the old one Deprecated:"
 			}
 			report(pass, id, StructField, msg)
 		}
 	}
+}
+
+// ownContext names the package's functions that a method of name calls and
+// that run under a context they make from nothing, having no parameter for
+// one: the wait a cancel of the method's ctx would not end. From etcd's
+// recipes, whose Dequeue waits in WaitPrefixEvents.
+func (st *state) ownContext(pass *analysis.Pass, name *types.TypeName) []string {
+	var out []string
+	for _, method := range st.methods[name] {
+		if method.Body == nil {
+			continue
+		}
+		for n := range ast.Preorder(method.Body) {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+			if !ok || slices.Contains(out, fn.Name()) || takesContext(fn) {
+				continue
+			}
+			if decl := st.funcs[fn.Origin()]; decl != nil && decl.Body != nil && makesContext(pass, decl.Body) {
+				out = append(out, fn.Name())
+			}
+		}
+	}
+	return out
+}
+
+func takesContext(fn *types.Func) bool {
+	for p := range fn.Signature().Params().Variables() {
+		if isContextType(p.Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+// makesContext reports whether body calls context.Background or
+// context.TODO.
+func makesContext(pass *analysis.Pass, body *ast.BlockStmt) bool {
+	for n := range ast.Preorder(body) {
+		if call, ok := n.(*ast.CallExpr); ok && isContextFunc(pass, call, "Background", "TODO") {
+			return true
+		}
+	}
+	return false
 }
 
 // madeFromNothing maps each struct field the package fills with a context
