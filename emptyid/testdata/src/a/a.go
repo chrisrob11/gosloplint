@@ -13,8 +13,8 @@ import (
 
 // nil-error: the guard returns a nil error, so an empty ID reports success.
 
-func returnNil(accountID string) error {
-	if accountID == "" { // want `guard on empty accountID exits silently with a nil error, so a call that lost its ID reports success: return an error such as fmt.Errorf\("returnNil: empty accountID"\), or have the caller validate the ID`
+func saveReturnNil(accountID string) error {
+	if accountID == "" { // want `guard on empty accountID exits silently with a nil error, so a call that lost its ID reports success: read saveReturnNil's callers; if each must have one, return an error such as fmt.Errorf\("saveReturnNil: empty accountID"\); if one may pass none \(an optional flag, a field not set yet\), an error would break it, so keep the guard and say in saveReturnNil's doc comment that an empty accountID is a no-op`
 		return nil
 	}
 	return nil
@@ -34,22 +34,22 @@ func enforceTabLease(tabID, owner string) error {
 
 type S struct{ UserID string }
 
-func selector(s S) error {
+func saveSelector(s S) error {
 	if s.UserID == "" { // want `guard on empty s.UserID`
 		return nil
 	}
 	return nil
 }
 
-func reversed(orderID string) error {
+func saveReversed(orderID string) error {
 	if "" == orderID { // want `guard on empty orderID`
 		return nil
 	}
 	return nil
 }
 
-// nil, nil from a lookup with an error result is the same success.
-func multiNil(orderID string) (*int, error) {
+// nil, nil from a function asked to create something is the same success.
+func createMultiNil(orderID string) (*int, error) {
 	if orderID == "" { // want `guard on empty orderID`
 		return nil, nil
 	}
@@ -57,7 +57,7 @@ func multiNil(orderID string) (*int, error) {
 }
 
 // A no-op before the exit does not make the guard loud.
-func countsThenReturns(orderID string, n *int) error {
+func saveCountsThenReturns(orderID string, n *int) error {
 	if orderID == "" { // want `guard on empty orderID`
 		*n++
 		return nil
@@ -68,7 +68,7 @@ func countsThenReturns(orderID string, n *int) error {
 // A named empty constant is the same test.
 const none = ""
 
-func namedConstant(userID string) error {
+func saveNamedConstant(userID string) error {
 	if userID == none { // want `guard on empty userID`
 		return nil
 	}
@@ -76,7 +76,7 @@ func namedConstant(userID string) error {
 }
 
 // The default suffixes include name.
-func byName(name string) error {
+func saveByName(name string) error {
 	if name == "" { // want `guard on empty name`
 		return nil
 	}
@@ -84,7 +84,7 @@ func byName(name string) error {
 }
 
 // Snake case splits the same way.
-func snake(order_id string) error {
+func saveSnake(order_id string) error {
 	if order_id == "" { // want `guard on empty order_id`
 		return nil
 	}
@@ -93,28 +93,28 @@ func snake(order_id string) error {
 
 // Compound guards: the emptiness test rides along with another.
 
-func orBeforeOK(userID string, ok bool) error {
+func saveOrBeforeOK(userID string, ok bool) error {
 	if userID == "" || !ok { // want `guard on empty userID`
 		return nil
 	}
 	return nil
 }
 
-func andJoined(accountID string, ok bool) error {
+func saveAndJoined(accountID string, ok bool) error {
 	if ok && accountID == "" { // want `guard on empty accountID`
 		return nil
 	}
 	return nil
 }
 
-func nestedOr(a, b bool, orderID string) error {
+func saveNestedOr(a, b bool, orderID string) error {
 	if a || b || orderID == "" { // want `guard on empty orderID`
 		return nil
 	}
 	return nil
 }
 
-func parenthesised(ok bool, userID string) error {
+func saveParenthesised(ok bool, userID string) error {
 	if !ok || (userID == "") { // want `guard on empty userID`
 		return nil
 	}
@@ -122,7 +122,7 @@ func parenthesised(ok bool, userID string) error {
 }
 
 // One guard is one finding, even when both operands are identifiers.
-func twoIdents(userID, orderID string) error {
+func saveTwoIdents(userID, orderID string) error {
 	if userID == "" || orderID == "" { // want `guard on empty userID`
 		return nil
 	}
@@ -131,21 +131,21 @@ func twoIdents(userID, orderID string) error {
 
 // len(x) == 0 on a string or a []byte is the same test as x == "".
 
-func lenString(leaseID string) error {
+func saveLenString(leaseID string) error {
 	if len(leaseID) == 0 { // want `guard on empty leaseID`
 		return nil
 	}
 	return nil
 }
 
-func zeroLenBytes(leaseID []byte) error {
+func saveZeroLenBytes(leaseID []byte) error {
 	if 0 == len(leaseID) { // want `guard on empty leaseID`
 		return nil
 	}
 	return nil
 }
 
-func lenSelector(c struct{ lastKey []byte }) error {
+func saveLenSelector(c struct{ lastKey []byte }) error {
 	if len(c.lastKey) == 0 { // want `guard on empty c.lastKey`
 		return nil
 	}
@@ -154,7 +154,7 @@ func lenSelector(c struct{ lastKey []byte }) error {
 
 type Request struct{ ID func() string }
 
-func lenCall(req Request) error {
+func saveLenCall(req Request) error {
 	if len(req.ID()) == 0 { // want `guard on empty req.ID`
 		return nil
 	}
@@ -163,7 +163,7 @@ func lenCall(req Request) error {
 
 // The switch spelling.
 
-func switchReturn(userID string) error {
+func saveSwitchReturn(userID string) error {
 	switch userID {
 	case "": // want `guard on empty userID`
 		return nil
@@ -173,14 +173,14 @@ func switchReturn(userID string) error {
 
 // A map entry is named by its key; any other index by its container.
 
-func mapKey(m map[string]string) error {
+func saveMapKey(m map[string]string) error {
 	if m["userID"] == "" { // want `guard on empty userID`
 		return nil
 	}
 	return nil
 }
 
-func sliceIndex(ids []string) error {
+func saveSliceIndex(ids []string) error {
 	if ids[0] == "" { // want `guard on empty ids`
 		return nil
 	}
@@ -189,7 +189,7 @@ func sliceIndex(ids []string) error {
 
 // Plurals are reachable.
 
-func plurals(userIDs, IDs, ids, accountIds string) error {
+func savePlurals(userIDs, IDs, ids, accountIds string) error {
 	if userIDs == "" { // want `guard on empty userIDs`
 		return nil
 	}
@@ -319,7 +319,7 @@ func secretGranted(grants []map[string]string, secretName string) bool {
 // early, so a caller that lost the ID never learns its call did nothing.
 
 func saveSession(sessionKey string) {
-	if sessionKey == "" { // want `guard on empty sessionKey exits silently: saveSession returns early and tells no one, so a caller that lost the ID never learns the call did nothing: return an error, log it, or validate the ID at the caller and drop the guard`
+	if sessionKey == "" { // want `guard on empty sessionKey exits silently: saveSession returns early and tells no one, so a caller that lost the ID never learns the call did nothing: log it, return an error, or validate the ID at the caller and drop the guard; if a caller may pass none, say in the doc comment that an empty sessionKey is a no-op`
 		return
 	}
 	_ = sessionKey
@@ -344,7 +344,7 @@ func (b *Bindings) BindSession(sessionID, instanceID string) {
 }
 
 func (l *AttemptLimiter) RecordFailure(key string) {
-	if key == "" { // want `guard on empty key exits silently: RecordFailure returns early`
+	if key == "" { // want `guard on empty key exits silently: RecordFailure counts nothing for a call with no key, so such calls are never limited: count them under one shared key, the one the limiter's check uses for an empty key too`
 		return
 	}
 	l.attempts[key]++

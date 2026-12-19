@@ -19,7 +19,7 @@ func (s *Store) DeleteSessions(ctx context.Context, userID string) error {
 
 ```text
 $ gosloplint ./...
-store.go:12:2: emptyid: guard on empty userID exits silently with a nil error, so a call that lost its ID reports success: return an error such as fmt.Errorf("DeleteSessions: empty userID"), or have the caller validate the ID
+store.go:12:2: emptyid: guard on empty userID exits silently with a nil error, so a call that lost its ID reports success: read DeleteSessions's callers; if each must have one, return an error such as fmt.Errorf("DeleteSessions: empty userID"); if one may pass none (an optional flag, a field not set yet), an error would break it, so keep the guard and say in DeleteSessions's doc comment that an empty userID is a no-op
 gosloplint: for how to fix a finding, and when an ignore is right, run "gosloplint explain <analyzer>[:<check>]" with the names its message starts with
 ```
 

@@ -49,3 +49,43 @@ func (l *loop) publishInterim(t *turn, content string) {
 	}
 	l.bus(t.chatID + content)
 }
+
+// publishReasoning has nothing to publish without a text, whoever it is for.
+func (l *loop) publishReasoning(text, chatID string) {
+	if text == "" || chatID == "" {
+		return
+	}
+	l.bus(chatID + text)
+}
+
+// A scope's type and its ID are one address: the message is still lost.
+func (b *Bindings) broadcastToScope(scopeType, scopeID, text string) {
+	if scopeType == "" || scopeID == "" { // want `guard on empty scopeID exits silently: broadcastToScope returns early`
+		return
+	}
+	b.m[scopeType+scopeID] = text
+}
+
+// recordRun counts a run with no ID as excluded, so the guard is not silent.
+func (b *Bindings) recordRun(runID string) {
+	if runID == "" {
+		b.exclude("run unavailable")
+		return
+	}
+	b.m[runID] = "x"
+}
+
+func (b *Bindings) exclude(reason string) { b.m[reason] = "excluded" }
+
+// persistStream's stream has no ID once its recording failed, a state
+// failed knows.
+type stream struct{ id string }
+
+func (b *Bindings) persistStream(st *stream) {
+	if st.id == "" {
+		return
+	}
+	b.m[st.id] = "x"
+}
+
+func failed(st *stream) bool { return st.id == "" }

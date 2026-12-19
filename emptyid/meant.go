@@ -26,9 +26,10 @@ func (c *checker) meantEmpty(st *ast.IfStmt, name, check string, fn funcInfo) bo
 	switch check {
 	case NoOp:
 		return !fn.promisesEffect() || fn.bestEffort() || c.nilGuarded(st.Cond) ||
+			c.emptyPayload(st.Cond) || c.branchedElsewhere(st.Cond, name, fn) ||
 			dropsWhenFull(fn.body) || c.enriches(st, fn.body) || c.recordsName(name, fn.body)
 	case nilError:
-		return fn.removes() && absentIsDone(fn.body) || fn.validates() || c.applicability(st.Cond) ||
+		return fn.bestEffort() || fn.removes() && absentIsDone(fn.body) || fn.validates() || c.applicability(st.Cond) ||
 			c.branchedElsewhere(st.Cond, name, fn) || c.lookupPassesAbsent(st, name, fn.body)
 	}
 	return false
@@ -58,6 +59,34 @@ func (fn funcInfo) promisesEffect() bool {
 func (fn funcInfo) bestEffort() bool {
 	doc := strings.ToLower(strings.Join(strings.Fields(fn.doc), " "))
 	return strings.Contains(doc, "best effort") || strings.Contains(doc, "best-effort")
+}
+
+// emptyPayload reports whether cond, an || chain, also tests for emptiness
+// a value that is not an ID (a message's text, the rows to write): the
+// guard says there is nothing to send, and the ID is one part of that.
+func (c *checker) emptyPayload(cond ast.Expr) bool {
+	return slices.ContainsFunc(chain(cond, token.LOR), func(e ast.Expr) bool {
+		v := c.emptied(e)
+		if v == nil {
+			return false
+		}
+		name, ok := exprName(untrimmed(v))
+		return ok && !c.looksLikeIdentifier(name) && !addresses(name)
+	})
+}
+
+// addresses reports whether name is of something that says where or what,
+// as an ID does: a scope's type, a root directory, a path.
+func addresses(name string) bool {
+	words := camel.Words(name)
+	if len(words) == 0 {
+		return false
+	}
+	switch strings.ToLower(words[len(words)-1]) {
+	case "type", "kind", "root", "dir", "path", "namespace", "address", "addr", "url", "host", "prefix", "ref":
+		return true
+	}
+	return false
 }
 
 // nilGuarded reports whether cond, an || chain, also tests a value for
