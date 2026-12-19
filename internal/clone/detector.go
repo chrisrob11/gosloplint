@@ -121,7 +121,7 @@ func (d *Detector) Clones() []Clone {
 			out[k].A, out[k].B = a, b
 		}
 	}
-	out = slices.DeleteFunc(out, func(c Clone) bool { return !c.shareable() })
+	out = slices.DeleteFunc(out, func(c Clone) bool { return !c.shareable() || c.perType(d.fset) })
 	for i := range out {
 		out[i].settleMore()
 	}

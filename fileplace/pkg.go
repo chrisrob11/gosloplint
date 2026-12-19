@@ -15,7 +15,14 @@ import (
 
 // testSuffixes are the suffixes a test file's stem may add to the name of
 // the source file it tests.
-var testSuffixes = []string{"_internal", "_integration", "_external", "_bench", "_fuzz", "_example"}
+var testSuffixes = []string{"_internal", "_integration", "_external", "_bench", "_fuzz", "_example", "_fake"}
+
+// harnessStems are the stems of the non-test files a directory of tests
+// keeps beside them: a doc, shared utilities, a harness. A directory whose
+// non-test files all have one is a test suite (etcd's tests/e2e, with
+// doc.go and utils.go), whose test files name what they exercise.
+var harnessStems = []string{"doc", "harness", "util", "utils", "helper", "helpers", "testutil", "testutils", "common",
+	"framework", "setup", "fixture", "fixtures", "env"}
 
 // testStems are the test file stems Go names by convention rather than for
 // a source file: examples (also example_*_test.go), exports for an external
@@ -413,20 +420,20 @@ func (p *pkg) namesASource(stem string) bool {
 }
 
 // testName reports each _test.go file that names no source file of its
-// directory and no declaration of the package it tests. The package's own
-// test files and testStems, Go's conventions, are not reported, nor is a
-// directory with no source file, nor a test file that uses no declaration
-// of the package's source files: an integration suite exercising a server
-// through a client, or a lint of the package's data files (SQL migrations),
-// names its tests for what they exercise, as no source file can.
+// directory and no declaration of the package it tests. Not reported: the
+// package's own test files and testStems, Go's conventions; a directory of
+// tests, with no source file or only harnessStems; a test file with no
+// test, which holds what the tests share; and a test file that uses no
+// declaration of the package's source files (an integration suite, a lint
+// of data files), which names its tests for what they exercise.
 func (p *pkg) testName() {
-	if len(p.sources) == 0 {
+	if len(p.sources) == 0 || p.testSuite() {
 		return
 	}
 	var decls []string
 	for _, f := range p.files {
-		if !f.test || f.exempt() || p.isGrabBag(f.stem) || p.namesASource(f.stem) || slices.Contains(testStems, f.stem) ||
-			strings.HasPrefix(f.stem, "example_") || !p.testsSource(f) {
+		if !f.test || f.exempt() || !f.hasTests() || p.isGrabBag(f.stem) || p.namesASource(f.stem) ||
+			slices.Contains(testStems, f.stem) || strings.HasPrefix(f.stem, "example_") || !p.testsSource(f) {
 			continue
 		}
 		if decls == nil {
@@ -445,16 +452,28 @@ func (p *pkg) testName() {
 	}
 }
 
+// testSuite reports whether every non-test file of the package has one of
+// harnessStems.
+func (p *pkg) testSuite() bool {
+	for s := range p.sources {
+		if !slices.Contains(harnessStems, s) {
+			return false
+		}
+	}
+	return true
+}
+
 // ownTest reports whether a test stem is the package's own: the package's
-// or directory's name, alone or with one of testSuffixes; or the package's
-// name, "_", and a source file's stem or, in package main, a subcommand's
-// name. A stem naming a declaration is read before this.
+// or directory's name, alone or with one of testSuffixes, a plural's s
+// aside (sitematrix_integration_test.go in package sitesmatrix); or the
+// package's name, "_", and a source file's stem or, in package main, a
+// subcommand's name. A stem naming a declaration is read before this.
 func (p *pkg) ownTest(stem string) bool {
 	base := stem
 	for _, suf := range testSuffixes {
 		base = strings.TrimSuffix(base, suf)
 	}
-	if norm(base) == norm(p.name) || norm(base) == norm(p.dirName) {
+	if oneS(norm(base), norm(p.name)) || oneS(norm(base), norm(p.dirName)) {
 		return true
 	}
 	rest, ok := strings.CutPrefix(base, p.name+"_")
@@ -462,6 +481,26 @@ func (p *pkg) ownTest(stem string) bool {
 		return false
 	}
 	return p.namesASource(rest) || p.name == "main" && slices.Contains(p.subcommands(), norm(rest))
+}
+
+// oneS reports whether a and b are equal, or one is the other with one s
+// added: sitematrix and sitesmatrix.
+func oneS(a, b string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	if a == b {
+		return true
+	}
+	if len(b) != len(a)+1 {
+		return false
+	}
+	for i := range b {
+		if b[i] == 's' && b[:i]+b[i+1:] == a {
+			return true
+		}
+	}
+	return false
 }
 
 // subcommands are the norm'd names of the subcommands a command's non-test
@@ -718,26 +757,82 @@ func (p *pkg) isGrabBag(stem string) bool {
 }
 
 // grabBag reports each file, test or not, with a grab-bag name, but for a
-// source file's test (helper_test.go beside helper.go), a test file of a
-// directory with no source file, a test file with no test in it (shared
-// fixtures), and a <domain>_types.go file of types alone (runtime_types.go
-// of response structs). A <domain>_types.go file holding more is told to
-// move the rest and keep its types.
+// source file's test, a test file of a directory with no source file or
+// with no test in it, a <domain>_types.go of types alone, a types.go mostly
+// of types, and a <concern>_helpers.go other files share (namedConcern). A
+// types file holding more is told to move the rest and keep its types; a
+// file told to go is offered a name for its concern.
 func (p *pkg) grabBag() {
 	for _, f := range p.files {
 		if f.exempt() || !p.isGrabBag(f.stem) || f.test && (p.sources[norm(f.stem)] || len(p.sources) == 0 || !f.hasTests()) ||
-			f.platform() || p.sharedByVariants(f) {
+			f.platform() || p.sharedByVariants(f) || p.namedConcern(f) {
 			continue
 		}
-		if domain, ok := strings.CutSuffix(f.stem, "_types"); ok && !f.test && f.declaresType() {
-			if strays := p.strays(f); len(strays) > 0 {
+		domain, ok := strings.CutSuffix(f.stem, "_types")
+		if f.stem == "types" {
+			domain, ok = p.name, true
+		}
+		if ok && !f.test && f.declaresType() {
+			strays := p.strays(f)
+			if len(strays) > 0 && (f.stem != "types" || len(strays) > f.typeCount()) {
 				p.report(GrabBag, f, nil, f.name+" holds the "+domain+" types, and "+strings.Join(strays, ", ")+
 					", which no type of it declares or returns: move each into the file of the code that calls it, and keep the types here")
 			}
 			continue
 		}
-		p.report(GrabBag, f, nil, f.name+" has a grab-bag name: move each declaration into the file of the type it serves, then delete the file")
+		msg := f.name + " has a grab-bag name: move each declaration into the file of the type it serves, then delete the file"
+		if name := f.concernName(); len(name) >= 3 && name != f.stem {
+			msg = f.name + " has a grab-bag name: if its declarations serve one concern, rename the file for it (" + name +
+				".go, say); otherwise move each declaration into the file of the type it serves, then delete the file"
+		}
+		p.report(GrabBag, f, nil, msg)
 	}
+}
+
+// namedConcern reports whether f, a non-test file, has a part besides its
+// grab-bag parts that names its concern (reflect_helpers.go) and two other
+// files or more use what it declares: the helpers of one concern that many
+// files share, which moving into one of them would hide from the rest.
+func (p *pkg) namedConcern(f *file) bool {
+	if f.test {
+		return false
+	}
+	bag := p.s.grabBag()
+	if !slices.ContainsFunc(strings.Split(f.stem, "_"), func(part string) bool { return !slices.Contains(bag, part) }) {
+		return false
+	}
+	others := map[*file]bool{}
+	for _, d := range f.ast.Decls {
+		for _, id := range declIdents(d) {
+			for g := range p.users()[p.pass.TypesInfo.Defs[id]] {
+				if g != f {
+					others[g] = true
+				}
+			}
+		}
+	}
+	return len(others) >= 2
+}
+
+// declIdents are the names a top-level declaration defines, methods
+// included.
+func declIdents(d ast.Decl) []*ast.Ident {
+	switch d := d.(type) {
+	case *ast.FuncDecl:
+		return []*ast.Ident{d.Name}
+	case *ast.GenDecl:
+		var out []*ast.Ident
+		for _, s := range d.Specs {
+			switch s := s.(type) {
+			case *ast.TypeSpec:
+				out = append(out, s.Name)
+			case *ast.ValueSpec:
+				out = append(out, s.Names...)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // strays are the names of what f declares besides its types, their methods
@@ -862,7 +957,7 @@ func (p *pkg) tiny() {
 		if code <= 1 || f.test || f.exempt() || f.lines >= p.s.tinyLines() || f.bytes > p.s.tinyLines()*bytesPerLine ||
 			f.declaresType() || p.concern(f) || f.platform() || p.platformBases[f.base] || f.onlyBlankImports() || f.onlyInit() ||
 			p.declaresCommand(f) || p.testsOf[norm(f.stem)] || f.oneDecl() && p.family(f) || p.sharedConsts(f) || p.item(f) ||
-			p.sharedByVariants(f) {
+			p.sharedByVariants(f) || p.siblingRegistration(f) {
 			continue
 		}
 		fix := "fold it into the file of the type its code serves, or its only caller's file"
@@ -871,6 +966,34 @@ func (p *pkg) tiny() {
 		}
 		p.report(Tiny, f, nil, f.name+" is "+strconv.Itoa(f.lines)+" lines and declares no type: "+fix)
 	}
+}
+
+// siblingRegistration reports whether f is a registration laid out the way
+// its sibling packages lay theirs: it declares an init function and two
+// other directories beside the package's hold a file of the same name
+// (each of Hugo's tpl/* packages registers its namespace in init.go).
+// Folding one away breaks the pattern a reader finds the rest by.
+func (p *pkg) siblingRegistration(f *file) bool {
+	if !slices.ContainsFunc(f.ast.Decls, func(d ast.Decl) bool {
+		fd, ok := d.(*ast.FuncDecl)
+		return ok && fd.Recv == nil && fd.Name.Name == "init"
+	}) {
+		return false
+	}
+	dir := filepath.Dir(p.pass.Fset.File(f.ast.Pos()).Name())
+	entries, err := os.ReadDir(filepath.Dir(dir))
+	if err != nil {
+		return false
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != filepath.Base(dir) {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(dir), e.Name(), f.name)); err == nil {
+				n++
+			}
+		}
+	}
+	return n >= 2
 }
 
 // sharedByVariants reports whether a file that builds only on some

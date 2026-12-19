@@ -17,3 +17,13 @@ func testDiscovery(c k8s) Discovery { return Discovery{client: c} }
 func request(id string) map[string]any {
 	return map[string]any{"id": id, "kind": "user"}
 }
+
+// fakeArchive replaces archiveBucket, the seam a concrete result would
+// shut out.
+type fakeArchive struct{}
+
+func (fakeArchive) Open(string) error { return nil }
+
+func useFakeArchive() {
+	archiveBucket = func() (archiveStore, bool) { return fakeArchive{}, true }
+}

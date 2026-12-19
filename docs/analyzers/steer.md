@@ -146,6 +146,14 @@ Not reported, because it is idiomatic Go:
   Bubble Tea's `Update` returns, so `Update` returns the helper's call),
   and a function whose call is put into a slice, array or map of its
   interface (one of a family of constructors feeding `[]Commander`);
+- a function with parameters whose exact signature two other functions of
+  the package share (`newCompletionCase`, `newJSONCase` and `newToolCase`,
+  each a `func(definition) (TestCase, error)` a switch or a table picks
+  among): builders of one func type must each return the interface they
+  share; and a func literal in a package-level variable that the package or
+  its tests assign (`var archiveBucket = func() (archiveStore, bool)`,
+  replaced by a test with a func returning a fake): a seam, which a
+  concrete result would shut out;
 - a value the function did not build: a parameter, a field, a map lookup,
   a call's result (returned whole, `return decode(b)`, or not), a type
   assertion, JSON decoded through `&m`, or a map filled under keys known

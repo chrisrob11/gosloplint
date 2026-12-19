@@ -78,7 +78,8 @@ methods of one type in one non-test file (seven `Caches` getters in
 `filecache_config.go`): the file is that type's concern, and moving one
 would split the group. `testname`: `foo_test.go`
 and `foo_<suffix>_test.go` for a source `foo.go`, with the suffixes
-`internal`, `integration`, `external`, `bench`, `fuzz` and `example`;
+`internal`, `integration`, `external`, `bench`, `fuzz`, `example` and
+`fake` (`wasteland_fake_test.go` holding the package's fake);
 `foo_<aspect>_test.go` for a source `foo.go` other than the one named for
 the package (`root_special_unix_test.go` beside `root.go`); a
 stem naming a declaration of the package (`newer_test.go` testing `Newer`);
@@ -88,7 +89,8 @@ declares, a test file named for the behaviour its tests exercise as
 `acceptance_test.go` holding `TestAcceptanceReply`,
 `slot_commit_boundary_test.go` holding `slotCommitBoundaryConn`);
 the package's general test file, `<pkg>_test.go`, or one named for the
-directory, alone or with one of those suffixes; `<pkg>_<x>_test.go` only
+directory, alone or with one of those suffixes, a plural's `s` aside
+(`sitematrix_integration_test.go` in package `sitesmatrix`); `<pkg>_<x>_test.go` only
 when `<x>` names a source file of the directory or a declaration of the
 package, and in package `main` also a subcommand: a string `case` of a
 switch on an argument (`os.Args[1]`, `args[0]`, `fs.Arg(0)`), or the first
@@ -98,8 +100,13 @@ word of the `Name` or `Use` of a composite literal of a type named
 a kind of test that spans the package's files, `bench_test.go`,
 `benchmark_test.go`, `fuzz_test.go`, `integration_test.go`, `e2e_test.go`
 and `suite_test.go`; every test file of a directory
-with no non-test `.go` file, an integration suite named for what it
-exercises; and a test file that uses no declaration of the package's
+with no non-test `.go` file, or whose non-test files are only a doc,
+utilities or a harness (`doc.go`, `utils.go`, `helpers.go`, `harness.go`,
+`testutil.go`, `common.go`, `framework.go`, `setup.go`, `fixtures.go`,
+`env.go`: etcd's `tests/e2e`), a test suite named for what it
+exercises; a test file with no `Test`, `Benchmark`, `Fuzz` or `Example`
+function, which holds fakes and helpers the tests share and has no one
+subject; and a test file that uses no declaration of the package's
 non-test files, which no source file can name: an integration test
 driving a server through a client package (`v3_kv_test.go` beside only
 `doc.go` and a cluster helper), or a lint of the package's data files
@@ -120,7 +127,13 @@ helpers the package's tests share (`helpers_test.go` holding a fake clock
 and a recorder) and has no one test to sit beside; and a
 `<domain>_types.go` file declaring types and their methods alone
 (`runtime_types.go` holding a package's response structs), with an enum's
-values and constructors of them. A `<domain>_types.go` file holding other
+values and constructors of them; a `types.go` holding at least as many
+types as other declarations, Go's convention for a package's types (a
+wire contract's types and its version constant); and a
+`<concern>_helpers.go` (or `_util`, `_common`) whose other part names a
+concern and whose declarations two other files or more use
+(`reflect_helpers.go` serving the template functions' files), which
+moving into one of them would hide from the rest. A `<domain>_types.go` file holding other
 functions or values is told to move those and keep its types, not to
 scatter the types. Under `grabbag` and `tiny` alike: a file built for some
 platforms only, one with a `//go:build` line or a GOOS/GOARCH, `_unix`,
@@ -134,7 +147,10 @@ only file; the portable base platform files share (`reaper.go` beside
 `reaper_linux.go` and `reaper_other.go`); a
 file of nothing but blank imports (`import _ "image/png"`), which exists to
 register what it imports, or of `init` functions alone, a registration a
-build can leave out or tag; a file of more than 40 lines' bytes (64 bytes
+build can leave out or tag; a file declaring an `init` function whose name two
+sibling directories of the package repeat (each of Hugo's `tpl/*`
+packages registers its template namespace in `init.go`), a pattern a
+reader finds the rest by; a file of more than 40 lines' bytes (64 bytes
 a line, from the package clause on), one long literal such as a prompt
 in few lines, which folding would make another file worse; an item of a
 package kept a file per item: a file named for an exported function it
@@ -245,7 +261,18 @@ Before: util.go, holding parseSort (used by query.go) and retryDelay (used by cl
 After:  parseSort at the end of query.go, retryDelay at the end of client.go
 ```
 
-A `<domain>_types.go` file keeps its types: move only the functions and
+When the declarations serve one concern, as cohesive peer-discovery code
+in a `cluster_util.go` does, the message offers a name for it, the first
+type's or the word its functions share: rename the file (`peer.go`), and
+do not scatter it.
+
+```text
+Before: cluster_util.go, holding peerURLs and peerVersions
+After:  peer.go, the same code
+```
+
+A `<domain>_types.go` file, or a `types.go` holding more besides its
+types than types, keeps its types: move only the functions and
 values the message names, which no type of the file declares or returns.
 
 ```text

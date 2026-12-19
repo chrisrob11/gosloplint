@@ -315,11 +315,20 @@ func secretGranted(grants []map[string]string, secretName string) bool {
 	return false
 }
 
-// no-op: a function with no results returns early, so a caller that lost the
-// ID never learns its call did nothing.
+// no-op: a function with no results whose name promises an effect returns
+// early, so a caller that lost the ID never learns its call did nothing.
 
+func saveSession(sessionKey string) {
+	if sessionKey == "" { // want `guard on empty sessionKey exits silently: saveSession returns early and tells no one, so a caller that lost the ID never learns the call did nothing: return an error, log it, or validate the ID at the caller and drop the guard`
+		return
+	}
+	_ = sessionKey
+}
+
+// Not reported: bare's name promises nothing; returning is its answer for
+// an empty key.
 func bare(sessionKey string) {
-	if sessionKey == "" { // want `guard on empty sessionKey exits silently: bare returns early and tells no one, so a caller that lost the ID never learns the call did nothing: return an error, log it, or validate the ID at the caller and drop the guard`
+	if sessionKey == "" {
 		return
 	}
 	_ = sessionKey
@@ -328,7 +337,7 @@ func bare(sessionKey string) {
 type Bindings struct{ m map[string]string }
 
 func (b *Bindings) BindSession(sessionID, instanceID string) {
-	if b == nil || sessionID == "" || instanceID == "" { // want `guard on empty sessionID exits silently: BindSession returns early`
+	if b == nil || sessionID == "" || instanceID == "" { // the nil test makes it a guard on inputs, not a lost ID
 		return
 	}
 	b.m[sessionID] = instanceID

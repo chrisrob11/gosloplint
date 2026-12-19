@@ -92,7 +92,16 @@ values or more, one for every three lines or fewer, since a function both
 call would be mostly its parameter list (a value is a literal, or a name
 neither copy declares; a renamed local is not one, nor is a field, and a
 word both strings substitute, `root` for `intermediate` in two messages,
-counts once); a fork of the standard library, a package half or more of whose
+counts once); one short step written once per type, ten lines or fewer
+in functions whose signatures name different types, where every way the
+copies differ (a call, a field, a type, a message) spells that difference
+of the types: an RPC service's `ListActors` and `ListActorTemplates`
+handlers, each validating with `ValidateListActorsRequest` or
+`ValidateListActorTemplatesRequest`, calling `ListActors` or
+`ListActorTemplates` and wrapping "listing actors" or "listing actor
+templates", which a generic helper could share only with a parameter per
+difference (a difference the types do not spell, `DeleteActors` called in
+the templates handler, is still reported); a fork of the standard library, a package half or more of whose
 files carry the Go Authors' copyright (a file or two borrowed does not
 make one), whose own files sit beside upstream's
 code on purpose, so the fork can follow it (but not the standard library

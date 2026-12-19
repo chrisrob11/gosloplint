@@ -2,6 +2,7 @@ package clone
 
 import (
 	"fmt"
+	"go/token"
 	"slices"
 	"strings"
 )
@@ -120,4 +121,30 @@ func (c Clone) Message(file, check string) string {
 func (c Clone) shareable() bool {
 	n := c.diff.params()
 	return !c.diff.overTypes() && (n < maxParams || n*linesPerParam <= c.B.End-c.B.Start+1)
+}
+
+// perType reports whether c's copies are one short step written once per
+// type: perTypeLines or fewer, in functions whose signatures name
+// different types, and every way they differ, a call, a field, a type or
+// a message, spells that difference of the types (ListActorTemplates
+// against ListActors, "listing actor templates" against "listing
+// actors"). Sharing it needs a generic function with a parameter per
+// difference, or reflection, which reads worse than the copies.
+func (c Clone) perType(fset *token.FileSet) bool {
+	if c.diff == nil || c.B.End-c.B.Start+1 > perTypeLines || len(c.diff.pairs)+len(c.diff.fields) == 0 {
+		return false
+	}
+	subs := typeSubs(fset, c.A.fd, c.B.fd)
+	if len(subs) == 0 {
+		return false
+	}
+	for _, m := range []map[string]bool{c.diff.pairs, c.diff.fields} {
+		for k := range m {
+			a, b, _ := strings.Cut(k, "\x00")
+			if !substitutes(subs, a, b) {
+				return false
+			}
+		}
+	}
+	return true
 }

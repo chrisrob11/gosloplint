@@ -17,8 +17,12 @@ Reported:
   reads `IsXAllowed`, with one bool result that, if named, is named
   `allowed`, `permitted`, `authorized` or `granted`: an empty ID granted
   access.
-- `no-op`: a bare `return` from a function with no results: the call does
-  nothing and its caller never hears of it.
+- `no-op`: a bare `return` from a function with no results whose name
+  promises an effect, opening with save, send, write, publish, store,
+  persist, insert, upsert, update, create, post, push, emit, notify,
+  upload, commit, record, bind, register, submit, dispatch, deliver or
+  broadcast: the call does nothing and its caller, who asked for it done,
+  never hears of it.
 
 Every spelling of the test is read alike: `x == ""` in either order or
 against a named empty constant, `len(x) == 0` on a string or a `[]byte` (the
@@ -93,7 +97,13 @@ Not reported, because each is how Go says "nothing to do":
 - A guard of tests joined by `&&` that are each an emptiness test
   (`len(vars) == 0 && len(names) == 0 && agentID == ""`): the call has
   nothing to do only when every input is empty.
-- For `no-op`: a function that sends in a `select` with a `default`, which
+- For `no-op`: a function whose name promises no effect (a cache's
+  `rememberPointerPosition`, a scanner's `forEachIDRef`, an optional
+  setting's `ensureLicenseKey`), which has nothing to do for an empty ID;
+  one whose doc says it is best effort; a guard that also tests an input
+  for `nil` (`t == nil || t.chatID == "" || l.bus == nil`), a guard on
+  everything the function cannot work without rather than a lost ID; a
+  function that sends in a `select` with a `default`, which
   drops its request when the queue is full by design; one that has stored
   into a field or map entry before the guard, so the guard stops adding
   optional parts of a result it has begun; and a guard on a name (its last

@@ -1,5 +1,9 @@
 package gadget_test // want `testname: extra_coverage_test.go names no source file`
 
-import "testname"
+import (
+	"testing"
 
-var _ = gadget.Newer
+	"testname"
+)
+
+func TestNewerTwice(t *testing.T) { _ = gadget.Newer }

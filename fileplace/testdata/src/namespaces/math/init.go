@@ -1,0 +1,3 @@
+package math
+
+func init() {}

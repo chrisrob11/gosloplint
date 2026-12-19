@@ -13,8 +13,9 @@
 //   - fail-open: in a permission check (a function named Allow, Authorize,
 //     Permit, Grant, Can... or IsXAllowed, with one bool result that means
 //     allowed), the guard returns true: an empty ID granted access.
-//   - no-op: in a function with no results, the guard returns: the call
-//     does nothing and its caller never hears of it.
+//   - no-op: in a function with no results whose name promises an effect
+//     (save, send, write, publish, ...), the guard returns: the call does
+//     nothing and its caller never hears of it.
 //
 // The guard is read for what it means: ==, len, a switch case, a map entry,
 // or one test of several joined by ||, on a parameter: a value the function

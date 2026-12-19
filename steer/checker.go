@@ -3,8 +3,10 @@ package steer
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -347,11 +349,87 @@ func (c *checker) oneConcrete(rc resultCtx, iface ast.Expr, d *ast.FuncDecl, pos
 		named != nil && named.Obj().Pkg() != c.pass.Pkg && standard(named.Obj().Pkg()),
 		d != nil && d.Recv != nil && fn != nil && c.namesMethod(fn),
 		fn != nil && updatesSelf(named, fn),
-		c.fedToCollection(rc.obj, it):
+		c.fedToCollection(rc.obj, it),
+		c.packageVar(rc),
+		fn != nil && c.sharedShape(fn):
 		return
 	}
 	conc := types.TypeString(t, c.qualifier)
 	c.report(iface, OneConcrete, fmt.Sprintf(msgOneConcrete, rc.site, types.ExprString(iface), conc, c.returnIt(t, hidden, named)))
+}
+
+// packageVar reports whether rc is a func literal held in a package-level
+// variable the package assigns elsewhere: a seam tests replace with a func
+// returning a fake or nil, which a concrete result would shut out.
+func (c *checker) packageVar(rc resultCtx) bool {
+	v, ok := rc.obj.(*types.Var)
+	if !ok || rc.fn != nil || v.Parent() != c.pass.Pkg.Scope() {
+		return false
+	}
+	found := false
+	for _, f := range c.pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			if as, ok := n.(*ast.AssignStmt); ok && as.Tok == token.ASSIGN {
+				for _, l := range as.Lhs {
+					if id, ok := ast.Unparen(l).(*ast.Ident); ok && c.pass.TypesInfo.Uses[id] == v {
+						found = true
+					}
+				}
+			}
+			return !found
+		})
+	}
+	return found || testAssigns(c.pass.Fset.Position(v.Pos()).Filename, v.Name())
+}
+
+// testAssigns reports whether a _test.go file beside file assigns to the
+// package-level name: the test files of the package are not in the pass
+// that analyzes its other files, so they are read from disk.
+func testAssigns(file, name string) bool {
+	tests, _ := filepath.Glob(filepath.Join(filepath.Dir(file), "*_test.go"))
+	fset := token.NewFileSet()
+	for _, t := range tests {
+		f, err := parser.ParseFile(fset, t, nil, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		found := false
+		ast.Inspect(f, func(n ast.Node) bool {
+			if as, ok := n.(*ast.AssignStmt); ok && as.Tok == token.ASSIGN {
+				found = found || slices.ContainsFunc(as.Lhs, func(l ast.Expr) bool {
+					id, ok := ast.Unparen(l).(*ast.Ident)
+					return ok && id.Name == name
+				})
+			}
+			return !found
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// sharedShape reports whether two other functions of the package have fn's
+// signature exactly: builders of one func type (newCompletionTestCase
+// beside newJSONTestCase and newToolTestCase, each a
+// func(TestDefinition) (TestCase, error)), which a table or switch picks
+// among, so each must return the interface they share. A function of no
+// parameters is no builder: func() Shape is every constructor's shape.
+func (c *checker) sharedShape(fn *types.Func) bool {
+	sig := fn.Signature()
+	if sig.Recv() != nil || sig.Params().Len() == 0 {
+		return false
+	}
+	n := 0
+	scope := c.pass.Pkg.Scope()
+	for _, name := range scope.Names() {
+		g, ok := scope.Lookup(name).(*types.Func)
+		if ok && g != fn && types.Identical(g.Signature(), sig) {
+			n++
+		}
+	}
+	return n >= 2
 }
 
 // updatesSelf reports whether fn returns two or more results identical to

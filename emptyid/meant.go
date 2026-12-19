@@ -25,12 +25,57 @@ func (c *checker) meantEmpty(st *ast.IfStmt, name, check string, fn funcInfo) bo
 	}
 	switch check {
 	case NoOp:
-		return dropsWhenFull(fn.body) || c.enriches(st, fn.body) || c.recordsName(name, fn.body)
+		return !fn.promisesEffect() || fn.bestEffort() || c.nilGuarded(st.Cond) ||
+			dropsWhenFull(fn.body) || c.enriches(st, fn.body) || c.recordsName(name, fn.body)
 	case nilError:
 		return fn.removes() && absentIsDone(fn.body) || fn.validates() || c.applicability(st.Cond) ||
 			c.branchedElsewhere(st.Cond, name, fn) || c.lookupPassesAbsent(st, name, fn.body)
 	}
 	return false
+}
+
+// effectVerbs open the name of a function whose caller expects something
+// done: stored, sent, written. A call of one that silently does nothing on
+// an empty ID loses data no one hears of. Other functions with no results
+// (a cache's remember, a scanner's forEach, an optional setting's ensure)
+// have nothing to do for an empty ID, and returning is their answer.
+var effectVerbs = map[string]bool{
+	"save": true, "send": true, "write": true, "publish": true, "store": true, "persist": true, "insert": true,
+	"upsert": true, "update": true, "create": true, "post": true, "push": true, "emit": true, "notify": true,
+	"upload": true, "commit": true, "record": true, "bind": true, "register": true, "submit": true,
+	"dispatch": true, "deliver": true, "broadcast": true,
+}
+
+// promisesEffect reports whether the function's name opens with one of
+// effectVerbs.
+func (fn funcInfo) promisesEffect() bool {
+	words := camel.Words(fn.name)
+	return len(words) > 0 && effectVerbs[strings.ToLower(words[0])]
+}
+
+// bestEffort reports whether the function's doc says it is best effort:
+// its callers were told it may do nothing.
+func (fn funcInfo) bestEffort() bool {
+	doc := strings.ToLower(strings.Join(strings.Fields(fn.doc), " "))
+	return strings.Contains(doc, "best effort") || strings.Contains(doc, "best-effort")
+}
+
+// nilGuarded reports whether cond, an || chain, also tests a value for
+// nil: one guard for every input the function cannot work without (no
+// turn, no chat, no bus), which says "nothing to do here", not "an ID was
+// lost".
+func (c *checker) nilGuarded(cond ast.Expr) bool {
+	for _, e := range chain(cond, token.LOR) {
+		if b, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && b.Op == token.EQL && (isNilIdent(b.X) || isNilIdent(b.Y)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNilIdent(e ast.Expr) bool {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	return ok && id.Name == "nil"
 }
 
 // validates reports whether the function is a validator: its name starts
