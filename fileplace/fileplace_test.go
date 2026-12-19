@@ -316,3 +316,9 @@ func TestASmallFileKeptApart(t *testing.T) {
 func TestAGrabBagIsNotMovedIntoAFullFile(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{LongLines: 50}), "fullagent")
 }
+
+// TestABazelFileListsTheFile: a file renamed or folded leaves the target that
+// names it broken, as beads' blocked_recomputer.go would.
+func TestABazelFileListsTheFile(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "bazel")
+}

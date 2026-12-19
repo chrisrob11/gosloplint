@@ -70,6 +70,8 @@ type pkg struct {
 	usersMemo map[types.Object]map[*file]bool
 	// ifaceMemo memoises interfaces.
 	ifaceMemo []types.Type
+	// build is the name of the directory's Bazel file, and built what it says.
+	build, built string
 }
 
 // bytesPerLine is the width, in bytes, of the line TinyLines counts: a file
@@ -100,6 +102,12 @@ func newPkg(pass *analysis.Pass, s Settings) *pkg {
 		}
 	}
 	p.dirName = filepath.Base(dir)
+	for _, name := range []string{"BUILD.bazel", "BUILD"} {
+		if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+			p.build, p.built = name, string(data)
+			break
+		}
+	}
 	for _, f := range pass.Files {
 		name := pass.Fset.Position(f.Package).Filename
 		if filepath.Dir(name) != dir {
@@ -167,7 +175,19 @@ func (p *pkg) report(rule string, f *file, n ast.Node, msg string) {
 	if n != nil {
 		pos = n.Pos()
 	}
+	if rule != Receiver {
+		msg += p.buildNote(f)
+	}
 	p.pass.Report(analysis.Diagnostic{Pos: pos, Category: rule, Message: rule + ": " + msg})
+}
+
+// buildNote is what to change with f's name, or the files its code goes to,
+// where the directory's Bazel file lists f: a target names each file.
+func (p *pkg) buildNote(f *file) string {
+	if !strings.Contains(p.built, strconv.Quote(f.name)) {
+		return ""
+	}
+	return "; " + p.build + " lists " + f.name + ": update its file lists in the same edit"
 }
 
 // typeLines is the lines of typ's non-test, non-generated files: those

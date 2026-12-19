@@ -234,6 +234,10 @@ In golangci-lint they are `fileplace.disable`, `fileplace.enable`,
 
 ## How to fix
 
+Where the directory's `BUILD.bazel` or `BUILD` names the file, the message
+says so: a file renamed, split or folded needs its target's lists changed in
+the same edit, or the Bazel build breaks.
+
 ### `receiver`
 
 Move the method into the file the message names: the one file that
