@@ -88,6 +88,10 @@ var ends = regexp.MustCompile(`(?i)\b(?:comes? with|(?:once|until) (?:we|the|a|a
 // what would settle it, as the check asks a guess to.
 var statesUnknown = regexp.MustCompile(`(?i)\b(?:would be needed|would need|is (?:unknown|unclear|not known)|no way to (?:know|tell)|cannot (?:know|tell))\b`)
 
+// doubtsChoice matches a doubt about what the code ought to do ("I'm not sure
+// we should even warn"), not about what it does.
+var doubtsChoice = regexp.MustCompile(`(?i)\bnot sure (?:if |whether |that )?(?:we|it|this|that|i|you|there|they)\b.*?\b(?:should|ought|want|worth|need|makes sense)\b`)
+
 // mayCost matches a doubt that says what acting on it may cost: "not sure
 // if this is necessary, and it may preclude some operational patterns".
 var mayCost = regexp.MustCompile(`(?i)\b(?:because|since|(?:and|as) it (?:may|might|could|would))\b`)
@@ -141,6 +145,9 @@ func hedge(pass *analysis.Pass, f *ast.File, s Settings) {
 			if test && strings.Contains(lower, "should") || strings.HasPrefix(lower, "probably") && sizing.MatchString(sentenceAt(match, at)) ||
 				statesUnknown.MatchString(sentenceAt(match, at)) || strings.HasPrefix(lower, "not sure") && mayCost.MatchString(sentenceAt(match, at)) {
 				return "", false
+			}
+			if doubtsChoice.MatchString(sentenceAt(match, at)) {
+				return "doubts a choice, which no test settles: say what the code does, why, and what would change it", true
 			}
 			return "guesses: test the claim, then state it plainly; if it cannot be known, say what is unknown and why", true
 		})

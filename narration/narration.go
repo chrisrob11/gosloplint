@@ -37,7 +37,8 @@
 //     migrate". An issue, a link or a TODO(owner) tracks it. One keeping
 //     code for a need to come says to delete it.
 //   - uncertain: a comment that guesses: "should work", "probably fine",
-//     "I think", "hopefully".
+//     "I think", "hopefully". One that doubts a choice ("not sure we
+//     should") is told to say what was chosen and why.
 //
 // Only comments are read, never string literals. Go directive lines
 // (//go:build, //nolint:x, //gosloplint:ignore) are not prose, and a

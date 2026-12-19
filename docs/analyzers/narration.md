@@ -335,6 +335,18 @@ unknown and why.
 // Close is idempotent: a second call returns nil (TestCloseTwice).
 ```
 
+A doubt about a choice, not about what the code does, is settled by no test.
+Say what was chosen, why, and what would change it:
+
+```go
+// Before
+// I'm not sure we should even warn, but let's do that for now.
+
+// After
+// Warn, not fail: the modules' Git data is read already. An error here would
+// break sites that work without the local repository's.
+```
+
 ## When an ignore is right
 
 "False positive" alone is not a reason: each phrase tells a reader something
