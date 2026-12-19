@@ -344,7 +344,7 @@ func (b *Bindings) BindSession(sessionID, instanceID string) {
 }
 
 func (l *AttemptLimiter) RecordFailure(key string) {
-	if key == "" { // want `guard on empty key exits silently: RecordFailure counts nothing for a call with no key, so such calls are never limited: count them under one shared key, the one the limiter's check uses for an empty key too`
+	if key == "" { // want `guard on empty key exits silently: RecordFailure counts nothing for a call with no key, so such calls are never limited: have it and the limiter's check, the method that allows or denies, both use one shared key for an empty key, as counting here alone limits nothing if the check lets the empty one through; or reject it where it is read$`
 		return
 	}
 	l.attempts[key]++

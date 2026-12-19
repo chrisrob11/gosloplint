@@ -254,8 +254,9 @@ Return an error if callers can act on it; log it if they cannot;
 or, when an empty ID is a caller's bug, validate it where the ID is read and
 drop the guard, so the bug shows instead of vanishing. When a caller may
 have no ID, say in the doc comment that an empty one is a no-op. In a rate
-limiter, count the calls with no key under the shared key its check uses,
-or they are never limited.
+limiter, have the method that counts and the one that allows or denies both
+use one shared key for the calls with none, or they are never limited:
+counting alone does nothing when the check lets an empty key through.
 
 ```go
 // Before: a session bound with no ID is dropped, and the caller believes

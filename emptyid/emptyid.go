@@ -238,7 +238,8 @@ func (c *checker) report(pos token.Pos, check string, guarded ast.Expr, name str
 			"if a caller may pass none, say in the doc comment that an empty %s is a no-op", name, fn.name, name)
 		if fn.limiter() {
 			msg = fmt.Sprintf("guard on empty %s exits silently: %s counts nothing for a call with no %s, so such calls are never "+
-				"limited: count them under one shared key, the one the limiter's check uses for an empty %s too", name, fn.name, name, name)
+				"limited: have it and the limiter's check, the method that allows or denies, both use one shared key for an empty %s, "+
+				"as counting here alone limits nothing if the check lets the empty one through; or reject it where it is read", name, fn.name, name, name)
 		}
 	}
 	c.pass.Report(analysis.Diagnostic{Pos: pos, Category: check, Message: msg})
