@@ -42,8 +42,12 @@ Reported:
   (`map[string]any{"id": id, "kind": "user"}`, or a map filled by
   `m["name"] = name`), or a slice of such maps, outside test files. The
   keys are a struct's fields. The message says what the struct must keep of
-  the map, naming each key: one not set on every path needs a pointer field
-  with `omitempty`, and one set to `nil` a pointer without it. Where the map
+  the map, naming each key: one not set on every path to a return (in a
+  branch, or after an earlier return) needs a pointer field with
+  `omitempty`, and one set to `nil` a pointer without it. Where some path
+  returns another function's map whole, its keys count too, and the message
+  names that function: it returns the same struct. Where some path returns
+  `nil` and no error, the struct goes by pointer. Where the map
   has one key and every call of the unexported builder indexes it at once
   (`logIDFrom(resp)["log_id"]`), the fix named is to return the value itself. A map with an
   `apiVersion` key and a constant `kind` is a Kubernetes object: in a module
@@ -54,10 +58,21 @@ Reported:
   up by name); when the map is a JSON Schema (`"type": "string"` beside
   `description`, `enum`, `properties`, ...), an open vocabulary; or when the
   result is a declared name for a JSON object (`type object =
-  map[string]any`). Nor when the map is built by a func literal called where
+  map[string]any`). Nor when some path returns a map whose keys cannot be
+  read, decoded or built by a function looked up in a table: a struct of the
+  keys that can be read would lose the others. Nor when the map travels as an
+  `any`, through arguments, fields and results, to code outside the tests
+  that asserts it back (`m, ok := result.(map[string]any)`): a struct fails
+  that assertion, in silence where it has an `ok`. Beyond the package, steer
+  follows it one step, by name: a field of an exported type
+  (`e.Payload.(map[string]any)`) and a parameter of another package of the
+  module. Nor when the map is put into a map some other function made, whose
+  elements under that key the package asserts to maps, or a caller ranges
+  over it. Nor when the map is built by a func literal called where
   it stands, a map literal with conditions; or goes into a slice or map
   beside maps that other code decodes or builds, which the struct's type
-  would shut out. Nor when the map is what an API
+  would shut out; or when an `any` result is `nil` on some path and lands in
+  an `any`, where a nil pointer is not `nil`. Nor when the map is what an API
   takes: the builder is exported, no code of its package outside the tests
   calls it, and the package's exported API holds that map type (an
   exported field such as `Event.Payload map[string]any`, a parameter of

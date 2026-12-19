@@ -81,8 +81,12 @@ type anyValue struct {
 	// an "apiVersion" key: a Kubernetes object.
 	kind string
 	// maybe are the keys of a shaped map not set on every path, nulls the
-	// ones set to nil.
-	maybe, nulls []string
+	// ones set to nil, from the functions whose map is handed back whole.
+	maybe, nulls, from []string
+	// expr is the returned expression, and at the result of a call, returned
+	// whole, that this value is.
+	expr ast.Expr
+	at   int
 	// funcs is set for a map holding func values, schema for a JSON Schema
 	// ("type" beside "properties", "enum", ...).
 	funcs, schema bool
@@ -177,43 +181,33 @@ func (c *checker) anyShape(rc resultCtx, res ast.Expr, pos int, v anyValue) {
 	c.resultArgs(rc.obj, func(to types.Type, via *ast.CallExpr) {
 		dictated = dictated || types.Identical(to, t) || needsMap(c.pass.TypesInfo, via)
 	})
-	shape := c.shapeOf(rc, pos)
+	shape, readable := c.shapeOf(rc, pos)
+	fields, none := shape.fields(), c.returnsNone(rc.body, pos, rc.n)
+	if none {
+		fields = "; some path returns nil for none, so return a pointer to the struct" + fields
+	}
+	// A nil any that lands in an any is nil there, and a nil pointer is not.
+	intoAny, _ := c.landing(rc.obj)
 	typ := types.ExprString(res)
 	switch {
 	case v.kind != "" && c.moduleImports("k8s.io/"):
 		c.report(res, AnyShape, fmt.Sprintf(msgAnyObject, rc.site, typ, v.kind, quoteKeys(v.keys), v.kind))
-	case dictated, c.forwarded(rc.obj, t), c.namedObject(res), rc.inPlace, c.mixedIn(rc.obj, t),
+	case !readable, dictated, c.forwarded(rc.obj, t), c.namedObject(res), rc.inPlace, c.mixedIn(rc.obj, t),
 		// A table of funcs looked up by name, and a JSON Schema, an open
 		// vocabulary nested in itself.
 		shape.funcs, shape.schema,
+		// Code here asserts the value back to a map: a struct fails that, or
+		// goes past it in silence.
+		c.readAsMap(rc.obj),
+		none && emptyInterface(t) && intoAny,
 		// One path sets the key to nil and another leaves it out: a reader
 		// tells a null from a missing key, and no one struct field does.
 		slices.ContainsFunc(shape.nulls, func(k string) bool { return slices.Contains(shape.maybe, k) }):
 	case len(shape.keys) == 1 && c.readAtOnce(rc.obj):
 		c.report(res, AnyShape, fmt.Sprintf(msgAnyOneKey, rc.site, typ, quoteKeys(shape.keys)))
 	default:
-		c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, rc.site, typ, quoteKeys(shape.keys), shape.fields()))
+		c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, rc.site, typ, quoteKeys(shape.keys), fields))
 	}
-}
-
-// shapeOf joins what the maps rc's function returns at pos hold: their keys,
-// and in maybe each key some of them lacks.
-func (c *checker) shapeOf(rc resultCtx, pos int) anyValue {
-	vals, _, _ := funcBody{c, rc.ft, rc.body}.returns(pos, rc.n)
-	var all anyValue
-	for _, v := range vals {
-		all.funcs, all.schema = all.funcs || v.funcs, all.schema || v.schema
-		all.nulls = append(all.nulls, v.nulls...)
-		all.maybe = append(all.maybe, v.maybe...)
-		all.keys = append(all.keys, v.keys...)
-	}
-	for _, k := range all.keys {
-		if slices.ContainsFunc(vals, func(v anyValue) bool { return v.origin == shaped && !slices.Contains(v.keys, k) }) {
-			all.maybe = append(all.maybe, k)
-		}
-	}
-	all.keys, all.maybe, all.nulls = unique(all.keys), unique(all.maybe), unique(all.nulls)
-	return all
 }
 
 // fields is what the struct for v's keys must keep of the map: a key left
@@ -224,6 +218,13 @@ func (v anyValue) fields() string {
 	case n == 1:
 		out += "; " + quoteAll(v.maybe) + " is not set on every path, so make such a field a pointer with omitempty, or a reader sees a zero value " +
 			"where the key was missing"
+	case n > 1 && n > 2*(len(v.keys)-n):
+		always := slices.DeleteFunc(slices.Clone(v.keys), func(k string) bool { return slices.Contains(v.maybe, k) })
+		out += "; no key is set on every path, so make every field"
+		if len(always) > 0 {
+			out = "; of the keys only " + quoteAll(always) + be(always) + "set on every path, so make every other field"
+		}
+		out += " a pointer with omitempty, or a reader sees a zero value where the key was missing"
 	case n > 1:
 		out += "; " + quoteAll(v.maybe) + " are not set on every path, so make each of those fields a pointer with omitempty, or a reader sees a " +
 			"zero value where the key was missing"
@@ -231,7 +232,17 @@ func (v anyValue) fields() string {
 	if len(v.nulls) > 0 {
 		out += "; " + quoteAll(v.nulls) + " can be null, so make it a pointer without omitempty"
 	}
+	if len(v.from) > 0 {
+		out += "; return the same struct from " + list(v.from) + ", whose map is returned here as it is"
+	}
 	return out
+}
+
+func be(subject []string) string {
+	if len(subject) == 1 {
+		return " is "
+	}
+	return " are "
 }
 
 // quoteAll is keys quoted and listed, every one.
@@ -240,10 +251,15 @@ func quoteAll(keys []string) string {
 	for i, k := range keys {
 		q[i] = strconv.Quote(k)
 	}
-	if n := len(q); n > 1 {
-		return strings.Join(q[:n-1], ", ") + " and " + q[n-1]
+	return list(q)
+}
+
+// list joins words as a sentence does.
+func list(words []string) string {
+	if n := len(words); n > 1 {
+		return strings.Join(words[:n-1], ", ") + " and " + words[n-1]
 	}
-	return strings.Join(q, "")
+	return strings.Join(words, "")
 }
 
 // namedObject reports whether res is a declared name for a JSON object
@@ -440,7 +456,7 @@ func (c *checker) pointee(ft *ast.FuncType, e ast.Expr) *types.Var {
 		return nil
 	}
 	v, ok := c.pass.TypesInfo.Uses[id].(*types.Var)
-	if !ok || v.Parent() != c.pass.TypesInfo.Scopes[ft] {
+	if !ok || v.Kind() != types.ParamVar || v.Parent() != c.pass.TypesInfo.Scopes[ft] {
 		return nil
 	}
 	if _, ptr := v.Type().(*types.Pointer); !ptr {
@@ -623,9 +639,11 @@ func (f funcBody) returns(pos, n int) (vals []anyValue, nils, known bool) {
 			case len(r.Results) == n && f.c.pass.TypesInfo.Types[r.Results[pos]].IsNil():
 				nils = true
 			case len(r.Results) == n:
-				vals = append(vals, f.valueOf(r.Results[pos], 0))
+				v := f.valueOf(r.Results[pos], 0)
+				v.expr = ast.Unparen(r.Results[pos])
+				vals = append(vals, v)
 			case len(r.Results) == 1 && n > 1:
-				vals = append(vals, anyValue{origin: passed})
+				vals = append(vals, anyValue{origin: passed, expr: ast.Unparen(r.Results[0]), at: pos})
 			default:
 				known = false
 			}
@@ -662,9 +680,9 @@ func (f funcBody) valueOf(e ast.Expr, depth int) anyValue {
 			return anyValue{origin: passed}
 		}
 		if inside(f.body, v.Pos()) {
-			return f.local(v, depth)
+			return f.local(v, e, depth)
 		}
-		if v.Parent() == c.pass.TypesInfo.Scopes[f.ft] && !f.inspected(v) {
+		if v.Kind() == types.ParamVar && v.Parent() == c.pass.TypesInfo.Scopes[f.ft] && !f.inspected(v) {
 			if _, ok := types.Unalias(t).(*types.Interface); ok {
 				return anyValue{origin: param, name: v.Name()}
 			}
@@ -682,12 +700,11 @@ type builder struct {
 	keys   []string
 	chunks [][]ast.Expr
 	kind   string
-	// cond are keys set in a nested block, so on some paths; nulls keys
-	// set to nil; funcs and typeName as anyValue's funcs and, for schema,
+	// maybe are keys set on some paths only; nulls keys set to nil; funcs and typeName as anyValue's funcs and, for schema,
 	// the constant value of the key "type".
-	cond, nulls []string
-	funcs       bool
-	typeName    string
+	maybe, nulls []string
+	funcs        bool
+	typeName     string
 }
 
 // literal adds lit's keys and elements.
@@ -768,7 +785,7 @@ func (b *builder) value(f funcBody, depth int) anyValue {
 	case b.passed, len(b.keys) == 0 && len(b.chunks) == 0:
 		return anyValue{origin: passed}
 	case len(b.chunks) == 0:
-		v := anyValue{origin: shaped, keys: unique(b.keys), maybe: b.sometimes(), nulls: b.nulls, funcs: b.funcs, schema: b.schema()}
+		v := anyValue{origin: shaped, keys: unique(b.keys), maybe: b.maybe, nulls: b.nulls, funcs: b.funcs, schema: b.schema()}
 		if slices.Contains(b.keys, "apiVersion") {
 			v.kind = b.kind
 		}
@@ -785,10 +802,10 @@ func (b *builder) value(f funcBody, depth int) anyValue {
 			vals = append(vals, f.valueOf(e, depth+1))
 		}
 	}
-	switch v, how := verdict(vals); how {
+	switch _, how := verdict(vals); how {
 	case shaped:
 		if !slices.ContainsFunc(vals, func(v anyValue) bool { return v.origin != shaped }) {
-			return v
+			return join(vals)
 		}
 	case typed:
 		// A []any of one type is still []any for a ...any parameter:
@@ -800,17 +817,6 @@ func (b *builder) value(f funcBody, depth int) anyValue {
 		}
 	}
 	return anyValue{origin: passed}
-}
-
-// sometimes are the keys set only in a nested block.
-func (b *builder) sometimes() []string {
-	always := slices.Clone(b.keys)
-	for _, k := range b.cond {
-		if i := slices.Index(always, k); i >= 0 {
-			always = slices.Delete(always, i, i+1)
-		}
-	}
-	return slices.DeleteFunc(unique(b.cond), func(k string) bool { return slices.Contains(always, k) })
 }
 
 // unique is s without repeats, in order.
@@ -844,8 +850,9 @@ func (c *checker) keyValues(ch []ast.Expr) bool {
 // every write to it there: its initialiser and assignments, append's
 // arguments, index assignments' keys and values. Its address taken, or v
 // passed to a call other than append, makes it passed: the callee may
-// fill it.
-func (f funcBody) local(v *types.Var, depth int) anyValue {
+// fill it. use is where v is handed on, and tells which keys every path
+// there has set.
+func (f funcBody) local(v *types.Var, use *ast.Ident, depth int) anyValue {
 	c := f.c
 	info := c.pass.TypesInfo
 	is := func(e ast.Expr) bool {
@@ -893,13 +900,9 @@ func (f funcBody) local(v *types.Var, depth int) anyValue {
 					b.passed = true
 				case isIndexOf(l, is):
 					k := l.(*ast.IndexExpr).Index
-					had := len(b.keys)
 					b.key(c, k)
 					if rhs != nil {
 						b.entry(c, k, rhs)
-					}
-					if len(b.keys) > had && !slices.Contains(f.body.List, ast.Stmt(n)) {
-						b.cond = append(b.cond, b.keys[had])
 					}
 				}
 			}
@@ -921,6 +924,10 @@ func (f funcBody) local(v *types.Var, depth int) anyValue {
 		}
 		return true
 	})
+	if len(b.keys) > 0 {
+		always := f.keysAt(v, use)
+		b.maybe = slices.DeleteFunc(unique(b.keys), func(k string) bool { return slices.Contains(always, k) })
+	}
 	return b.value(f, depth)
 }
 

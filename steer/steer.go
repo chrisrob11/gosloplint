@@ -14,7 +14,8 @@
 //   - returns-any-shape: such a result built as a map under constant keys,
 //     or a slice of such maps, outside test files: a struct with json tags,
 //     or a Kubernetes kind's typed struct. Not when a call hands it to a
-//     slot of its own map type.
+//     slot of its own map type, when code asserts it back to a map, or when
+//     a return hands back a map whose keys cannot be read.
 //   - returns-any-pairs: a []any of constant string keys and values, slog's
 //     arguments: []slog.Attr.
 //   - returns-interface: an unexported interface with one implementation,

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/cfg"
 
 	"github.com/chrisrob11/gosloplint/internal/camel"
 	"github.com/chrisrob11/gosloplint/internal/header"
@@ -76,6 +77,10 @@ type checker struct {
 	soles map[*types.Named]types.Type
 	// decls are the package's function declarations; nil until read.
 	decls map[*types.Func]*ast.FuncDecl
+	// graphs caches each body's control flow graph; maps is where the
+	// package's maps held as an any go, nil until read.
+	graphs map[*ast.BlockStmt]*cfg.CFG
+	maps   *mapFlow
 }
 
 // resultCtx is the function whose results the return checks read: its

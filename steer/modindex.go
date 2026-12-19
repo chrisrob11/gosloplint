@@ -20,8 +20,9 @@ import (
 // the paths its files import, the method names of each receiver type,
 // the types its struct types embed, as import path and name, and in names
 // every package-qualified name and selector its files read: "path.Name"
-// for an import's, with inInterface before it in an interface type, and
-// ".Name" for any.
+// for an import's, with inInterface before it in an interface type,
+// ".Name" for any, and asMap and the name of a field or parameter asserted to
+// a map[string]any outside the tests.
 type modPkg struct {
 	dir, name string
 	imports   map[string]bool
@@ -102,6 +103,9 @@ func readModule(root string) []*modPkg {
 			out = append(out, pkg)
 		}
 		pkg.add(f)
+		if !strings.HasSuffix(p, "_test.go") {
+			pkg.addMapReads(f)
+		}
 		return nil
 	})
 	return out
@@ -158,6 +162,55 @@ func (p *modPkg) add(f *ast.File) {
 			})
 		}
 	}
+}
+
+// asMap goes before the name of a field f asserted to a map,
+// x.f.(map[string]any), and before that of a function asserting its
+// parameter i, as mapParam spells it.
+const asMap = "as map "
+
+func mapParam(fn string, i int) string { return fn + " " + strconv.Itoa(i) }
+
+func (p *modPkg) addMapReads(f *ast.File) {
+	for _, decl := range f.Decls {
+		params := map[string]string{}
+		if fd, ok := decl.(*ast.FuncDecl); ok {
+			i := 0
+			for _, field := range fd.Type.Params.List {
+				for _, name := range field.Names {
+					params[name.Name] = mapParam(funcName(fd), i)
+					i++
+				}
+			}
+		}
+		for n := range ast.Preorder(decl) {
+			ta, ok := n.(*ast.TypeAssertExpr)
+			if !ok {
+				continue
+			}
+			if t, ok := ta.Type.(*ast.MapType); !ok || identName(t.Key) != "string" || !anyName(t.Value) {
+				continue
+			}
+			if sel, ok := ta.X.(*ast.SelectorExpr); ok {
+				p.names[asMap+sel.Sel.Name] = true
+			} else if param := params[identName(ta.X)]; param != "" {
+				p.names[asMap+param] = true
+			}
+		}
+	}
+}
+
+// anyName reports whether e spells any or interface{}.
+func anyName(e ast.Expr) bool {
+	it, ok := e.(*ast.InterfaceType)
+	return identName(e) == "any" || ok && len(it.Methods.List) == 0
+}
+
+func identName(e ast.Expr) string {
+	if id, ok := e.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
 }
 
 func (p *modPkg) addEmbeds(st *ast.StructType, local map[string]string) {
