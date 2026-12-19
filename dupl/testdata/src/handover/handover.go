@@ -77,7 +77,7 @@ func runKimi(lines []string) (string, error) {
 }
 
 func runDevin(lines []string) (string, error) {
-	var g gate // want `; return a pointer to g, which later statements of the caller read: its type must not be copied once used; return count, which later statements of the caller read, by pointer if the function literal in these lines that uses it can still run then: a copy would leave the two apart$`
+	var g gate // want `; return a pointer to g, which later statements of the caller read: its type must not be copied once used; return count too, by pointer if the function literal here that uses it can still run after these lines$`
 	count := 0
 	onLine := func(s string) {
 		if g.open.Load() && strings.TrimSpace(s) != "" {
@@ -123,7 +123,7 @@ func (c *conn) subscribe(ids map[string]int, id string) error {
 }
 
 func (c *conn) unsubscribe(ids map[string]int, id string) error {
-	if id = strings.TrimSpace(id); id == "" { // want `; the returns at lines \d+ and \d+ must still end each caller, so also return what is returned there and a bool each caller checks; return id, which`
+	if id = strings.TrimSpace(id); id == "" { // want `; the returns at lines \d+ and \d+ must still end each caller, so return what is returned there too, and a bool each caller checks; return id and n, which`
 		return c.replyError("no session")
 	}
 	n, ok := ids[id]
@@ -154,7 +154,7 @@ func printAliases(w io.Writer, ids []string, all bool) error {
 }
 
 func printAccounts(w io.Writer, ids []string, all bool) error {
-	names := append([]string(nil), ids...) // want `; the return at line \d+ must still end each caller, so also return what is returned there and a bool each caller checks; return names, which`
+	names := append([]string(nil), ids...) // want `; the return at line \d+ must still end each caller, so return what is returned there too, and a bool each caller checks; return names, which`
 	sort.Strings(names)
 	if all || len(names) == 0 {
 		_, err := fmt.Fprintln(w, "every alias", len(names), strings.Join(names, ", "))
@@ -194,7 +194,7 @@ func (s services) redeemSlack(w io.Writer, tokens []string) int {
 }
 
 func (s services) redeemDing(w io.Writer, tokens []string) int {
-	if s.ding == nil { // want `; leave the nil test of .ding. \(line \d+\) in each copy unless both are of one type: a nil pointer passed as an interface is not nil$`
+	if s.ding == nil { // want `; test s.ding for nil in each caller and pass the answer, reading its fields only where it is not nil$`
 		fmt.Fprintln(w, "not configured")
 		return 0
 	}
@@ -229,7 +229,7 @@ func cellBody(attrs []attr, n int) string {
 	if n > 3 {
 		b.Grow(n)
 	}
-	for i, a := range attrs { // want `: move the shared statements into one function both call; pass a pointer to b, whose type must not be copied once used$`
+	for i, a := range attrs { // want `: move the shared statements into one function both call; pass a pointer to b, which these lines change in place$`
 		if a.name == "" || len(a.value) > 100*i {
 			continue
 		}

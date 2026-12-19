@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"go/ast"
 	"go/token"
+	"go/types"
 )
 
 // Span is one side of a clone: lines Start to End of declaration Decl, the
@@ -22,6 +23,9 @@ type Span struct {
 	stmts []ast.Stmt
 	at    int
 	block []ast.Stmt
+	// info is what the type checker says of the run's package, pkg.
+	info *types.Info
+	pkg  string
 }
 
 // sameBlock reports whether s and t are runs of one statement list.

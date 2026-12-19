@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,7 +25,7 @@ func (d *Detector) extend(c *Clone, a, b *run) {
 		na.stmts, nb.stmts = append(slices.Clone(a.stmts), c.A.block[i]), append(slices.Clone(b.stmts), c.B.block[j])
 		wa, wb := c.A, c.B
 		wa.End, wb.End = d.line(c.A.block[i].End()), d.line(c.B.block[j].End())
-		if wa.overlaps(wb) || len(differences(na, nb)) > len(differences(*a, *b)) {
+		if wa.overlaps(wb) || compare(na, nb).size() > compare(*a, *b).size() {
 			return
 		}
 		*a, *b, c.A, c.B = na, nb, wa, wb
@@ -47,6 +48,9 @@ type advice struct {
 // body.
 type run struct {
 	fset  *token.FileSet
+	info  *types.Info
+	pkg   string // the import path of its package
+	funcs decls
 	fd    *ast.FuncDecl
 	ft    *ast.FuncType
 	body  *ast.BlockStmt
@@ -56,7 +60,7 @@ type run struct {
 // newRun is the side s of a clone, its statements those of its block that
 // its lines cover, the runs folded into it and what lies between them.
 func (d *Detector) newRun(s Span) run {
-	r := run{fset: d.fset, fd: s.fd, ft: s.fd.Type, body: s.fd.Body}
+	r := run{fset: d.fset, info: s.info, pkg: s.pkg, funcs: d.funcs, fd: s.fd, ft: s.fd.Type, body: s.fd.Body}
 	for _, st := range s.block {
 		if d.line(st.Pos()) >= s.Start && d.line(st.End()) <= s.End {
 			r.stmts = append(r.stmts, st)
@@ -226,7 +230,7 @@ func (d *Detector) advise(c *Clone) bool {
 		return true
 	}
 	d.extend(c, &a, &b)
-	if !d.worth(a, b) && !d.narrow(c, &a, &b) {
+	if !shares(a, b) && !d.narrow(c, &a, &b) {
 		return false
 	}
 	for i := range c.more {
@@ -245,30 +249,32 @@ func (d *Detector) advise(c *Clone) bool {
 		c.advice.notes = append(c.advice.notes, fmt.Sprintf("call recover (line %d) in each deferred function and pass "+
 			"its result in, as it returns nil in a function that one calls", b.line(n.Pos())))
 	}
-	follows := !a.ends(false) || !b.ends(false)
-	if follows {
-		c.advice.notes = append(c.advice.notes, b.exits()...)
+	p := planFor(a, b)
+	if rest && len(p.shared)+len(p.pointers) > 0 {
+		// A deferred cleanup of what the rest of the caller adds to: the
+		// func's copy would hide it from the cleanup.
+		return false
 	}
-	if names := b.results(follows); len(names) > 0 && rest {
-		if slices.ContainsFunc(names, func(n string) bool { return b.sharedWithLiteral(n, true) }) {
-			// A deferred cleanup of what the rest of the caller adds to: the
-			// func's copy would hide it from the cleanup.
-			return false
-		}
-		c.advice.notes = append(c.advice.notes, "pass "+list(names)+" to that func, which reads what these lines set")
-	} else if len(names) > 0 {
-		c.advice.notes = append(c.advice.notes, d.giveBack(b, names))
+	if !rest && !p.worth(true) {
+		return false // the part a defer leaves
 	}
-	if note := d.takes(b); note != "" {
-		c.advice.notes = append(c.advice.notes, note)
-	}
-	places := differences(a, b)
-	if len(places) == 1 && places[0].kind == call {
-		c.advice.oneCall = &places[0]
-	} else if note := drift(places); note != "" {
+	c.advice.notes = append(c.advice.notes, p.notes(rest)...)
+	if len(p.places) == 1 && p.places[0].kind == call && p.places[0].note == "" {
+		c.advice.oneCall = &p.places[0]
+	} else if note := p.drift(); note != "" {
 		c.advice.notes = append(c.advice.notes, note)
 	}
 	return true
+}
+
+// shares reports whether one function can take a and b (see plan.worth).
+// Where a defer will cut them, what they need back is judged of the part.
+func shares(a, b run) bool {
+	p := planFor(a, b)
+	if _, first := b.early(); first != nil && (!a.ends(true) || !b.ends(true)) {
+		return p.worth(false)
+	}
+	return p.worth(true)
 }
 
 // cut is the fix of a run whose defer, first, has statements after it that
@@ -315,7 +321,7 @@ func (d *Detector) cut(c *Clone, a, b *run, at []int, first *ast.DeferStmt) (fix
 	}
 	a.stmts, b.stmts = a.stmts[lo:hi], b.stmts[lo:hi]
 	return fmt.Sprintf("move lines %d-%d into one function both call, and leave %s in each copy: in a shared function "+
-		"it would run when that function returns, before the statements that need it",
+		"it would run on return, before the statements that need it",
 		b.line(b.stmts[0].Pos()), b.line(b.stmts[len(b.stmts)-1].End()), text), false
 }
 
@@ -331,35 +337,41 @@ func bareRecover(stmts []ast.Stmt) ast.Node {
 	return found
 }
 
-// exits are the notes for the ways r leaves its function or a loop around
-// r early, which a function r moves to cannot do for its caller. A return
-// of an error that is not nil there is not one: a caller checks the error it
-// gets back.
-func (r run) exits() []string {
-	var out []string
-	var lines []string
-	values := false
+// returned is what the returns of r that must end its caller too are: their
+// lines, and how many results the caller needs back for them: none of one
+// it can write itself, the same literal at each. A return of an error that
+// is not nil there is not one, as a caller checks the error it gets back;
+// given is set when one of the others gives such a result.
+func (r run) returned() (lines []string, values int, given bool) {
+	var first *ast.ReturnStmt
+	back := map[int]bool{}
 	own(r.stmts, func(n ast.Node) {
-		if x, ok := n.(*ast.ReturnStmt); ok && !r.fails(x) {
-			lines = append(lines, strconv.Itoa(r.line(x.Pos())))
-			values = values || len(x.Results) > 0
+		x, ok := n.(*ast.ReturnStmt)
+		if !ok {
+			return
+		}
+		if r.fails(x) {
+			back[len(x.Results)-1] = true
+			return
+		}
+		if first == nil {
+			first = x
+		}
+		lines = append(lines, strconv.Itoa(r.line(x.Pos())))
+		for i, e := range x.Results {
+			if !isConstant(e) || len(first.Results) <= i || source(r.fset, first.Results[i]) != source(r.fset, e) {
+				back[i], given = true, true
+			}
 		}
 	})
-	if len(lines) > 0 {
-		at, back := "return at line "+lines[0], "a bool each caller checks"
-		if len(lines) > 1 {
-			at = "returns at lines " + list(lines)
-		}
-		if values {
-			back = "what is returned there and " + back
-		}
-		out = append(out, "the "+at+" must still end each caller, so also return "+back)
-	}
-	if b := r.jump(); b != nil {
-		out = append(out, fmt.Sprintf("the %s at line %d must stay in each caller, so return a bool that says when to",
-			b.Tok, r.line(b.Pos())))
-	}
-	return out
+	return lines, len(back), given
+}
+
+// isConstant reports whether e is a literal, nil, true or false.
+func isConstant(e ast.Expr) bool {
+	_, lit := e.(*ast.BasicLit)
+	zero, ok := e.(*ast.CompositeLit)
+	return lit || ok && len(zero.Elts) == 0 || isIdent(e, "nil") || isIdent(e, "true") || isIdent(e, "false")
 }
 
 // fails reports whether ret returns an error its function declares, one
@@ -444,15 +456,16 @@ func assigns(n ast.Node, name string, end token.Pos) bool {
 	return found
 }
 
-// jump is a break, continue or goto of r to a statement outside r.
-func (r run) jump() *ast.BranchStmt {
+// jumps are the break, continue, goto and fallthrough statements of r to a
+// statement outside r.
+func (r run) jumps() []*ast.BranchStmt {
 	labels := map[string]bool{}
 	own(r.stmts, func(n ast.Node) {
 		if l, ok := n.(*ast.LabeledStmt); ok {
 			labels[l.Label.Name] = true
 		}
 	})
-	var found *ast.BranchStmt
+	var out []*ast.BranchStmt
 	var walk func(n ast.Node, loop, breaks bool)
 	walk = func(n ast.Node, loop, breaks bool) {
 		ast.Inspect(n, func(x ast.Node) bool {
@@ -469,152 +482,40 @@ func (r run) jump() *ast.BranchStmt {
 				walk(x, loop, true)
 				return false
 			case *ast.BranchStmt:
-				out := x.Label != nil && !labels[x.Label.Name] ||
-					x.Label == nil && (x.Tok == token.CONTINUE && !loop || x.Tok == token.BREAK && !breaks)
-				if out && found == nil {
-					found = x
+				switch {
+				case x.Label != nil && !labels[x.Label.Name],
+					x.Label == nil && (x.Tok == token.CONTINUE && !loop || x.Tok == token.BREAK && !breaks),
+					x.Tok == token.FALLTHROUGH && slices.Contains(r.stmts, ast.Stmt(x)):
+					out = append(out, x)
 				}
 			}
 			return true
 		})
 	}
 	walk(&ast.BlockStmt{List: r.stmts}, false, false)
-	return found
-}
-
-// results are the variables r sets that its function reads after r, when
-// follows is set, and those of the functions around it.
-func (r run) results(follows bool) []string {
-	set, here := map[string]bool{}, map[string]bool{}
-	for _, s := range r.stmts {
-		for _, name := range declares(s) {
-			set[name], here[name] = true, true
-		}
-	}
-	own(r.stmts, func(n ast.Node) {
-		switch n := n.(type) {
-		case *ast.AssignStmt:
-			if n.Tok != token.DEFINE {
-				for _, e := range n.Lhs {
-					set[identName(e)] = true
-				}
-			}
-		case *ast.IncDecStmt:
-			set[identName(n.X)] = true
-		}
-	})
-	inner := declared(r.stmts)
-	read := map[string]bool{}
-	if follows {
-		read = r.readAfter()
-	}
-	if r.body != r.fd.Body {
-		mine := locals(&ast.FuncDecl{Type: r.ft, Body: r.body})
-		for name := range locals(r.fd) {
-			// Set in a function literal, but a variable of the function
-			// around it.
-			read[name] = read[name] || !mine[name]
-		}
-	}
-	var out []string
-	for name := range set {
-		if name != "" && name != "_" && (here[name] || !inner[name]) && read[name] {
-			out = append(out, name)
-		}
-	}
-	slices.Sort(out)
 	return out
 }
 
 // declares are the names s, a statement of a block, declares in the block.
-func declares(s ast.Stmt) []string {
-	var out []string
+func declares(s ast.Stmt) []*ast.Ident {
+	var out []*ast.Ident
 	switch s := s.(type) {
 	case *ast.AssignStmt:
 		if s.Tok == token.DEFINE {
 			for _, e := range s.Lhs {
-				out = append(out, identName(e))
+				if id, ok := e.(*ast.Ident); ok {
+					out = append(out, id)
+				}
 			}
 		}
 	case *ast.DeclStmt:
 		if gd, ok := s.Decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
 			for _, sp := range gd.Specs {
-				for _, n := range sp.(*ast.ValueSpec).Names {
-					out = append(out, n.Name)
-				}
+				out = append(out, sp.(*ast.ValueSpec).Names...)
 			}
 		}
 	}
 	return out
-}
-
-// readAfter are the names r's function reads after r before writing them.
-func (r run) readAfter() map[string]bool {
-	end := r.stmts[len(r.stmts)-1].End()
-	written, read := map[string]bool{}, map[string]bool{}
-	skip := map[*ast.Ident]bool{}
-	ast.Inspect(r.body, func(n ast.Node) bool {
-		if n == nil || n.End() <= end {
-			return false
-		}
-		switch n := n.(type) {
-		case *ast.SelectorExpr:
-			skip[n.Sel] = true
-		case *ast.KeyValueExpr:
-			if id, ok := n.Key.(*ast.Ident); ok {
-				skip[id] = true
-			}
-		case *ast.AssignStmt:
-			if n.Pos() < end || n.Tok != token.ASSIGN && n.Tok != token.DEFINE {
-				break
-			}
-			for _, e := range n.Rhs {
-				ast.Inspect(e, func(x ast.Node) bool {
-					if s, ok := x.(*ast.SelectorExpr); ok {
-						skip[s.Sel] = true
-					}
-					if id, ok := x.(*ast.Ident); ok && !skip[id] && !written[id.Name] {
-						read[id.Name] = true
-					}
-					return true
-				})
-			}
-			for _, e := range n.Lhs {
-				if id, ok := e.(*ast.Ident); ok {
-					skip[id], written[id.Name] = true, written[id.Name] || !read[id.Name]
-				}
-			}
-		case *ast.ReturnStmt:
-			if n.Pos() >= end && len(n.Results) == 0 && r.ft.Results != nil {
-				for _, f := range r.ft.Results.List {
-					for _, id := range f.Names {
-						read[id.Name] = read[id.Name] || !written[id.Name]
-					}
-				}
-			}
-		case *ast.Ident:
-			if n.Pos() >= end && !skip[n] && !written[n.Name] {
-				read[n.Name] = true
-			}
-		}
-		return true
-	})
-	return read
-}
-
-// maxNamed is how many names or differences a message spells out.
-const maxNamed = 3
-
-// list joins names, the first maxNamed of them.
-func list(names []string) string {
-	switch n := len(names); {
-	case n == 1:
-		return names[0]
-	case n > maxNamed:
-		return strings.Join(names[:maxNamed], ", ") + fmt.Sprintf(" and %d more", n-maxNamed)
-	default:
-		return strings.Join(names[:n-1], ", ") + " and " + names[n-1]
-	}
 }
 
 // brief is s on one line, cut to what a message can hold.

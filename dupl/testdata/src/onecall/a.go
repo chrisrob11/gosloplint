@@ -36,7 +36,7 @@ func (h *handler) update(w *[]string, idx int, name string) {
 }
 
 func (h *handler) remove(w *[]string, idx int) {
-	h.mu.Lock() // want `lines 39-50 duplicate lines 23-34 of a.go \(handler.update\), but for one call, normalizeNames here and normalizeProviders there: a near-copy that differs in one call is where a mismatch hides, so check each copy calls the one it needs, then move lines 41-50 into one function both call, and leave .defer h.mu.Unlock\(\). \(line 40\) in each copy: in a shared function it would run when that function returns, before the statements that need it; the returns at lines 44 and 49 must still end each caller, so also return a bool each caller checks; return cfg, which later statements of the caller read; if both are right, pass that call in as a func, generic over its result where the two return different types$`
+	h.mu.Lock() // want `lines 39-50 duplicate lines 23-34 of a.go \(handler.update\), but for one call, normalizeNames here and normalizeProviders there: check that each copy calls the one it needs, as a mismatch hides in a near-copy, then move lines 41-50 into one function both call, and leave .defer h.mu.Unlock\(\). \(line 40\) in each copy: in a shared function it would run on return, before the statements that need it; the returns at lines 44 and 49 must still end each caller, so return a bool each caller checks; return cfg, which later statements of the caller read; if both are right, pass that call in as a func$`
 	defer h.mu.Unlock()
 	cfg, err := load(h.path)
 	if err != nil {

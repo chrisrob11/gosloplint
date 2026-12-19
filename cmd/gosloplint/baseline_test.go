@@ -14,7 +14,7 @@ import (
 func TestBaselineWritesThenFilters(t *testing.T) {
 	bin := build(t)
 	module(t)
-	write(t, "b/b2.go", "package b\n\nfunc Third(in input) (int, error) {\n"+body)
+	write(t, "b/b2.go", "package b\n\nfunc Third(x, y, z int) (int, error) {\n"+body)
 	// b loads twice, with and without its test file; its count is one.
 	write(t, "b/b_test.go", "package b\n")
 	var out, errOut bytes.Buffer
@@ -42,7 +42,7 @@ func TestBaselineWritesThenFilters(t *testing.T) {
 		t.Errorf("at the baseline = %d, %q, want 0 and nothing", r.code, r.out)
 	}
 
-	write(t, "b/b2.go", "package b\n\nfunc Third(in input) (int, error) {\n"+body+"\nfunc Fourth(in input) (int, error) {\n"+body)
+	write(t, "b/b2.go", "package b\n\nfunc Third(x, y, z int) (int, error) {\n"+body+"\nfunc Fourth(x, y, z int) (int, error) {\n"+body)
 	r := run(t, bin, "-baseline", "bl.json", "./...")
 	if r.code != 3 || strings.Count(r.out, "duplicate lines 8-20 of b.go (Second)") != 2 || strings.Count(r.out, "(2 dupl findings in this package, over its baseline of 1)") != 2 || strings.Contains(r.out, "fileplace") {
 		t.Errorf("over the baseline = %d, %q, want b's two dupl findings, each copy against the first, noted, and nothing else: b2.go is still b's one tiny file", r.code, r.out)
@@ -55,7 +55,7 @@ func TestBaselineWritesThenFilters(t *testing.T) {
 func TestBaselineTakesTheAnalyzerFlags(t *testing.T) {
 	bin := build(t)
 	module(t)
-	write(t, "b/b2.go", "package b\n\nfunc Third(in input) (int, error) {\n"+body)
+	write(t, "b/b2.go", "package b\n\nfunc Third(x, y, z int) (int, error) {\n"+body)
 	if r := run(t, bin, "baseline", "-dupl.min-nodes", "1000", "./..."); r.code != 0 {
 		t.Fatalf("baseline -dupl.min-nodes 1000 = %d: %s", r.code, r.out)
 	}

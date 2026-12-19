@@ -126,18 +126,15 @@ func (c Clone) Message(file, check string) string {
 		fix += "; " + strings.Join(c.advice.notes, "; ")
 	}
 	if p := c.advice.oneCall; p != nil {
-		return prefix + lines + ", but for one call, " + p.here + " here and " + p.there + " there: a near-copy that differs in " +
-			"one call is where a mismatch hides, so check each copy calls the one it needs, then " + fix + "; if both are right, pass that call in as a func" + returning
+		one := p.here + " here and " + p.there + " there"
+		if p.here == p.there {
+			one = "as each copy has its own " + p.here
+		}
+		return prefix + lines + ", but for one call, " + one + ": check that each copy " +
+			"calls the one it needs, as a mismatch hides in a near-copy, then " + fix + "; if both are right, pass that call in as a func" + p.returning()
 	}
 	return prefix + lines + ": " + fix
 }
-
-// shareable reports whether a function can read the values c's copies do.
-// It can not when they read two fields or more of values of two declared
-// types, as an int and a float histogram's builders or a StatefulSet's and a
-// DaemonSet's diff do: sharing them needs an interface of getters or
-// generics over fields Go has not got.
-func (c Clone) shareable() bool { return !c.diff.overTypes() }
 
 // perType reports whether c's copies are one short step written once per
 // type: perTypeLines or fewer, in functions whose signatures name

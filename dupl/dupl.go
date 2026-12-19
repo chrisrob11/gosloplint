@@ -100,7 +100,7 @@ func run(pass *analysis.Pass, cfg clone.Config) {
 	d := clone.NewDetector(pass.Fset, cfg)
 	for _, f := range pass.Files {
 		if cfg.Includes(pass.Pkg.Path(), pass.Fset.File(f.Pos()).Name()) {
-			d.Add(f)
+			d.Add(f, pass.Pkg.Path(), pass.TypesInfo)
 		}
 	}
 	for _, c := range d.Clones() {

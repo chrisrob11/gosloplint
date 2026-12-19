@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"hash/fnv"
 	"slices"
 	"strings"
@@ -45,10 +46,7 @@ type Detector struct {
 	cfg    Config
 	byHash map[uint64][]Span
 	group  func(file string) string
-	// methods are the methods the files declare, and fields the types of
-	// each struct's fields, as written; both by directory and name.
-	methods map[string]bool
-	fields  map[string][]string
+	funcs  decls
 }
 
 // GroupBy sets the groups Clones prefers when it picks the copy a later
@@ -61,24 +59,29 @@ func (d *Detector) GroupBy(group func(file string) string) {
 // NewDetector returns a Detector reading positions from fset, with cfg's
 // minimums.
 func NewDetector(fset *token.FileSet, cfg Config) *Detector {
-	return &Detector{fset: fset, cfg: cfg, byHash: map[uint64][]Span{}, methods: map[string]bool{}, fields: map[string][]string{}}
+	return &Detector{fset: fset, cfg: cfg, byHash: map[uint64][]Span{}, funcs: decls{}}
 }
 
-// Add reads the function bodies of f. A generated file is skipped; which
+// Add reads the function bodies of f, a file of package pkg that info holds
+// the types of; what info leaves out is compared by its spelling. A generated file is skipped; which
 // files to add is otherwise the caller's choice (Config.Includes, and
 // header.Forked for a fork of the standard library).
-func (d *Detector) Add(f *ast.File) {
+func (d *Detector) Add(f *ast.File, pkg string, info *types.Info) {
 	if header.Generated(f, d.fset.Position(f.Package).Filename) {
 		return
 	}
-	d.declare(f)
 	for _, decl := range f.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
 		if !ok || fd.Body == nil || exempt(fd) {
 			continue
 		}
 		name := declName(fd)
-		eachStmtList(fd.Body, func(list []ast.Stmt) { d.windows(fd, name, list) })
+		if fd.Recv == nil {
+			d.funcs[pkg+"."+name] = Span{fd: fd, pkg: pkg, info: info}
+		}
+		eachStmtList(fd.Body, func(list []ast.Stmt) {
+			d.windows(Span{Decl: name, fn: fd.Pos(), fd: fd, block: list, pkg: pkg, info: info})
+		})
 	}
 }
 
@@ -127,7 +130,7 @@ func (d *Detector) Clones() []Clone {
 			out[k].A, out[k].B = a, b
 		}
 	}
-	out = slices.DeleteFunc(out, func(c Clone) bool { return !c.shareable() || c.perType(d.fset) || c.deliberate() })
+	out = slices.DeleteFunc(out, func(c Clone) bool { return c.perType(d.fset) || c.deliberate() })
 	kept := out[:0]
 	for _, c := range out {
 		c.settleMore()
@@ -174,12 +177,13 @@ func (d *Detector) earliest(before []Span, b Span) int {
 	return first
 }
 
-// windows records, for each statement of list, the shortest run starting
+// windows records, for each statement of in's block, the shortest run starting
 // there that reaches both minimums. A run whose every statement is a bare
 // call or a guarded one is recorded by its literal values and the names it
 // calls as well as its shape: two flag blocks match only when they register
 // the same flags.
-func (d *Detector) windows(fd *ast.FuncDecl, decl string, list []ast.Stmt) {
+func (d *Detector) windows(in Span) {
+	fd, list := in.fd, in.block
 	minNodes, minStmts := d.cfg.minNodes(), d.cfg.minStatements()
 	if len(list) > 0 && list[0] == fd.Body.List[0] && delegation(list, minNodes) {
 		return
@@ -211,11 +215,10 @@ func (d *Detector) windows(fd *ast.FuncDecl, decl string, list []ast.Stmt) {
 				}
 			}
 			start := d.fset.Position(list[i].Pos())
-			span := Span{
-				File: start.Filename, Decl: decl, Pos: list[i].Pos(), Start: start.Line, End: d.fset.Position(list[j].End()).Line,
-				fn: fd.Pos(), list: j-i+1 >= minUniform && !slices.ContainsFunc(sums[i:j+1], func(s uint64) bool { return s != sums[i] }),
-				fd: fd, stmts: list[i : j+1], at: i, block: list,
-			}
+			span := in
+			span.File, span.Pos, span.Start, span.End = start.Filename, list[i].Pos(), start.Line, d.fset.Position(list[j].End()).Line
+			span.list = j-i+1 >= minUniform && !slices.ContainsFunc(sums[i:j+1], func(s uint64) bool { return s != sums[i] })
+			span.stmts, span.at = list[i:j+1], i
 			k := h.Sum64()
 			d.byHash[k] = append(d.byHash[k], span)
 			break
