@@ -24,9 +24,9 @@ Reported:
   each returns its own, and no slice, array or map of the package holds
   the interface, a type parameter on it.
 - `returns-any-nil`: such a result where every value returned is `nil` or
-  one concrete type, when some caller type-asserts or type-switches the
-  result, directly or through the local it is assigned to: `*T`, `nil` for
-  none, removes that assertion. When every value is what a pointer
+  one concrete type, when some caller outside the tests type-asserts or
+  type-switches the result, directly or through the local it is assigned to:
+  `*T`, `nil` for none, removes that assertion. When every value is what a pointer
   parameter points to (`NullInt(i *int)` returning `*i`), the fix named is
   to pass the pointer and delete the function. Not reported otherwise: a
   value that only goes into SQL arguments, a JSON map or a `%v` gains
@@ -43,7 +43,9 @@ Reported:
   `m["name"] = name`), or a slice of such maps, outside test files. The
   keys are a struct's fields. The message says what the struct must keep of
   the map, naming each key: one not set on every path needs a pointer field
-  with `omitempty`, and one set to `nil` a pointer without it. A map with an
+  with `omitempty`, and one set to `nil` a pointer without it. Where the map
+  has one key and every call of the unexported builder indexes it at once
+  (`logIDFrom(resp)["log_id"]`), the fix named is to return the value itself. A map with an
   `apiVersion` key and a constant `kind` is a Kubernetes object: in a module
   that imports `k8s.io/` packages, the fix named is the kind's typed struct
   from `k8s.io/api`. Not reported when one path sets a key to `nil` and
@@ -52,7 +54,10 @@ Reported:
   up by name); when the map is a JSON Schema (`"type": "string"` beside
   `description`, `enum`, `properties`, ...), an open vocabulary; or when the
   result is a declared name for a JSON object (`type object =
-  map[string]any`). Nor when the map is what an API
+  map[string]any`). Nor when the map is built by a func literal called where
+  it stands, a map literal with conditions; or goes into a slice or map
+  beside maps that other code decodes or builds, which the struct's type
+  would shut out. Nor when the map is what an API
   takes: the builder is exported, no code of its package outside the tests
   calls it, and the package's exported API holds that map type (an
   exported field such as `Event.Payload map[string]any`, a parameter of
@@ -102,7 +107,9 @@ Reported:
   caller puts its own; or a method of an interface in another package of the
   module takes or returns it (`UnitOfWork.Remotes() domain.Remotes`), which
   fakes of that interface implement. Its importers program against the interface, and returning the struct breaks
-  them.
+  them. When the interface is exported from a package other modules can
+  import, the message adds that a library keeps it: the swap breaks code no
+  search of this module shows.
 - `typed-nil`: a `return` handing a local variable declared with no value
   (`var e *MyErr`) to an interface result, when no statement on every path
   to it sets the variable. Where the variable is still nil, the interface
@@ -292,6 +299,11 @@ arguments is an adapter, not a second name. Not reported:
   external tests under an exported name, and a test helper may rename for
   readability.
 
+- a file that is the package's exported surface: four functions or more,
+  every one exported and one call of an unexported function or method of the
+  package, some with arguments of their own. The file lists what other code
+  may use, apart from the code itself.
+
 A doc comment does not exempt a forwarder.
 
 ## How to fix
@@ -479,6 +491,18 @@ func proxyPolicy(name string) *networkingv1.NetworkPolicy {
 obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(proxyPolicy(name))
 ```
 
+`returns-any-shape`, one key read at once by every caller: return the value.
+
+```go
+// Before
+func logIDFrom(resp *Resp) map[string]any { return map[string]any{"log_id": resp.Header.Get("x-logid")} }
+
+id, _ := logIDFrom(resp)["log_id"].(string)
+
+// After
+func logIDFrom(resp *Resp) string { return resp.Header.Get("x-logid") }
+```
+
 ### `returns-any-pairs`
 
 One misaligned pair in a `[]any` logs `!BADKEY` at run
@@ -577,6 +601,10 @@ func NewAuditLogger(q *db.Queries) AuditLogger { return &dbAuditLogger{q: q} }
 // After: dbAuditLogger is now the exported AuditLogger.
 func NewAuditLogger(q *db.Queries) *AuditLogger { return &AuditLogger{q: q} }
 ```
+
+In a library other modules import, keep the interface: turning it into a
+struct breaks every `var s mirror.Syncer` and fake outside, which is what the
+ignore should say. In an application's own package, nothing outside names it.
 
 ### `typed-nil`
 

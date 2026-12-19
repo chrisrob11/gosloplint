@@ -13,11 +13,11 @@ import (
 )
 
 func TestForwarders(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "forward", "forward/go_templates/testenv")
+	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "forward", "forward/go_templates/testenv", "surface")
 }
 
 func TestReturnChecks(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "fixture", "dictated", "events", "gen", "api", "example.com/hooks", "example.com/internal/worker")
+	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "fixture", "dictated", "events", "gen", "api", "example.com/hooks", "example.com/internal/worker", "example.com/mirror")
 }
 
 // TestImplementationsAcrossTheModule reads a module whose interfaces are
