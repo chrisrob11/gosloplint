@@ -42,8 +42,8 @@ Reported:
   (`map[string]any{"id": id, "kind": "user"}`, or a map filled by
   `m["name"] = name`), or a slice of such maps, outside test files. The
   keys are a struct's fields. The message says what the struct must keep of
-  the map: a key not set on every path needs a pointer field with
-  `omitempty`, and one set to `nil` a pointer without it. A map with an
+  the map, naming each key: one not set on every path needs a pointer field
+  with `omitempty`, and one set to `nil` a pointer without it. A map with an
   `apiVersion` key and a constant `kind` is a Kubernetes object: in a module
   that imports `k8s.io/` packages, the fix named is the kind's typed struct
   from `k8s.io/api`. Not reported when one path sets a key to `nil` and
@@ -80,7 +80,11 @@ Reported:
   when a caller in the package returns the result on as the interface with
   the error unread, where that typed nil would be made; when the concrete
   type is a decorator, a struct with one field of the interface
-  (`&countingReader{Reader: r}`); or when the function is a switch picking
+  (`&countingReader{Reader: r}`); when a sibling returns the interface too,
+  another function, or method of the same type, whose name of three words
+  or more is one word apart (`createToolObservation` and
+  `createAgentObservation`, `UserDynamicClient` and
+  `UserDynamicClientSnapshot`), since the family answers in one type; or when the function is a switch picking
   an implementation, another case of which refuses its kind
   (`case "bitbucket": return nil, errNotImplemented`).
 - `sole-implementation`: a `New*` function returning an interface its own
@@ -201,12 +205,12 @@ Not reported, because it is idiomatic Go:
   is given; and an `any` result of a method declared in a test file on a
   type declared in one (`countMethod.Count() any`), a fixture whose
   signature is what the test exercises, often through reflection;
-- for `alias` and `twin-wrapper`, a fork of the standard library (a package
-  half of whose files carry the Go Authors' copyright, a file that does,
-  or one under a `go_templates` directory), which keeps upstream's names;
-  and a forwarder whose body holds a comment saying why it keeps its own
-  name (Go's `HasGoRun`: "for now, having go run and having go build are
-  the same"), two capabilities that may part;
+- a fork of the standard library (a package half of whose files carry the Go
+  Authors' copyright, a file that does, or one under a `go_templates`
+  directory), which follows upstream;
+- for `alias` and `twin-wrapper`, a forwarder whose body holds a comment
+  saying why it keeps its own name (Go's `HasGoRun`: "for now, having go run
+  and having go build are the same"), two capabilities that may part;
 - values of two or more concrete types, as `image.Decode`, `net.Listen` and
   `json.Decoder.Token` return: the interface or `any` is the only type they
   share;
@@ -254,6 +258,11 @@ arguments is an adapter, not a second name. Not reported:
   `NewMemoryIPLimiter`) is one call that adapts its arguments: the wrapper
   keeps the family's call sites symmetric. A sibling that only forwards
   too does not count;
+- for `alias`, one of several named modes of one function: another function
+  is one call of the same callee too, passing its own parameters and a
+  constant, `nil` or literal for the rest (`revokeAndRemoveMember` passing
+  `revokeMember` a `nil` where `revokeAndDemoteToGuest` passes on its
+  projects). The names say which mode a caller asks for;
 - a call into another package (`binary.AppendVarint`), including through a
   dot import, or through a func-typed variable or field;
 - a method calling a package function, a field's method (`c.w.flush(err)`),
@@ -660,6 +669,10 @@ func (c Config) withDefaults() Config { ... }
 // After: withDefaults renamed, its callers updated.
 func (c Config) Normalized() Config { ... }
 ```
+
+A wrapper returning one `bool` may be a question of its own that shares
+today's answer (`searchesPlan` calling `drawsPlan`): then keep it, and say so
+in a comment inside its body, which ends the finding.
 
 An unexported original with more than two other callers is left alone:
 it is the package's own word for the thing, and the export its API name.

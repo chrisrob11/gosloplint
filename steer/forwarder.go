@@ -20,6 +20,9 @@ const (
 	msgTwin  = "%s only calls %s with its own parameters: export the one function instead of keeping two names for it"
 	msgAlias = "%s only calls %s, of the same signature, with its own parameters: call the original; " +
 		"a second name for one function is two things to keep in step"
+	msgAliasAsks = "%s only calls %s, of the same signature, with its own parameters: call the original; " +
+		"a second name for one function is two things to keep in step. If %s asks a question of its own, which only shares today's answer, " +
+		"keep it and say so in a comment inside its body"
 	msgAliasExport = "%s only calls the unexported %s, of the same signature, with its own parameters: " +
 		"rename %s to %s and delete the wrapper; a second name for one function is two things to keep in step"
 	msgAliasUnused = "%s only calls the unexported %s, of the same signature, with its own parameters, and no other package of the module " +
@@ -102,13 +105,15 @@ func (fw *forwarder) run() {
 			switch {
 			case g.twin():
 				c.report(fd.Name, TwinWrapper, fmt.Sprintf(msgTwin, wrapper, callee))
-			case fw.family(fd):
+			case fw.family(fd), fw.modes(g):
 			case g.fn.Exported() && !g.callee.Exported() && fw.calls(g.callee) > 1+aliasCallers:
 				// The unexported name is the package's own word for it,
 				// used throughout; the export is its API name.
 			case sameAnswer(g):
 			case g.fn.Exported() && !g.callee.Exported():
 				c.report(fd.Name, Alias, fw.exportFix(g, wrapper, callee))
+			case predicate(g.fn):
+				c.report(fd.Name, Alias, fmt.Sprintf(msgAliasAsks, wrapper, callee, fd.Name.Name))
 			default:
 				c.report(fd.Name, Alias, fmt.Sprintf(msgAlias, wrapper, callee))
 			}
@@ -231,6 +236,49 @@ func (fw *forwarder) family(fd *ast.FuncDecl) bool {
 		}
 	}
 	return false
+}
+
+// modes reports whether g's callee is the core of several named modes: some
+// other function of the package is one call of it too, passing its own
+// parameters and a constant, nil or literal for the rest
+// (revokeAndRemoveMember passing revokeMember a nil where
+// revokeAndDemoteToGuest passes on guestProjects). The names say which mode
+// a caller asks for, and the core's arguments alone do not.
+func (fw *forwarder) modes(g forwarding) bool {
+	for fn, d := range fw.decls {
+		if fn == g.fn || d.Body == nil || len(d.Body.List) != 1 {
+			continue
+		}
+		call := soleCall(d.Body.List[0])
+		if call == nil {
+			continue
+		}
+		if callee, ok := typeutil.Callee(fw.c.pass.TypesInfo, call).(*types.Func); !ok || callee.Origin() != g.callee.Origin() {
+			continue
+		}
+		own := fn.Signature().Params()
+		passed, filled := 0, 0
+		for _, a := range call.Args {
+			a = ast.Unparen(a)
+			tv := fw.c.pass.TypesInfo.Types[a]
+			_, lit := a.(*ast.CompositeLit)
+			if id, ok := a.(*ast.Ident); ok && fw.c.pass.TypesInfo.Uses[id].Parent() == fw.c.pass.TypesInfo.Scopes[d.Type] && !tv.IsNil() {
+				passed++
+			} else if tv.IsNil() || tv.Value != nil || lit {
+				filled++
+			}
+		}
+		if filled > 0 && passed == own.Len() && passed+filled == len(call.Args) {
+			return true
+		}
+	}
+	return false
+}
+
+// predicate reports whether fn's one result is a bool.
+func predicate(fn *types.Func) bool {
+	r := fn.Signature().Results()
+	return r.Len() == 1 && types.Identical(r.At(0).Type().Underlying(), types.Typ[types.Bool])
 }
 
 // oneWordApart reports whether a and b differ in exactly one word.

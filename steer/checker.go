@@ -16,6 +16,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/chrisrob11/gosloplint/internal/camel"
+	"github.com/chrisrob11/gosloplint/internal/header"
 	"github.com/chrisrob11/gosloplint/internal/pkgpattern"
 )
 
@@ -97,8 +98,10 @@ func newChecker(pass *analysis.Pass, s Settings) *checker {
 
 func (c *checker) run() {
 	c.asValue = usedAsValue(c.pass, true)
+	forked := header.Forked(c.pass.Pkg.Path(), c.pass.Files)
 	for _, f := range c.pass.Files {
-		if ast.IsGenerated(f) {
+		// A synced copy of the standard library's code follows upstream.
+		if ast.IsGenerated(f) || forked || header.FromGo(f, c.pass.Fset.Position(f.Pos()).Filename) {
 			continue
 		}
 		var stack []ast.Node
@@ -327,7 +330,7 @@ func interfaceMethod(stack []ast.Node) bool {
 // a func type behind it (http.HandlerFunc), another platform's twin, an
 // exported function hiding an unexported type, a standard library
 // interface, a method or helper whose signature an interface fixes, and
-// the shapes wraps, picksByCase and returnedUnchecked name.
+// the shapes sibling, wraps, picksByCase and returnedUnchecked name.
 func (c *checker) oneConcrete(rc resultCtx, iface ast.Expr, d *ast.FuncDecl, pos int) {
 	t, nils, ok := c.concreteReturns(rc.body, pos, rc.n)
 	if !ok {
@@ -350,7 +353,7 @@ func (c *checker) oneConcrete(rc resultCtx, iface ast.Expr, d *ast.FuncDecl, pos
 		fn != nil && updatesSelf(named, fn),
 		c.fedToCollection(rc.obj, it),
 		c.packageVar(rc),
-		fn != nil && c.sharedShape(fn),
+		fn != nil && (c.sharedShape(fn) || c.sibling(fn, it)),
 		wraps(t, it),
 		c.picksByCase(rc.body, pos, rc.n),
 		nils && nilable(t) && c.returnedUnchecked(rc.obj, it):
@@ -495,6 +498,46 @@ func (c *checker) sharedShape(fn *types.Func) bool {
 		}
 	}
 	return n >= 2
+}
+
+// sibling reports whether another function of the package, outside its
+// tests, returns it, an interface, too, and is one of a family with fn: both
+// methods of one type or both functions, their names of three words or more
+// and one word apart (createToolObservation and createAgentObservation,
+// UserDynamicClient and UserDynamicClientSnapshot). The family answers in
+// one type, and changing one alone breaks that for no caller's gain.
+func (c *checker) sibling(fn *types.Func, it types.Type) bool {
+	receiver := func(d *ast.FuncDecl) string { return strings.TrimSuffix(funcName(d), d.Name.Name) }
+	self := c.declOf(fn)
+	words := camel.Words(fn.Name())
+	if self == nil || len(words) < 3 {
+		return false
+	}
+	for g, d := range c.decls {
+		other := camel.Words(g.Name())
+		if d == self || len(other) < 3 || c.inTestFile(g) || receiver(d) != receiver(self) ||
+			!oneWordApart(words, other) && !oneWordLonger(words, other) && !oneWordLonger(other, words) {
+			continue
+		}
+		for v := range g.Signature().Results().Variables() {
+			if types.Identical(v.Type(), it) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// oneWordLonger reports whether long is short with one word added.
+func oneWordLonger(long, short []string) bool {
+	if len(long) != len(short)+1 {
+		return false
+	}
+	i := 0
+	for i < len(short) && long[i] == short[i] {
+		i++
+	}
+	return slices.Equal(long[i+1:], short[i:])
 }
 
 // updatesSelf reports whether fn returns two or more results identical to

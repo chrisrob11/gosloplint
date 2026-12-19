@@ -187,7 +187,7 @@ func (c *checker) anyShape(rc resultCtx, res ast.Expr, pos int, v anyValue) {
 		// tells a null from a missing key, and no one struct field does.
 		slices.ContainsFunc(shape.nulls, func(k string) bool { return slices.Contains(shape.maybe, k) }):
 	default:
-		c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, rc.site, typ, quoteKeys(v.keys), shape.fields()))
+		c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, rc.site, typ, quoteKeys(shape.keys), shape.fields()))
 	}
 }
 
@@ -207,6 +207,7 @@ func (c *checker) shapeOf(rc resultCtx, pos int) anyValue {
 			all.maybe = append(all.maybe, k)
 		}
 	}
+	all.keys, all.maybe, all.nulls = unique(all.keys), unique(all.maybe), unique(all.nulls)
 	return all
 }
 
@@ -214,14 +215,30 @@ func (c *checker) shapeOf(rc resultCtx, pos int) anyValue {
 // out on some path, and a null.
 func (v anyValue) fields() string {
 	out := ""
-	if len(v.maybe) > 0 {
-		out += fmt.Sprintf("; %s is not set on every path, so make such a field a pointer with omitempty, or a reader sees a zero value "+
-			"where the key was missing", strconv.Quote(v.maybe[0]))
+	switch n := len(v.maybe); {
+	case n == 1:
+		out += "; " + quoteAll(v.maybe) + " is not set on every path, so make such a field a pointer with omitempty, or a reader sees a zero value " +
+			"where the key was missing"
+	case n > 1:
+		out += "; " + quoteAll(v.maybe) + " are not set on every path, so make each of those fields a pointer with omitempty, or a reader sees a " +
+			"zero value where the key was missing"
 	}
 	if len(v.nulls) > 0 {
-		out += fmt.Sprintf("; %s can be null, so make it a pointer without omitempty", strconv.Quote(v.nulls[0]))
+		out += "; " + quoteAll(v.nulls) + " can be null, so make it a pointer without omitempty"
 	}
 	return out
+}
+
+// quoteAll is keys quoted and listed, every one.
+func quoteAll(keys []string) string {
+	q := make([]string, len(keys))
+	for i, k := range keys {
+		q[i] = strconv.Quote(k)
+	}
+	if n := len(q); n > 1 {
+		return strings.Join(q[:n-1], ", ") + " and " + q[n-1]
+	}
+	return strings.Join(q, "")
 }
 
 // namedObject reports whether res is a declared name for a JSON object
