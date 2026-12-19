@@ -11,7 +11,7 @@ import (
 // Reported: a fixed wait, found through an aliased import and in a subtest.
 func TestSleeps(t *testing.T) {
 	time := tm.Millisecond
-	tm.Sleep(time) // want `time.Sleep waits a fixed time, not for the condition, so the test is slow when it passes and flaky on a loaded machine: poll the condition with a deadline \(require.Eventually, or a loop on time.Now\), wait on a channel or sync.WaitGroup the code signals, or, if the delay is what the test checks, run the test inside synctest.Test so it runs instantly and deterministically`
+	tm.Sleep(time) // want `time.Sleep waits a fixed time, not for the condition, so the test is slow and, on a loaded machine, flaky: poll the condition with a deadline \(a loop on time.Now, or require.Eventually where the module already uses testify\), or wait on a channel or sync.WaitGroup the code signals, or, if the delay is what the test checks, run the test inside synctest.Test, where time.Sleep is instant and deterministic \(fake any network, process or file-watch dependency first: real I/O stops the bubble's clock, so the test hangs\)\. When the test cannot see that state, have the code report it through a hook the test sets\. To show that something does not happen, do not poll: wait for a later event on the same path, then check\. When the delay is the scenario \(slow work, a peer held open\), keep it in a named constant$`
 	t.Run("nested", func(t *testing.T) {
 		tm.Sleep(tm.Second) // want `time.Sleep waits a fixed time`
 	})
@@ -120,16 +120,16 @@ func TestRetriesWithoutADeadline(t *testing.T) {
 
 // Reported: a counted loop that never leaves early, a loop draining its
 // own data and a worker that runs until a stop channel pace work rather
-// than poll, so they are the core case.
+// than poll, so the message asks why.
 func TestPacedRetries(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		send()
-		tm.Sleep(tm.Millisecond) // want `time.Sleep waits a fixed time`
+		tm.Sleep(tm.Millisecond) // want `^time.Sleep spaces the passes of a loop by a fixed time\. .* poll for that with a deadline\. .* set the times the code compares .* When the pace is the scenario .*, keep it`
 	}
 	b := []byte("frames")
 	for len(b) > 0 {
 		b = b[1:]
-		tm.Sleep(tm.Millisecond) // want `time.Sleep waits a fixed time`
+		tm.Sleep(tm.Millisecond) // want `^time.Sleep spaces the passes of a loop by a fixed time\. .* poll for that with a deadline\. .* set the times the code compares .* When the pace is the scenario .*, keep it`
 	}
 	stop := make(chan struct{})
 	for {
@@ -139,7 +139,7 @@ func TestPacedRetries(t *testing.T) {
 		default:
 		}
 		send()
-		tm.Sleep(tm.Millisecond) // want `time.Sleep waits a fixed time`
+		tm.Sleep(tm.Millisecond) // want `^time.Sleep spaces the passes of a loop by a fixed time\. .* poll for that with a deadline\. .* set the times the code compares .* When the pace is the scenario .*, keep it`
 	}
 }
 
@@ -150,7 +150,7 @@ func TestWaitsForAGoroutine(t *testing.T) {
 		defer close(done)
 		send()
 	}()
-	tm.Sleep(100 * tm.Millisecond) // want `wait: time.Sleep after starting a goroutine waits a fixed time for it, not for its result, so the test is slow when it passes and flaky on a loaded machine: have the goroutine close a channel or call wg.Done and wait on that, or run the test inside synctest.Test and call synctest.Wait`
+	tm.Sleep(100 * tm.Millisecond) // want `wait: time.Sleep after starting a goroutine waits a fixed time for it, not for its result, so the test is slow when it passes and flaky on a loaded machine: have the goroutine close a channel or call wg.Done and wait on that, or, run the test inside synctest.Test and call synctest.Wait`
 	<-done
 }
 
@@ -205,7 +205,7 @@ var _ = runSlowExitServer
 type slowStore struct{}
 
 func (slowStore) Get(ctx context.Context, key string) string {
-	tm.Sleep(50 * tm.Millisecond) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: when the delay is the scenario, run the test inside synctest.Test, where the sleep is instant and exact, or make the delay a field only the tests that need it set; when the fake only has to hold, block on a channel the test closes \(or ctx.Done\(\) when it is given a context\)`
+	tm.Sleep(50 * tm.Millisecond) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: when it holds calls so that they overlap, block each on a channel closed once as many as the test expects are in, or a deadline has passed; when it slows a consumer .*; when it only has to hang, block on a channel the test closes \(or ctx.Done\(\) when it is given a context\); when the delay is the scenario, make it a field or parameter only the tests that need it set, as short as they can bear$`
 	return key
 }
 

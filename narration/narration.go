@@ -37,7 +37,8 @@
 //     migrate". An issue, a link or a TODO(owner) tracks it. One keeping
 //     code for a need to come says to delete it.
 //   - uncertain: a comment that guesses: "should work", "probably fine",
-//     "I think", "hopefully".
+//     "I think", "hopefully". One that doubts a choice ("not sure we
+//     should") is told to say what was chosen and why.
 //
 // Only comments are read, never string literals. Go directive lines
 // (//go:build, //nolint:x, //gosloplint:ignore) are not prose, and a
@@ -79,7 +80,7 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	phrases := historyPhrases()
 	a := &analysis.Analyzer{
 		Name: "narration",
-		Doc:  "narration: report comments that narrate how the code came to be, or hedge, instead of saying what it is\n\nChecks: history (\"now uses\", \"was changed to\", \"per review\", ...), warnsign (a second ⚠, WARNING:, NOTE: ... marker in one declaration), restate (a one-line doc that repeats the name), hedge (\"for simplicity\", \"in a real implementation\", ...), temporary (\"for now\", \"temporary workaround\", ...) and uncertain (\"should work\", \"I think\", ...). -disable turns checks off.",
+		Doc:  "narration: report comments that narrate how the code came to be, or hedge, instead of saying what it is\n\nChecks: history (\"now uses\", \"was changed to\", \"per review\", ...), warnsign (two ⚠, WARNING: ... markers in one declaration, or three counting NOTE:), restate (a one-line doc that repeats the name), hedge (\"for simplicity\", \"in a real implementation\", ...), temporary (\"for now\", \"temporary workaround\", ...) and uncertain (\"should work\", \"I think\", ...). -disable turns checks off.",
 		URL:  "https://github.com/chrisrob11/gosloplint#narration",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {

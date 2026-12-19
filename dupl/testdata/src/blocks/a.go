@@ -69,7 +69,7 @@ func (t totals) add(o totals) totals {
 }
 
 func (t totals) merge(o totals) totals {
-	t.a += o.a // want `lines 72-83 duplicate lines 56-67 of a.go \(totals.add\)`
+	t.a += o.a // want `lines 72-84 duplicate lines 56-68 of a.go \(totals.add\)`
 	t.b += o.b
 	t.c += o.c
 	t.d += o.d

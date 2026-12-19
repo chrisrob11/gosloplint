@@ -19,7 +19,7 @@ func (s *Store) DeleteSessions(ctx context.Context, userID string) error {
 
 ```text
 $ gosloplint ./...
-store.go:12:2: emptyid: guard on empty userID exits silently with a nil error, so a call that lost its ID reports success: return an error such as fmt.Errorf("DeleteSessions: empty userID"), or have the caller validate the ID
+store.go:12:2: emptyid: guard on empty userID exits silently with a nil error, so a call that lost its ID reports success: read DeleteSessions's callers; if each must have one, return an error such as fmt.Errorf("DeleteSessions: empty userID"); if one may pass none (an optional flag, a field not set yet), an error would break it, so keep the guard and say in DeleteSessions's doc comment that an empty userID is a no-op
 gosloplint: for how to fix a finding, and when an ignore is right, run "gosloplint explain <analyzer>[:<check>]" with the names its message starts with
 ```
 
@@ -86,7 +86,7 @@ linters:
 | [comment](docs/analyzers/comment.md) | doc, field and inline comment blocks over a per-kind line limit, a long explanation in a function body with the fix that fits where it sits (extract the code, move it to the doc, trim it to the why, cut the history), runs of comments narrating each step, commented-out code (`dead-code`: delete it, git keeps it), and packages whose function bodies are past a comment-density ceiling; each finding says what to cut and what to keep |
 | [ctxthread](docs/analyzers/ctxthread.md) | a `context.Context` made from nothing (naming the ctx, `cmd.Context()`, `t.Context()` or `context.WithoutCancel` to use) or kept in an exported type, or read and set outside a small accessor or with a basic-typed key; or, configured, another capability (a transaction) opened again where one was received |
 | [decodeindex](docs/analyzers/decodeindex.md) | `tup[i]` on a decoded value whose guard exits silently, so a layout change skips every value |
-| [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside, but not the lists of one function, thin wrappers of one shared helper, copies over two types or of data, or a fork of the standard library; a copy between test files (`test`) is fixed by a table-driven test |
+| [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside, but not the lists of one function, thin wrappers of one shared helper, copies too far apart for one function, or a fork of the standard library; a copy between test files (`test`) is fixed by a table-driven test |
 | [emptyid](docs/analyzers/emptyid.md) | a guard on an empty ID that turns it into success: a nil error, a permission granted (fail open), or a call that silently does nothing |
 | [emptyskip](docs/analyzers/emptyskip.md) | a test or subtest whose whole body is a skip |
 | [errorigin](docs/analyzers/errorigin.md) | opt-in: an error originated (`errors.New`, `fmt.Errorf` without `%w`, a new error type) outside the packages allowed to |
@@ -95,14 +95,14 @@ linters:
 | [fileplace](docs/analyzers/fileplace.md) | code in the wrong file (a method nothing ties to the file it sits in), and file names and sizes that say nothing about what a file holds |
 | [layout](docs/layout-command.md) | a command, `gosloplint layout`, not an analyzer: a package only one package of another module imports, a module of one package or a few lines versioned apart, a `go.mod` replace the go command ignores |
 | [loopwait](docs/analyzers/loopwait.md) | a future created and waited on in the same loop iteration (N+1), directly or through a helper |
-| [narration](docs/analyzers/narration.md) | comments that narrate how the code came to be, a second warning marker in one declaration, a doc that restates its function's name, stand-ins ("for simplicity"), temporary code nothing tracks ("for now") and guesses ("should work") |
+| [narration](docs/analyzers/narration.md) | comments that narrate how the code came to be, more than one warning marker in one declaration, a doc that restates its function's name, stand-ins ("for simplicity"), temporary code nothing tracks ("for now") and guesses ("should work") |
 | [oneowner](docs/analyzers/oneowner.md) | opt-in: a decision (a switch or `==` on a type's constants, or on raw codes) made outside the package that owns it |
 | [only](docs/analyzers/only.md) | a reference to a symbol from outside the directories its `//gosloplint:only` directive allows, and a `//gosloplint:confine` type in a signature outside its directories |
 | [selfassert](docs/analyzers/selfassert.md) | a test assertion that compares a value to itself, so it passes whatever the code does |
 | [singletable](docs/analyzers/singletable.md) | a test that loops over a table of one case |
 | [steer](docs/analyzers/steer.md) | results typed `any` or an interface that hide a better type, a typed nil returned as an interface, an interface with one implementation, recursion with no depth bound, a second name for one function |
 | [testhelper](docs/analyzers/testhelper.md) | a `must*` test helper over a function of the package under test whose error cases no test asserts |
-| [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file outside synctest and bounded polls: a retry loop with no deadline, a fixed wait for a goroutine, a fake's latency or a deadline the test waits out, a clock tick between timestamps, pointing to a deadline, a channel, `synctest` or explicit times |
+| [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file outside synctest and bounded polls: a retry loop with no deadline, a fixed wait for a goroutine, a wait before checking that nothing happened, a fake's latency or a deadline the test waits out, a clock tick between timestamps, pointing to a deadline, a channel, `synctest` or explicit times |
 | [vocab](docs/analyzers/vocab.md) | identifiers, and with `scope` string literals and comments, that contain a banned word, or a retired word with its replacement |
 | [xtestimport](docs/analyzers/xtestimport.md) | an external test package (`package foo_test`) that does not import `foo`, the package under test |
 

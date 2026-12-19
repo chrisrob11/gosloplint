@@ -28,7 +28,7 @@ func TestBodyNeedsCodeToExtract(t *testing.T) {
 // TestBodyFixFitsWhereTheCommentSits: a long comment opening a function
 // belongs in its doc, or main's in the package doc; one inside a literal,
 // above one statement or opening a subtest is trimmed to its why; one that
-// recounts history is cut; only one above several statements is extracted.
+// recounts history is cut.
 func TestBodyFixFitsWhereTheCommentSits(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), lengthOnly, "bodyfix", "forkscript")
 }
@@ -96,9 +96,10 @@ func TestBlocksWithinTheirLimitsAndGeneratedFilesAreClean(t *testing.T) {
 
 func TestAnEscapeWithoutAReasonIsReportedAndExemptsNothing(t *testing.T) {
 	got := diagnostics(t, lengthOnly, "noreason")
-	const long = "length: func comment is 9 lines, limit 8: trim it to the contract: what it returns, its errors, what nil or the zero value does, " +
-		"whether it is safe for concurrent use; cut what restates the name or signature, narrates the body step by step or recounts history, " +
-		"and move reference detail to the package doc or a doc page, or exempt the block with //gosloplint:comment-ok <reason>"
+	const long = "length: func comment is 9 lines, limit 8: trim it to the contract: what it changes; cut what restates the name or signature " +
+		"or recounts history, move why the body does a thing to the lines that do it, and reference detail to the package doc or a doc page" +
+		"; if every line left is contract, make it a list, a line to a rule: the lines that open an item are not counted, " +
+		"or exempt the block with //gosloplint:comment-ok <reason>"
 	want := []string{
 		long,
 		"length: //gosloplint:comment-ok needs a reason after it, saying why this block needs the room",
@@ -155,7 +156,7 @@ func TestFlags(t *testing.T) {
 
 func TestBodyIsItsOwnCheck(t *testing.T) {
 	bodyOnly := comment.New(comment.Settings{Disable: []string{comment.Length, comment.Density}})
-	if got := diagnostics(t, bodyOnly, "blockcomment"); len(got) != 1 || !strings.HasPrefix(got[0], "body: ") {
+	if got := diagnostics(t, bodyOnly, "blockcomment"); len(got) != 1 || !strings.HasPrefix(got[0], "body-why: ") {
 		t.Errorf("length disabled: %q, want the body finding", got)
 	}
 	lengthOnly := comment.New(comment.Settings{Disable: []string{comment.Body, comment.Density}})
@@ -271,7 +272,29 @@ func (r *recorder) Errorf(format string, args ...any) {
 }
 
 // TestCommentedOutCodeIsDeadCode: a long comment that is mostly Go is told
-// to go, git keeping it, not to be trimmed to its why.
+// to go, git keeping it, not to be trimmed to its why; one split by blank
+// lines is one block, and a test left out because the code fails it is
+// restored as a skipped one.
 func TestCommentedOutCodeIsDeadCode(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), comment.Analyzer, "deadcode")
+}
+
+// TestBodyNamesTheFunctionTheLinesMake: a long comment is told to move its
+// lines into a function only where they can go as they stand, and what that
+// function takes and returns is named.
+func TestBodyNamesTheFunctionTheLinesMake(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), lengthOnly, "extract")
+}
+
+// TestDocFixFitsWhatIsDocumented: the fix for a long doc is in the terms of
+// what it documents: a type, a value, a function's signature, a test helper,
+// a field by what its doc says, two declarations whose docs ran together.
+func TestDocFixFitsWhatIsDocumented(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), lengthOnly, "docfix")
+}
+
+// TestWhatIsNotProseIsNotCounted: blank lines, list openings, code blocks and
+// drawings are in no count, up to the limit again.
+func TestWhatIsNotProseIsNotCounted(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), lengthOnly, "prose")
 }

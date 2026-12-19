@@ -10,10 +10,10 @@
 // documents comes from the AST. The checks split by fix: length (a doc
 // comment, or one attached to nothing; a test's doc says what it proves),
 // field, inline (outside a function body), body (a long block above code
-// a function could take), body-doc (one opening a function, for its doc),
+// that makes a function), body-doc (one opening a function, for its doc),
 // body-why (one with nothing to extract, to trim), body-history (one
-// recounting history, to cut), narrates and narrates-test (numbered steps
-// in a test, for subtests). Swaggo's // @ annotation lines are not counted.
+// recounting history, to cut), narrates, narrates-test (numbered steps in a
+// test) and dead-code. What is not prose is not counted: see sizeOf.
 //
 // One block is exempted with a directive line inside it, and the reason is
 // required:
@@ -70,7 +70,7 @@ func New(s Settings) *analysis.Analyzer {
 func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name: "comment",
-		Doc:  "comment: report comment blocks over a per-kind line limit, comments narrating each step, and packages whose function bodies are over a comment-density ceiling\n\nChecks: length (a doc comment: package 60, file 20, type 10, func 8, value 8 lines by default), field (4), inline (3, outside a function body), body (3, above code a function could take; body-doc, body-why and body-history where the fix is to move it to a doc, trim it or cut its history), narrates (3 step comments in a row; narrates-test for numbered steps in a test) and density (20% of a package's lines, counting comments in function bodies). " + Escape + " <reason> exempts one block.",
+		Doc:  "comment: report comment blocks over a per-kind line limit, comments narrating each step, and packages whose function bodies are over a comment-density ceiling\n\nChecks: length (a doc comment: package 60, file 20, type 10, func 8, value 8 lines by default), field (4), inline (3, outside a function body), body (3, above code that makes a function; body-doc, body-why and body-history where the fix is to move it to a doc, trim it or cut its history), narrates (3 step comments in a row; narrates-test for numbered steps in a test) and density (20% of a package's lines, counting comments in function bodies). " + Escape + " <reason> exempts one block.",
 		URL:  "https://github.com/chrisrob11/gosloplint#comment",
 	}
 	a.Run = func(pass *analysis.Pass) (any, error) {
@@ -122,120 +122,106 @@ func forked(fset *token.FileSet, f *ast.File) bool {
 // length reports each block of f over its kind's limit, under the check
 // its fix belongs to; and, under length, each escape with no reason.
 func length(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
-	kinds, sections := classify(f)
-	bodies := funcBodies(f)
-	tests, owned := testDocs(pass.Fset, f), owners(f)
+	docs := classify(f)
+	bodies, owned := funcBodies(f), owners(f)
+	dead := deadBlocks(pass.Fset, f, docs.kinds, lists)
+	inDead := map[*ast.CommentGroup]bool{}
+	for _, b := range dead {
+		for _, cg := range b.groups {
+			inDead[cg] = true
+		}
+	}
 	for _, cg := range f.Comments {
-		exempt := false
-		for _, c := range cg.List {
-			why, ok := escapeReason(c.Text)
-			switch {
-			case !ok:
-			case why == "" || reason.Vacuous(why):
-				if s.enabled(Length) {
-					pass.Report(analysis.Diagnostic{Pos: c.Pos(), Category: Length, Message: Length + ": " + escapeProblem(why)})
-				}
-			default:
-				exempt = true
-			}
-		}
-		if exempt {
+		if exempt(pass, cg, s) {
 			continue
 		}
-		kind := kinds[cg]
-		n, limit := countedLines(pass.Fset, cg), s.Limits.For(kind)
-		if n <= limit {
+		kind := docs.kinds[cg]
+		limit := s.Limits.For(kind)
+		if inDead[cg] {
+			if b, head := dead[cg]; head && s.enabled(DeadCode) {
+				reportDead(pass, b, limit)
+			}
 			continue
 		}
-		if code := deadCode(cg); code > 0 && (kind == KindFile || kind == KindInline) {
-			if s.enabled(DeadCode) {
-				pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: DeadCode, Message: fmt.Sprintf(
-					"%s: comment is %d lines, %d of them commented-out Go code: delete the code (git keeps it), or restore it if it "+
-						"should run; keep only a line saying why, if one is needed", DeadCode, n, code)})
-			}
+		n := sizeOf(pass.Fset, cg, limit)
+		if n.counted <= limit {
 			continue
 		}
 		inBody := kind == KindInline && slices.ContainsFunc(bodies, func(b *ast.BlockStmt) bool { return b.Lbrace < cg.Pos() && cg.End() <= b.Rbrace })
-		check, label := Length, string(kind)
-		switch {
-		case inBody:
-			check = Body
-		case kind == KindField:
-			check = Field
-		case kind == KindInline:
-			check = Inline
-		case sections[cg]:
-			label = "section"
-		}
-		if check == Body {
-			b, ok := bodyFix(pass.Fset, f, lists, owned, cg)
+		if inBody {
+			b, ok := body{pass, f, lists, owned}.fix(cg)
 			if !ok || !s.enabled(b.check) {
 				continue
 			}
 			pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: b.check, Message: fmt.Sprintf(
-				"%s: comment in a function body is %d lines, limit %d: %s, or exempt the block with %s <reason>", b.check, n, limit, b.fix, Escape)})
+				"%s: comment in a function body is %s, limit %d: %s, or exempt the block with %s <reason>", b.check, n, limit, b.fix, Escape)})
 			continue
+		}
+		if b := (body{pass, f, lists, owned}); kind == KindValue && slices.ContainsFunc(bodies, func(b *ast.BlockStmt) bool { return b.Lbrace < cg.Pos() && cg.End() <= b.Rbrace }) {
+			if s.enabled(BodyWhy) {
+				pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: BodyWhy, Message: fmt.Sprintf(
+					"%s: comment in a function body is %s, limit %d: %s, or exempt the block with %s <reason>", BodyWhy, n, limit, b.aboveLocal(cg), Escape)})
+			}
+			continue
+		}
+		check, label := Length, string(kind)
+		switch {
+		case kind == KindField:
+			check = Field
+		case kind == KindInline:
+			check = Inline
+		case docs.sections[cg]:
+			label = "section"
 		}
 		if !s.enabled(check) {
 			continue
 		}
 		pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: check, Message: fmt.Sprintf(
-			"%s: %s comment is %d lines, limit %d: %s, or exempt the block with %s <reason>",
-			check, label, n, limit, fixFor(kind, label, tests[cg]), Escape)})
+			"%s: %s comment is %s, limit %d: %s, or exempt the block with %s <reason>",
+			check, label, n, limit, docFix(pass, docs, cg), Escape)})
 	}
 }
 
-// testDocs are the doc comments of f's Test, Benchmark, Fuzz and Example
-// functions, when f is a test file.
-func testDocs(fset *token.FileSet, f *ast.File) map[*ast.CommentGroup]bool {
-	out := map[*ast.CommentGroup]bool{}
-	if !strings.HasSuffix(fset.Position(f.Package).Filename, "_test.go") {
-		return out
+// reportDead reports a block of commented-out code over limit lines, at its
+// first comment, naming the lines of each other comment it spans.
+func reportDead(pass *analysis.Pass, b deadBlock, limit int) {
+	line := func(p token.Pos) int { return pass.Fset.Position(p).Line }
+	total := 0
+	var also []string
+	for i, cg := range b.groups {
+		total += line(cg.End()) - line(cg.Pos()) + 1
+		if i > 0 {
+			also = append(also, fmt.Sprintf("%d-%d", line(cg.Pos()), line(cg.End())))
+		}
 	}
-	for _, d := range f.Decls {
-		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Doc != nil && testFunc(fn.Name.Name) {
-			out[fn.Doc] = true
+	if total <= limit {
+		return
+	}
+	span := ""
+	if len(also) > 0 {
+		span = fmt.Sprintf(" (lines %d-%d, %s, one block)", line(b.groups[0].Pos()), line(b.groups[0].End()), strings.Join(also, ", "))
+	}
+	pass.Report(analysis.Diagnostic{Pos: b.groups[0].Pos(), Category: DeadCode, Message: fmt.Sprintf(
+		"%s: comment is %d lines%s, %d of them commented-out Go code: %s", DeadCode, total, span, b.code, deadFix(pass.Fset, b))})
+}
+
+// exempt reports whether a directive in cg exempts it, and reports, under
+// length, each directive with no reason, which exempts nothing.
+func exempt(pass *analysis.Pass, cg *ast.CommentGroup, s Settings) bool {
+	out := false
+	for _, c := range cg.List {
+		why, ok := escapeReason(c.Text)
+		switch {
+		case !ok:
+		case why == "" || reason.Vacuous(why):
+			if s.enabled(Length) {
+				pass.Report(analysis.Diagnostic{Pos: c.Pos(), Category: Length, Message: Length + ": " + escapeProblem(why)})
+			}
+		default:
+			out = true
 		}
 	}
 	return out
-}
-
-// testFunc reports whether name is that of a function go test runs.
-func testFunc(name string) bool {
-	for _, p := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// fixFor says what to cut and what to keep in a block of kind k, labelled
-// label in the message; test is true for the doc of a test function, which
-// has no contract to state.
-func fixFor(k Kind, label string, test bool) string {
-	switch {
-	case test:
-		return "say what behaviour the test proves and why it matters; cut the history, which belongs in the commit message, " +
-			"and the steps the body already shows"
-	case label == "section":
-		return "it is attached to no declaration; keep what the group's members share (a contract, an invariant) " +
-			"and move the rest to the type's doc or to the members it is about"
-	case k == KindFile:
-		return "it is attached to no declaration; make what matters the doc comment of the declaration it explains, or the package doc, " +
-			"and cut the rest"
-	case k == KindInline:
-		return "cut what restates the lines beside it and keep only what the code cannot say, " +
-			"or move the explanation to the doc comment of the declaration it sits in"
-	case k == KindField:
-		return "say what the field holds, its unit and what its zero value means; move user-facing configuration docs " +
-			"(syntax, examples, every accepted value) to the type's doc or a doc page and link it"
-	case k == KindPackage:
-		return "keep what the package is for and where to start; move reference detail to a doc page and link it"
-	}
-	return "trim it to the contract: what it returns, its errors, what nil or the zero value does, whether it is safe " +
-		"for concurrent use; cut what restates the name or signature, narrates the body step by step or recounts history, " +
-		"and move reference detail to the package doc or a doc page"
 }
 
 // funcBodies are the bodies of f's functions and function literals.
@@ -274,69 +260,81 @@ func escapeReason(text string) (string, bool) {
 	return strings.TrimSpace(rest), true
 }
 
-// classify maps every comment group of f to the kind of node it documents,
-// and returns the groups between the fields or methods of a type, which
-// are file comments: a section heading for the members below.
-func classify(f *ast.File) (map[*ast.CommentGroup]Kind, map[*ast.CommentGroup]bool) {
-	kinds := map[*ast.CommentGroup]Kind{}
+// docs is what a file's comments document.
+type docs struct {
+	kinds map[*ast.CommentGroup]Kind
+	// nodes are the declarations, specs and fields the docs are of.
+	nodes map[*ast.CommentGroup]ast.Node
+	// sections are the comments between the fields or methods of a type,
+	// which are file comments: a heading for the members below.
+	sections map[*ast.CommentGroup]bool
+	// siblings are the fields of the struct a field sits in.
+	siblings map[ast.Node][]*ast.Field
+}
+
+// classify maps every comment group of f to the kind of node it documents.
+func classify(f *ast.File) docs {
+	out := docs{map[*ast.CommentGroup]Kind{}, map[*ast.CommentGroup]ast.Node{}, map[*ast.CommentGroup]bool{}, map[ast.Node][]*ast.Field{}}
 	var members []*ast.FieldList
-	assign := func(k Kind, groups ...*ast.CommentGroup) {
+	assign := func(k Kind, n ast.Node, groups ...*ast.CommentGroup) {
 		for _, cg := range groups {
-			if _, seen := kinds[cg]; cg != nil && !seen {
-				kinds[cg] = k
+			if _, seen := out.kinds[cg]; cg != nil && !seen {
+				out.kinds[cg], out.nodes[cg] = k, n
 			}
 		}
 	}
-	assign(KindPackage, f.Doc)
+	assign(KindPackage, f, f.Doc)
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch d := n.(type) {
 		case *ast.FuncDecl:
-			assign(KindFunc, d.Doc)
+			assign(KindFunc, d, d.Doc)
 		case *ast.GenDecl:
 			switch d.Tok {
 			case token.TYPE:
-				assign(KindType, d.Doc)
+				assign(KindType, d, d.Doc)
 			case token.IMPORT:
 			default:
-				assign(KindValue, d.Doc)
+				assign(KindValue, d, d.Doc)
 			}
 		case *ast.TypeSpec:
-			assign(KindType, d.Doc, d.Comment)
+			assign(KindType, d, d.Doc, d.Comment)
 		case *ast.ValueSpec:
-			assign(KindValue, d.Doc, d.Comment)
+			assign(KindValue, d, d.Doc, d.Comment)
 		case *ast.InterfaceType:
 			members = append(members, d.Methods)
 			for _, m := range d.Methods.List {
 				if len(m.Names) > 0 {
-					assign(KindFunc, m.Doc, m.Comment)
+					assign(KindFunc, m, m.Doc, m.Comment)
 				}
 			}
 		case *ast.StructType:
 			members = append(members, d.Fields)
+			for _, fd := range d.Fields.List {
+				out.siblings[fd] = d.Fields.List
+			}
 		case *ast.Field:
-			assign(KindField, d.Doc, d.Comment)
+			assign(KindField, d, d.Doc, d.Comment)
 		}
 		return true
 	})
-	sections := map[*ast.CommentGroup]bool{}
 	for _, cg := range f.Comments {
-		if _, seen := kinds[cg]; seen {
+		if _, seen := out.kinds[cg]; seen {
 			continue
 		}
-		kinds[cg] = KindFile
+		out.kinds[cg] = KindFile
 		for _, d := range f.Decls {
 			if d.Pos() <= cg.Pos() && cg.End() <= d.End() {
-				kinds[cg] = KindInline
+				out.kinds[cg] = KindInline
 				break
 			}
 		}
 		for _, m := range members {
 			if m.Opening < cg.Pos() && cg.End() <= m.Closing && !inMember(m, cg) {
-				kinds[cg], sections[cg] = KindFile, true
+				out.kinds[cg], out.sections[cg] = KindFile, true
 			}
 		}
 	}
-	return kinds, sections
+	return out
 }
 
 // inMember reports whether cg lies inside one of the fields or methods of
@@ -348,26 +346,6 @@ func inMember(m *ast.FieldList, cg *ast.CommentGroup) bool {
 		}
 	}
 	return false
-}
-
-// countedLines is the block's length in lines, without its directive lines
-// and the blank // gofmt puts before a directive it moves.
-func countedLines(fset *token.FileSet, cg *ast.CommentGroup) int {
-	n := fset.Position(cg.End()).Line - fset.Position(cg.Pos()).Line + 1
-	for i, c := range cg.List {
-		if annotation(c.Text) {
-			n--
-			continue
-		}
-		if !directive(c.Text) {
-			continue
-		}
-		n -= fset.Position(c.End()).Line - fset.Position(c.Pos()).Line + 1
-		if i > 0 && strings.TrimSpace(strings.TrimPrefix(cg.List[i-1].Text, "//")) == "" && !directive(cg.List[i-1].Text) {
-			n--
-		}
-	}
-	return max(n, 0)
 }
 
 // annotation reports whether text is a line of input to a generator, as

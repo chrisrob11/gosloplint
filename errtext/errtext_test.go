@@ -16,7 +16,7 @@ import (
 )
 
 func TestTextMatchesAreReported(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), errtext.Analyzer, "match", "bedrock", "awsclient")
+	analysistest.Run(t, analysistest.TestData(), errtext.Analyzer, "match", "foreign", "bedrock", "awsclient")
 }
 
 // TestTextsAnErrorCarriesNameIt: an error type whose Error method spells
@@ -91,11 +91,11 @@ func TestDuplicatesShareAMessageWithAnExportedSentinelElsewhere(t *testing.T) {
 		got = append(got, d.Qualified()+": "+d.Text())
 	}
 	want := []string{
-		`dupa.ErrGone: ErrGone has the message "record gone" of dupc.ErrGone: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own`,
+		`dupa.ErrGone: ErrGone has the message "record gone" of dupc.ErrGone: errors.Is against one never matches the other; neither package imports the other, so declare it once in a package both can import, and have each return or wrap that one`,
 		`dupb.errGone: errGone has the message "Record gone." of dupa.ErrGone, dupc.ErrGone: errors.Is against one never matches the other; return or wrap it (fmt.Errorf("...: %w", dupa.ErrGone)) instead of declaring a second`,
-		`dupb.ErrTimeout: ErrTimeout has the message "timeout" of dupc.ErrTimeout: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own`,
-		`dupc.ErrTimeout: ErrTimeout has the message "timeout" of dupb.ErrTimeout: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own`,
-		`dupc.ErrGone: ErrGone has the message "record gone" of dupa.ErrGone: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own`,
+		`dupb.ErrTimeout: ErrTimeout has the message "timeout" of dupc.ErrTimeout: errors.Is against one never matches the other; neither package imports the other, so declare it once in a package both can import, and have each return or wrap that one`,
+		`dupc.ErrTimeout: ErrTimeout has the message "timeout" of dupb.ErrTimeout: errors.Is against one never matches the other; neither package imports the other, so declare it once in a package both can import, and have each return or wrap that one`,
+		`dupc.ErrGone: ErrGone has the message "record gone" of dupa.ErrGone: errors.Is against one never matches the other; neither package imports the other, so declare it once in a package both can import, and have each return or wrap that one`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("Duplicates:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

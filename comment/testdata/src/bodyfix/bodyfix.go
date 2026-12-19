@@ -75,7 +75,7 @@ func cloudMode() bool                     { return false }
 // and the defer that undoes it; there is nothing to extract.
 func Run() {
 	_ = 0
-	// set up buffered logging for early startup // want `body-why: comment in a function body is 5 lines, limit 3: it sits above one statement, where there is nothing to extract: trim it to the why of that statement, the constraint or invariant it keeps, and cut what narrates it, or exempt`
+	// set up buffered logging for early startup // want `body-why: comment in a function body is 5 lines, limit 3: it sits above one statement, where there is nothing to extract: trim it to the why of that statement, the constraint or invariant it keeps, and cut what narrates it; what is true of every call of bufferedLog goes to bufferedLog's doc comment, or exempt`
 	// so that we can hold onto logs until after
 	// the config is loaded (or fails to load)
 	// so that we can write the logs to the user's
@@ -111,7 +111,7 @@ func (u *upstream) fillHost()        { u.host = true }
 // From caddy: the comment opening an undocumented function explains only
 // the branch below it, so it is that branch's why, not the function's doc.
 func provision(u *upstream, dynamic bool) bool {
-	// create or get the host representation for this upstream; dynamic // want `body: comment in a function body is 4 lines`
+	// create or get the host representation for this upstream; dynamic // want `body-why: comment in a function body is 4 lines, limit 3: it sits above one statement, where there is nothing to extract: trim it to the why of that statement`
 	// upstreams are tracked in a separate map with last-seen timestamps
 	// so their health state persists across requests without being
 	// reference-counted (and thus discarded between requests).
@@ -130,7 +130,7 @@ func loadSettings() (int, int) { return 0, 0 }
 // From magpie: the comment says why two reads run in their order, the why
 // of the lines below it.
 func privacyState() (bool, int) {
-	// The move's state goes first, and the folder comes from the settings // want `body: comment in a function body is 4 lines`
+	// The move's state goes first, and the folder comes from the settings // want `body-why: comment in a function body is 4 lines, .*; what is true of every call of moveState goes to moveState's doc comment`
 	// read after it: a move saves the new folder before it says it is
 	// done, so done means the folder read after is the new one. Read the
 	// other way, a move ending in between said done with the old folder.
@@ -176,4 +176,109 @@ func deliver(kind, name string) (int, error) {
 		Title: name,
 	})
 	return outcome(err), err
+}
+
+type settings struct{ servers map[string]string }
+
+// The comment is about the first statement, not about all of the function:
+// moved into the doc it would lose the line it explains. From
+// open-code-review.
+func setServer(cfg *settings, key, value string) error {
+	// The last dot separates the field from the server name so a name may // want `body-why: comment in a function body is 4 lines, limit 3: it names what the lines past the blank line do too, .*: trim it to the why`
+	// itself contain dots, matching how setProvider addresses dotted
+	// provider names and how unset already resolves dotted server names
+	// with SplitN.
+	dot := strings.LastIndex(key, ".")
+	if dot <= 0 || dot == len(key)-1 {
+		return errors.New("want server.<name>.<field>")
+	}
+
+	name, field := key[:dot], key[dot+1:]
+	if cfg.servers == nil {
+		cfg.servers = map[string]string{}
+	}
+	cfg.servers[name] = field + value
+	return nil
+}
+
+func renew(cfg *settings) error {
+	// This function runs on every start, and again whenever an operator // want `body-doc: .* it opens renew and explains the whole function`
+	// changes the list by hand. It never removes a server, as another
+	// process may still hold a connection to it, and the next start will
+	// drop it once nothing does.
+	if cfg.servers == nil {
+		cfg.servers = map[string]string{}
+	}
+	cfg.servers["again"] = "renewed"
+
+	cfg.servers["self"] = "renewed"
+	return nil
+}
+
+type issue struct{ triage, parked bool }
+
+func hasOpenBlockers(issue) (bool, error) { return false, nil }
+
+func decline(string) (bool, error) { return false, nil }
+
+// From multica: the comment says nothing of the call right under it, whose
+// doc is a generated file's, so the message does not name that doc.
+func trigger(in issue) (bool, error) {
+	source := "assign"
+
+	// Triage is stricter than a parked status: parked defers a run, // want `body-why: .* and cut what narrates them; a rule or a method that trigger follows from start to end goes to its doc comment, or exempt`
+	// triage refuses one outright. Deciding it here is what keeps the
+	// preview honest: the queue would refuse the insert either way, but
+	// silently.
+	//
+	// Leaving triage needs no case of its own, as accepting clears the
+	// field and then takes the ordinary path.
+	blocked, err := hasOpenBlockers(in)
+	if err != nil || blocked {
+		return false, err
+	}
+	if in.triage {
+		return decline("triage")
+	}
+	if source == "assign" && in.parked {
+		return decline("parked")
+	}
+	return true, nil
+}
+
+// From multica: a comment on a local variable is the why of the lines that
+// set it, not a value's doc.
+func resume(load func(string) (string, error)) string {
+	id := "last"
+
+	// The server releases its lock within five seconds of the owning // want `body-why: .*: it sits above a local variable: trim it to the why of the lines that use it, the constraint or invariant they keep, and cut what narrates them; a rule or a method that resume follows from start to end goes to its doc comment, or exempt`
+	// process exiting, so a later run can pick the session up by its id.
+	// Earlier builds bound a session to the process that made it, for
+	// good; on those the load fails, and the caller tries a fresh one.
+	//
+	// A loaded session keeps its settings, but they are set again on both
+	// paths, to guard against one that was resumed when only part of them
+	// had been written. The server reports neither case by itself, so the
+	// caller has to compare what it gets back with what it asked for, and
+	// to set the rest once more.
+	var session string
+	if got, err := load(id); err == nil {
+		session = got
+	}
+	return session
+}
+
+// From multica: lockSession is generated from its query, so its doc is no
+// place for the comment's text.
+func send(q *queries) int {
+	// Lock the session before its tasks are read: a second message that // want `body-why: comment in a function body is 4 lines, .* and cut what narrates it; what a caller of send needs goes to its doc comment, or exempt the block`
+	// arrives while the first is being queued would otherwise see no task
+	// and queue one of its own, and the two would answer in either order.
+	// The lock is let go when the transaction ends.
+	n := q.lockSession()
+	if n == 0 {
+		return -1
+	}
+	n++
+	return n
 }

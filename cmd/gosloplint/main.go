@@ -96,7 +96,7 @@ func main() {
 	}
 	if exe, err := os.Executable(); err == nil && !vetTool(os.Args[1:]) && !child {
 		cmd := exec.Command(exe, os.Args[1:]...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
 		os.Exit(withFooter(cmd, os.Stderr))
 	}
 	path := flag.String("baseline", "", "a file written by gosloplint baseline: report a package's findings of a check only once they outnumber its count")

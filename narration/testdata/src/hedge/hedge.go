@@ -2,7 +2,7 @@
 // is temporary, or guess at what it does.
 package hedge
 
-// Sign is a placeholder implementation. // want `hedge: "placeholder implementation" hedges: write the code the comment promises, or say what it does and why it stops there`
+// Sign is a placeholder implementation. // want `hedge: "placeholder implementation" hedges: say as plain fact what the code does, what it leaves out and what a caller meets there; the missing part is work of its own, not this fix`
 func Sign() {}
 
 // Walk keeps this simple
@@ -99,3 +99,17 @@ func Order() {}
 func Probe() {}
 
 var _ = alertsOf
+
+// From hugo: the doubt is about a choice, which no test settles.
+func readLocal(log func(string)) {
+	// Modules may have Git data when the project has none, so don't fail.
+	// I'm not sure we should even warn, but let's do that. // want `uncertain: "I'm not sure" doubts a choice, which no test settles: say what the code does, why, and what would change it`
+	log("no local Git log")
+}
+
+// root is a package var only so tests can point it at a temporary fixture,
+// or at a temporary codebase. From beads: neither says the code will go.
+var root = "/var/lib"
+
+// Holds keeps two temporary hacks. // want `temporary: "temporary hacks"`
+func Holds() string { return root }

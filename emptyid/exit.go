@@ -33,6 +33,7 @@ var Checks = []string{FailOpen, NoOp}
 type funcInfo struct {
 	name, recv string
 	doc        string
+	obj        *types.Func
 	sig        *types.Signature
 	body       *ast.BlockStmt
 }
@@ -50,7 +51,7 @@ func (c *checker) enclosing(stack []ast.Node) funcInfo {
 				fn.recv = recvName(f.Recv.List[0].Type)
 			}
 			if obj, ok := c.pass.TypesInfo.Defs[f.Name].(*types.Func); ok {
-				fn.sig = obj.Signature()
+				fn.obj, fn.sig = obj, obj.Signature()
 			}
 			return fn
 		case *ast.FuncLit:
@@ -106,18 +107,21 @@ var (
 // optional reports whether the function says an empty input is nothing to
 // do: its name starts Try or Maybe (a best-effort call), or a sentence of
 // its doc comment about an empty value says it is valid or what it means
-// (a no-op, ignored, allowed, off, the default, "means no override").
+// (a no-op, ignored, allowed, off, the default, "means no override"), or
+// the doc says the step is taken "if requested".
 func (fn funcInfo) optional() bool {
 	words := camel.Words(fn.name)
 	if len(words) > 0 && (strings.EqualFold(words[0], "try") || strings.EqualFold(words[0], "maybe")) {
+		return true
+	}
+	if ifRequested.MatchString(strings.ToLower(fn.doc)) {
 		return true
 	}
 	for _, s := range strings.Split(strings.ToLower(fn.doc), ".") {
 		if !emptyWord.MatchString(s) && !strings.Contains(s, `""`) {
 			continue
 		}
-		if strings.Contains(s, "not allowed") || strings.Contains(s, "disallowed") || strings.Contains(s, "error") ||
-			strings.Contains(s, "invalid") {
+		if refusal(s) {
 			continue
 		}
 		for _, w := range emptyMeanings {
@@ -169,13 +173,11 @@ var removalVerbs = map[string]bool{
 }
 
 // silentExit reports whether body does nothing but leave in a way that hides
-// the empty ID, and which check that is. Statements before the exit that
-// report (a log, an error, a send, a response) make it loud.
-//
-// Not silent, because Go means them: continue, which filters an empty entry
-// out of data; a nil returned for a pointer, map, slice or interface with no
-// error beside it, which says "absent"; a bare return from a function that
-// removes; and a bare return from a function with results.
+// the empty ID, and which check that is. A statement that reports (a log, a
+// send, a response) or calls anything makes it loud. Not silent, as Go means
+// them: continue; a nil pointer, map, slice or interface with no error
+// beside it; a bare return from a function that removes, or that has
+// results.
 func (c *checker) silentExit(fn funcInfo, body []ast.Stmt) (string, bool) {
 	if len(body) == 0 || fn.sig == nil {
 		return "", false
@@ -260,11 +262,21 @@ func (c *checker) maySignal(st ast.Stmt) bool {
 				signal = signal || c.errorSlot(l)
 			}
 		case *ast.CallExpr:
-			signal = c.reports(n)
+			signal = c.reports(n) || !c.pure(n)
 		}
 		return !signal
 	})
 	return signal
+}
+
+// pure reports whether call is of a builtin, a conversion or the strings
+// package: it changes nothing a caller could see.
+func (c *checker) pure(call *ast.CallExpr) bool {
+	if tv := c.pass.TypesInfo.Types[call.Fun]; tv.IsType() || tv.IsBuiltin() {
+		return true
+	}
+	name, ok := exprName(call.Fun)
+	return ok && strings.HasPrefix(name, "strings.")
 }
 
 // errorSlot reports whether e holds an error: typed error, or named err,

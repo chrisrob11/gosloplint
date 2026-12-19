@@ -97,9 +97,13 @@ type Duplicate struct {
 	// message, sorted by Qualified.
 	Others []Declared
 	// Keep is the qualified name of the one to keep, when one package
-	// already imports the other's: the imported one, which the importer
-	// can return or wrap without a new import. "" when neither does.
+	// already imports the other's, directly or not: the imported one, which
+	// the importer can return or wrap without an import cycle. "" when
+	// neither does.
 	Keep string
+	// Homes are packages that each of them already imports, where one
+	// declaration would serve, when none imports another's.
+	Homes []string
 }
 
 // Text is the finding's message.
@@ -110,13 +114,24 @@ func (d Duplicate) Text() string {
 	}
 	fix := "return or wrap it (fmt.Errorf(\"...: %w\", " + names[0] + ")) instead of declaring a second"
 	switch {
-	case d.Exported && d.Keep == d.Qualified():
-		fix = "keep this one, whose package the other's already imports, and have the other package return or wrap it " +
+	case !d.Exported && d.Keep == d.Qualified():
+		fix = "its package already depends on this one, so export this one and have that package return or wrap it " +
 			"instead of declaring its own"
-	case d.Exported && d.Keep != "":
-		fix = "keep " + d.Keep + ", whose package this one already imports, and return or wrap it here instead of declaring " + d.Name
-	case d.Exported:
-		fix = "keep one and have the other package return or wrap it instead of declaring its own"
+	case !d.Exported:
+	case d.Keep == d.Qualified():
+		fix = "keep this one, whose package the other's already depends on, and have the other package return or wrap it " +
+			"instead of declaring its own"
+	case d.Keep != "":
+		fix = "keep " + d.Keep + ", whose package this one already depends on, and return or wrap it here instead of declaring " + d.Name
+	case len(d.Homes) > 0:
+		fix = "neither package imports the other, so declare it once in a package both already import (" + strings.Join(d.Homes, ", ") +
+			") and have each return or wrap that one"
+	default:
+		fix = "neither package imports the other, so declare it once in a package both can import, and have each return or wrap that one"
+	}
+	if slices.Contains(generic, Normalize(d.Message)) {
+		fix = "the message does not say of what: if both mean one condition, " + fix +
+			"; if not, have each message name its own (\"session not found\"), so a log tells them apart"
 	}
 	return fmt.Sprintf("%s has the message %q of %s: errors.Is against one never matches the other; %s",
 		d.Name, d.Message, strings.Join(names, ", "), fix)
@@ -140,8 +155,9 @@ type Mixed func(a, b Declared) bool
 // exported sentinel of another package, in the order of all. Not
 // duplicates, of a generic message (genericWords or fewer): an unexported
 // one and one related says it never meets, and two exported ones of
-// public packages that mixed says no package matches together, as each is
-// its package's API and merging them breaks callers for no gain. A nil
+// public packages that mixed says no package matches together, or whose
+// message names no subject ("not found"), as each is its package's API and
+// merging them breaks callers for no gain. A nil
 // related or mixed takes every two to meet.
 func Duplicates(all []Declared, related Related, mixed Mixed) []Duplicate {
 	byMsg := map[string][]Declared{}
@@ -151,16 +167,17 @@ func Duplicates(all []Declared, related Related, mixed Mixed) []Duplicate {
 	var out []Duplicate
 	for _, d := range all {
 		var others []Declared
-		generic := words(Normalize(d.Message)) <= genericWords
+		short := words(Normalize(d.Message)) <= genericWords
 		for _, o := range byMsg[Normalize(d.Message)] {
 			if o.Pkg == d.Pkg || !o.Exported {
 				continue
 			}
 			switch {
-			case !generic:
+			case !short:
 			case !d.Exported && related != nil && !related(d.Pkg, o):
 				continue
-			case d.Exported && public(d.Pkg) && public(o.Pkg) && mixed != nil && !mixed(d, o):
+			case d.Exported && public(d.Pkg) && public(o.Pkg) &&
+				(slices.Contains(generic, Normalize(d.Message)) || mixed != nil && !mixed(d, o)):
 				continue
 			}
 			others = append(others, o)

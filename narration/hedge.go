@@ -35,7 +35,7 @@ var sizing = regexp.MustCompile(`(?i)\b(?:re)?alloc\w*|\bcapacity\b|\bcap\b|\bgr
 
 // temporaryPhrases are the wordings of a comment that says the code will
 // change: "for now", "temporary workaround", "until we migrate".
-var temporaryPhrases = regexp.MustCompile(`(?i)\b(for now(?:\b[^(]|$)|temporary (?:workaround|hack|fix|solution|measure|implementation|code|patch|stopgap|shim)|` +
+var temporaryPhrases = regexp.MustCompile(`(?i)\b(for now(?:\b[^(]|$)|temporary (?:workaround|hack|fix|solution|measure|implementation|code|patch|stopgap|shim)(?:e?s)?\b|` +
 	`temporarily (?:disabled|skipped|hard-?coded|stubbed|removed|commented out|turned off)|this is temporary|` +
 	`until we (?:add|implement|support|migrate|fix|switch|move|finish|land|ship|refactor|replace|remove|drop|wire|port|upgrade|rewrite|clean up))`)
 
@@ -80,6 +80,29 @@ var codeStates = map[string]bool{
 // about the code rather than about a state the program is in.
 var forNowCompany = regexp.MustCompile(`(?i)\b(?:we|just|only|simplified|no-?op|no op|todo)\b`)
 
+// ends matches a sentence after a "for now" that says what ends it: "Finer
+// permissions come with user accounts and roles."
+var ends = regexp.MustCompile(`(?i)\b(?:comes? with|(?:once|until) (?:we|the|a|an|it|that|this)\b|will be (?:replaced|removed) (?:by|with|when|once)|when .*\b(?:lands?|ships?|arrives?|is added|is ready))\b`)
+
+// statesUnknown matches a guess that goes on to say what is not known, or
+// what would settle it, as the check asks a guess to.
+var statesUnknown = regexp.MustCompile(`(?i)\b(?:would be needed|would need|is (?:unknown|unclear|not known)|no way to (?:know|tell)|cannot (?:know|tell))\b`)
+
+// doubtsChoice matches a doubt about what the code ought to do ("I'm not sure
+// we should even warn"), not about what it does.
+var doubtsChoice = regexp.MustCompile(`(?i)\bnot sure (?:if |whether |that )?(?:we|it|this|that|i|you|there|they)\b.*?\b(?:should|ought|want|worth|need|makes sense)\b`)
+
+// mayCost matches a doubt that says what acting on it may cost: "not sure
+// if this is necessary, and it may preclude some operational patterns".
+var mayCost = regexp.MustCompile(`(?i)\b(?:because|since|(?:and|as) it (?:may|might|could|would))\b`)
+
+// leavesOut matches a "simplified version" followed by what the full one
+// does and this one does not.
+var leavesOut = regexp.MustCompile(`(?i)simplified version\b[^.]*(?:—|–|--|\b(?:without|that (?:skips|ignores|omits|leaves)|which (?:skips|ignores|omits|leaves)|instead|only)\b)`)
+
+// requirement matches the number of a requirement or a ticket: R17, ENG-204.
+var requirement = regexp.MustCompile(`\b[A-Z]{1,6}-?\d+\b`)
+
 // hedge reports each comment block of f holding a phrase of a hedge,
 // temporary or uncertain check that is on, at the line the phrase starts
 // on, once per block and check.
@@ -103,20 +126,28 @@ func hedge(pass *analysis.Pass, f *ast.File, s Settings) {
 		}
 		find(Hedge, hedgePhrases, func(p string, at int) (string, bool) { return hedgeFix(pass, f, cg, match, p, at) })
 		find(Temporary, temporaryPhrases, func(p string, at int) (string, bool) {
-			if !temporary(match, p, at) {
+			if !temporary(match, p, at) || ends.MatchString(sentenceAfter(match, at)) {
 				return "", false
 			}
 			if later.MatchString(match) {
 				return "keeps code for a need to come: if nothing exercises it today (a branch no case takes, a field no row sets), " +
 					"delete it, and add it back with the code that needs it", true
 			}
+			if strings.Contains(match, "TODO") {
+				return "marks the code temporary, and the TODO with it says what ends it but not who: write TODO(owner) or link the issue; " +
+					"if this is how the code is meant to work, drop the TODO and say that plainly", true
+			}
 			return "marks the code temporary with nothing tracking what ends it: link the issue that removes it, or write " +
 				"TODO(owner) naming what ends it; if this is how the code is meant to work, say that plainly", true
 		})
 		find(Uncertain, uncertainPhrases, func(p string, at int) (string, bool) {
 			lower := strings.ToLower(p)
-			if test && strings.Contains(lower, "should") || strings.HasPrefix(lower, "probably") && sizing.MatchString(sentenceAt(match, at)) {
+			if test && strings.Contains(lower, "should") || strings.HasPrefix(lower, "probably") && sizing.MatchString(sentenceAt(match, at)) ||
+				statesUnknown.MatchString(sentenceAt(match, at)) || strings.HasPrefix(lower, "not sure") && mayCost.MatchString(sentenceAt(match, at)) {
 				return "", false
+			}
+			if doubtsChoice.MatchString(sentenceAt(match, at)) {
+				return "doubts a choice, which no test settles: say what the code does, why, and what would change it", true
 			}
 			return "guesses: test the claim, then state it plainly; if it cannot be known, say what is unknown and why", true
 		})
@@ -125,8 +156,10 @@ func hedge(pass *analysis.Pass, f *ast.File, s Settings) {
 
 // hedgeFix is the fix a hedge's message names, and false where phrase, at
 // offset at of text, is no hedge: a "for simplicity" justifying a design
-// choice, as no corner it cuts is named. A hedge about an unused parameter
-// is fixed by dropping it; a stub that answers success, by making it fail.
+// choice, as no corner it cuts is named; a shorter form of something that
+// says what it leaves out; a "not yet" that names the requirement to come. A hedge
+// about an unused parameter is fixed by dropping it; a stub that answers
+// success, by making it fail. No fix asks for the missing feature.
 func hedgeFix(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup, text, phrase string, at int) (string, bool) {
 	sentence := sentenceAt(text, at)
 	lower := strings.ToLower(phrase)
@@ -136,7 +169,9 @@ func hedgeFix(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup, text, phra
 			"if an interface or a callback type fixes the signature, say which instead", true
 	case lower == "for simplicity" && !cornerCut.MatchString(sentence):
 		return "", false
-	case lower == "simplified version" && wrapperDoc(f, cg):
+	case lower == "simplified version" && (wrapperDoc(f, cg) || leavesOut.MatchString(sentence)):
+		return "", false
+	case lower == "not yet implemented" && requirement.MatchString(sentence):
 		return "", false
 	case lower == "not yet implemented" && skipsBelow(pass, f, cg):
 		return "", false
@@ -145,10 +180,11 @@ func hedgeFix(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup, text, phra
 	case lower == "not yet implemented" || lower == "placeholder implementation":
 		if name, ok := stubOf(pass, f, cg); ok {
 			return "hedges, and " + name + " reports success: a stub must fail until it is written, so no caller takes it for done: " +
-				"return an error, or 501 Not Implemented from an HTTP handler; or write the code", true
+				"return an error, or 501 Not Implemented from an HTTP handler", true
 		}
 	}
-	return "hedges: write the code the comment promises, or say what it does and why it stops there", true
+	return "hedges: say as plain fact what the code does, what it leaves out and what a caller meets there; " +
+		"the missing part is work of its own, not this fix", true
 }
 
 // wrapperDoc reports whether cg documents a function whose body is one
@@ -174,11 +210,18 @@ func wrapperDoc(f *ast.File, cg *ast.CommentGroup) bool {
 	return false
 }
 
-// skipsBelow reports whether a call within the three lines below cg skips
-// the test (t.Skip, or a helper named for skipping): the comment says why
-// the test is skipped, a fact about the product, not a hedge.
+// skipsBelow reports whether a call within the three lines below cg, or
+// anywhere below it in the test cg sits in, skips the test (t.Skip, or a
+// helper named for skipping): the comment says why the test, or the case a
+// table lists, is skipped, a fact about the product, not a hedge.
 func skipsBelow(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup) bool {
 	end := pass.Fset.Position(cg.End()).Line
+	last := end + 3
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && strings.HasPrefix(fn.Name.Name, "Test") && fn.Pos() < cg.Pos() && cg.End() < fn.End() {
+			last = pass.Fset.Position(fn.End()).Line
+		}
+	}
 	found := false
 	ast.Inspect(f, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -186,7 +229,7 @@ func skipsBelow(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup) bool {
 			return !found
 		}
 		line := pass.Fset.Position(call.Pos()).Line
-		if line <= end || line > end+3 {
+		if line <= end || line > last {
 			return true
 		}
 		name := ""

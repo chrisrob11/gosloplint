@@ -44,3 +44,24 @@ func Read() error { return fmt.Errorf("profile store ended too early: %w", io.EO
 func Describe() error {
 	return fmt.Errorf("profile label is not usable here: %v", ErrInvalidProfileName)
 }
+
+// ErrBadRequest is every request the runner refuses.
+var ErrBadRequest = errors.New("invalid request")
+
+// Check is from artex's runner: one sentinel for all of its refusals, and
+// for the text another process sent.
+func Check(argv []string, server, reply string) error {
+	switch {
+	case reply != "":
+		return fmt.Errorf("%w: %s", ErrBadRequest, reply)
+	case len(argv) == 0:
+		return fmt.Errorf("%w: argv must be non-empty", ErrBadRequest)
+	case server == "":
+		return fmt.Errorf("%w: server %q has no administrator runtime profile", ErrBadRequest, server)
+	}
+	return nil
+}
+
+// Refused tells them from other errors, which returns the sentinel no
+// further.
+func Refused(err error) bool { return errors.Is(err, ErrBadRequest) || err == ErrInvalidProfileName }

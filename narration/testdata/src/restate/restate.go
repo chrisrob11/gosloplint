@@ -49,3 +49,9 @@ func Other() {}
 func clearRaw() {}
 
 var _ = clearRaw
+
+// Screen is a terminal's.
+type Screen struct{ cursor bool }
+
+// HideCursor hides the cursor.
+func (s *Screen) HideCursor() { s.cursor = false }

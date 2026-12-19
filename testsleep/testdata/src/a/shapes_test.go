@@ -90,8 +90,8 @@ func (p *pacedReader) Read(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// A fake with a fixed delay, and one whose delay field every test sets,
-// are still reported: the delay is the scenario, which synctest runs.
+// A fake with a fixed delay is reported; one whose delay is a field is
+// not, also when every test sets it.
 type slowFake struct{ delay time.Duration }
 
 func (s *slowFake) Get() int {
@@ -105,7 +105,7 @@ type chunkReader struct {
 }
 
 func (p *chunkReader) Read(b []byte) (int, error) {
-	time.Sleep(p.delay) // want `fake-latency: time.Sleep in a fake`
+	time.Sleep(p.delay)
 	p.count--
 	return len(b), nil
 }
@@ -158,11 +158,12 @@ func upload(string) {}
 // code only lets the clock tick between two steps.
 func TestQueueOrder(t *testing.T) {
 	upload("expired")
-	time.Sleep(time.Millisecond) // want `timestamp: a time.Sleep of a few milliseconds only lets the clock tick between two steps, so the test depends on the clock's resolution .*: set the times the code compares explicitly \(a timestamp field, a now func the test controls, os.Chtimes for a file\); if it waits for something, wait on that instead`
+	time.Sleep(time.Millisecond) // want `timestamp: a time.Sleep of a few milliseconds only lets the clock tick between two steps, so the test depends on the clock's resolution: set the times the code compares \(a timestamp field, a now func the test controls, os.Chtimes for a file\), also for a TTL that must run out; when the code stamps its own times and takes none, loop until time.Now\(\), cut to the precision it keeps, is after the last one; if it waits for something to happen, wait on that instead`
 	upload("fresh")
 	time.Sleep(5 * time.Millisecond) // want `timestamp: a time.Sleep of a few milliseconds`
 	upload("fresher")
 	time.Sleep(20 * time.Millisecond) // want `time.Sleep waits a fixed time`
+	upload("freshest")
 }
 
 var _, _, _, _ = runHangingServer, scriptCmds, plainQuerier, slowBody
@@ -185,7 +186,7 @@ func TestPoolHoldsSlots(t *testing.T) {
 			return
 		}
 		sent += 8
-		time.Sleep(time.Millisecond) // want `time.Sleep waits a fixed time`
+		time.Sleep(time.Millisecond) // want `^time.Sleep spaces the passes of a loop`
 	}
 }
 

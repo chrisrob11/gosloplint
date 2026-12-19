@@ -36,15 +36,17 @@ Checks:
   this no longer has any effect"), so it is not read; the rest of the block is.
   Nor is a sentence naming a release (`v1.2`, `version 1.2`, `Go 1.21`):
   "Renamed from Pad in v0.144.0" tells a caller what to update, which is
-  documentation, not narration.
+  documentation, not narration. Nor is what a port is kept equal to ("to
+  match the original implementation"): it is why the code is written so.
 
-- `warnsign`: a second warning marker in one declaration, within 50 lines
-  of the one before it. A marker is ⚠
+- `warnsign`: two warnings marked in one declaration, or three markers of
+  any kind, each within 50 lines of the one before it. A marker is ⚠
   anywhere on a line, or `WARNING:`, `IMPORTANT:`, `CRITICAL:`, `CAUTION:`,
   `NOTE:`, `NB:` (or `Warning:`, `Important:`, `Critical:`, `Caution:`,
   `Note:`, bold or not) opening one. One marker can say "a reader must not
-  miss this"; a marker on every comment marks none. A unit with more than
-  one is reported once, at its second marker, and the finding names every
+  miss this"; a marker on every comment marks none. `NOTE:` and `NB:` mark
+  an aside, so two of them, or one beside a warning, drown nothing and are
+  not reported. A unit over that is reported once, at its second marker, and the finding names every
   marker with its line. It does not pick the one to keep: which comment's
   violation breaks something is the reader's call, and the first strong
   word is often not it. A marker line stating an API's stability (`NOTE:
@@ -70,7 +72,7 @@ Checks:
   paragraph counts again. Markers more than 50 lines apart are not read
   together: in one long function each warns of its own hazard where it
   applies, so a unit's markers are split into runs at such gaps and each
-  run of two or more is reported at its second marker. An icon in a row of
+  run is read alone. An icon in a row of
   a markdown table (a line holding `|` in a comment with a `---|---` header
   rule, as a type doc's table marking its debug-only rows with ⚠) is a table cell, not a
   warning, and is not counted. A single marker is never reported: `Note:`
@@ -82,7 +84,9 @@ Checks:
   with `returns`; and every word after it is one of the name's words or
   filler: the, a, given, relative, key, value, back, zero, specified. The
   comment must be the whole doc, one sentence with no inner punctuation.
-  `// SetRaw sets the relative key.` and `// ResetFailureCount sets the
+  An exported function of no parameters, no results and one plain statement
+  is not reported (`// HideCursor hides the cursor.`): its name is all there
+  is to say, and Go wants the doc. `// SetRaw sets the relative key.` and `// ResetFailureCount sets the
   failure count back to zero.` are reported; `// Close closes the input.`
   names what is closed, which the name does not, and is not. A comment
   that says where, when or why (`sets the key under the lock`) is not. An
@@ -111,14 +115,18 @@ Checks:
   whose functions are written is stale, and the message says to delete it
   or name what is still missing. Not reported: `simplified version of X`
   documenting a function whose body is one call (`DownloadFileSimple`
-  filling in `DownloadFile`'s options), a wrapper that cuts no corner; and
-  `not yet implemented` above a call that skips the test (`t.Skip`, a
-  `skipIfNoServer` helper) within three lines, which says why the test
-  skips, a fact about the product.
+  filling in `DownloadFile`'s options), a wrapper that cuts no corner, or
+  saying what it leaves out ("a simplified version without mouse
+  movement"); `not yet implemented` in a sentence naming the requirement or
+  ticket to come (`R17`, `ENG-204`); and `not yet implemented` above a call that skips the test (`t.Skip`, a
+  `skipIfNoServer` helper), within three lines or further down the same
+  test, which says why the test, or a case of its table, skips, a fact about
+  the product.
 
 - `temporary`: a comment that says the code will change, with nothing
   tracking what ends it: `for now`, `temporary workaround` (or hack, fix,
-  solution, shim, ...), `temporarily disabled` (or skipped, hard-coded,
+  solution, shim, ..., as whole words: a `temporary fixture` is none),
+  `temporarily disabled` (or skipped, hard-coded,
   stubbed, ...), `this is temporary`, `until we` migrate (or add,
   implement, support, fix, switch, replace, remove, ...). An issue (`#123`,
   "issue") or a link in the sentence tracks it, and so does a `TODO(owner)`
@@ -130,7 +138,9 @@ Checks:
   and are not reported; nor is `for
   now()`, or a `for now` whose sentence gives its reason or its end
   (because, since, until, unless, once, while, pending, "so", "as it",
-  "see"). A `temporarily disabled` (or skipped, ...) counts when what is
+  "see"), or whose next sentence says what ends it ("Finer permissions come
+  with user accounts"). Beside a `TODO` with no owner, the message asks for
+  the owner alone. A `temporarily disabled` (or skipped, ...) counts when what is
   disabled is code: it opens its clause, or follows we, a test, check,
   feature, rule or handler, or a declaration named first ("Batch is
   temporarily disabled"); "the account is temporarily disabled" is a state
@@ -146,7 +156,9 @@ Checks:
   ("Cleanup should work even if Provision fails"). "a 401 probably means the
   key was revoked" is about the world, not the code. Neither is reported,
   nor a `probably enough` on a capacity hint ("probably enough up front to
-  not need to reallocate"), an estimate nothing can test.
+  not need to reallocate"), an estimate nothing can test; nor a sentence that
+  already says what is not known or what acting on it may cost ("not sure if
+  this is necessary, and it may preclude some rollover patterns").
 
   One finding per block and check; text inside closed quotes is not read.
 
@@ -205,7 +217,9 @@ release: `Renamed from Dump in v0.14.0` is not reported.
 
 ### `warnsign`
 
-Keep one marker, on the comment whose violation breaks something (lost
+When no marker is a warning (only `NOTE:` and `NB:`), drop them all: keep as
+plain sentences those that say why, and cut those that recount a change.
+Otherwise keep one marker, on the comment whose violation breaks something (lost
 data, a deadlock, a leak), and make the others plain sentences that say
 what goes wrong. The finding lists every marker; it does not choose, as
 the first `IMPORTANT:` may be narration while a `NOTE:` holds the
@@ -248,8 +262,9 @@ or goes.
 
 ### `hedge`
 
-Write the code the comment promises, or say what it does and why it
-stops there.
+Say as plain fact what the code does, what it leaves out and what a caller
+meets there. Do not build the missing part to silence the finding: that is
+work of its own, with its own tests and review.
 
 ```go
 // Before
@@ -294,6 +309,9 @@ hedge.
 // Server mode is required until embedded mode returns (#5520).
 ```
 
+A `TODO` beside it that says what ends it needs only an owner: `TODO(ana):
+stream the answer`.
+
 Code kept for later is deleted, not tracked:
 
 ```go
@@ -317,6 +335,18 @@ unknown and why.
 
 // After
 // Close is idempotent: a second call returns nil (TestCloseTwice).
+```
+
+A doubt about a choice, not about what the code does, is settled by no test.
+Say what was chosen, why, and what would change it:
+
+```go
+// Before
+// I'm not sure we should even warn, but let's do that for now.
+
+// After
+// Warn, not fail: the modules' Git data is read already. An error here would
+// break sites that work without the local repository's.
 ```
 
 ## When an ignore is right

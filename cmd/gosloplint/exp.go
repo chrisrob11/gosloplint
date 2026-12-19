@@ -101,7 +101,7 @@ func loadErrors(what string, pkgs []*packages.Package) error {
 	var errs []string
 	packages.Visit(pkgs, nil, func(p *packages.Package) {
 		for _, e := range p.Errors {
-			errs = append(errs, e.Error())
+			errs = append(errs, explainUndefined(e.Error()))
 		}
 	})
 	if len(errs) == 0 {

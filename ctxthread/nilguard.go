@@ -34,6 +34,88 @@ func nilGuarded(pass *analysis.Pass, stack []ast.Node, ctxType types.Type) (ast.
 	return defaultReplaced(pass, stack, ctxType)
 }
 
+// defaultContext reports whether the call is the default of a function that
+// returns a context it keeps or derives (if d.rootCtx != nil { return
+// d.rootCtx }; return context.Background()): the type's own unset state. A
+// ctx parameter would be no fix, as the function is there to supply one.
+// Where the other context it returns is its parameter, x is that one.
+func (m *maker) defaultContext(ctxType types.Type) (x string, ok bool) {
+	if len(m.stack) < 2 || !m.handsOn() {
+		return "", false
+	}
+	if _, isRet := m.stack[len(m.stack)-2].(*ast.ReturnStmt); !isRet {
+		return "", false
+	}
+	fn := m.stack[innermostFunc(m.stack)]
+	tested := map[string]bool{}
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return n == fn
+		case *ast.IfStmt:
+			for _, op := range []token.Token{token.EQL, token.NEQ} {
+				if e, is := nilTest(m.pass, n.Cond, op, ctxType); is {
+					tested[types.ExprString(e)] = true
+				}
+			}
+		case *ast.ReturnStmt:
+			for _, r := range n.Results {
+				if r = ast.Unparen(r); r == ast.Expr(m.call) || !implements(m.pass.TypesInfo.TypeOf(r), ctxType) || m.pass.TypesInfo.Types[r].IsNil() {
+					continue
+				}
+				if isParam(m.pass, m.stack, r) {
+					x = types.ExprString(r)
+				} else if call, isCall := r.(*ast.CallExpr); !isCall || !m.makesOne(call) {
+					ok = true
+				}
+			}
+		}
+		return true
+	})
+	if ok || !tested[x] {
+		x = ""
+	}
+	return x, ok
+}
+
+// makesOne reports whether call is context.Background or context.TODO.
+func (m *maker) makesOne(call *ast.CallExpr) bool {
+	fn, ok := typeutil.Callee(m.pass.TypesInfo, call).(*types.Func)
+	return ok && (fn.FullName() == "context.Background" || fn.FullName() == "context.TODO")
+}
+
+// holderGuarded reports whether the call atop stack stands in where what
+// holds the context, a *cobra.Command or an *http.Request, is nil: in the
+// body of if cmd == nil, or a default the next statement replaces (if cmd
+// != nil { ctx = cmd.Context() }). The code already uses the context where
+// there is one, and cmd.Context() would panic where there is none.
+func holderGuarded(pass *analysis.Pass, stack []ast.Node) bool {
+	fn := innermostFunc(stack)
+	for i := len(stack) - 2; i > fn && i > 0; i-- {
+		ifs, ok := stack[i].(*ast.IfStmt)
+		if ok && (stack[i+1] == ifs.Body && testsHolder(pass, ifs.Cond, token.EQL) ||
+			ifs.Else != nil && stack[i+1] == ifs.Else && testsHolder(pass, ifs.Cond, token.NEQ)) {
+			return true
+		}
+	}
+	name, next := replacedNext(stack)
+	return next != nil && testsHolder(pass, next.Cond, token.NEQ) && assigns(next.Body, name)
+}
+
+// testsHolder reports whether cond compares a command or a request with
+// nil by op.
+func testsHolder(pass *analysis.Pass, cond ast.Expr, op token.Token) bool {
+	found := false
+	ast.Inspect(cond, func(n ast.Node) bool {
+		if bin, ok := n.(*ast.BinaryExpr); ok && bin.Op == op && pass.TypesInfo.Types[bin.Y].IsNil() {
+			t := pass.TypesInfo.TypeOf(bin.X)
+			found = found || isCobraCommand(t) || isRequest(t)
+		}
+		return !found
+	})
+	return found
+}
+
 // nilTest returns x when cond is `x op nil` or `nil op x` and x is a
 // context, or, for ==, a && chain holding one (for !=, a || chain): the
 // branch where cond holds (or fails, for !=) has x nil.
@@ -63,31 +145,38 @@ func nilTest(pass *analysis.Pass, cond ast.Expr, op token.Token, ctxType types.T
 // `v := ...` (or `v = ...`) and the next statement is
 // `if x != nil { v = ... }`: the call is what v holds when x is nil.
 func defaultReplaced(pass *analysis.Pass, stack []ast.Node, ctxType types.Type) (ast.Expr, bool) {
-	n := len(stack)
-	if n < 3 {
+	name, next := replacedNext(stack)
+	if next == nil {
 		return nil, false
 	}
-	assign, ok := stack[n-2].(*ast.AssignStmt)
-	if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-		return nil, false
-	}
-	block, ok := stack[n-3].(*ast.BlockStmt)
-	if !ok {
-		return nil, false
-	}
-	i := slices.Index(block.List, ast.Stmt(assign))
-	if i < 0 || i+1 >= len(block.List) {
-		return nil, false
-	}
-	ifs, ok := block.List[i+1].(*ast.IfStmt)
-	if !ok {
-		return nil, false
-	}
-	x, ok := nilTest(pass, ifs.Cond, token.NEQ, ctxType)
-	if !ok || !assigns(ifs.Body, types.ExprString(assign.Lhs[0])) {
+	x, ok := nilTest(pass, next.Cond, token.NEQ, ctxType)
+	if !ok || !assigns(next.Body, name) {
 		return nil, false
 	}
 	return x, true
+}
+
+// replacedNext returns the variable the call atop stack is the whole value
+// of, as written, and the if statement right after that assignment, or nil.
+func replacedNext(stack []ast.Node) (string, *ast.IfStmt) {
+	n := len(stack)
+	if n < 3 {
+		return "", nil
+	}
+	assign, ok := stack[n-2].(*ast.AssignStmt)
+	if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+		return "", nil
+	}
+	block, ok := stack[n-3].(*ast.BlockStmt)
+	if !ok {
+		return "", nil
+	}
+	i := slices.Index(block.List, ast.Stmt(assign))
+	if i < 0 || i+1 >= len(block.List) {
+		return "", nil
+	}
+	ifs, _ := block.List[i+1].(*ast.IfStmt)
+	return types.ExprString(assign.Lhs[0]), ifs
 }
 
 // assigns reports whether body assigns to the variable written as name.

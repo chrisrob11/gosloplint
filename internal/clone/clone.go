@@ -1,6 +1,7 @@
 package clone
 
 import (
+	"cmp"
 	"fmt"
 	"go/token"
 	"slices"
@@ -18,6 +19,10 @@ const (
 	Test = "test"
 )
 
+// Below is the Home of a function two packages share when neither imports
+// the other.
+const Below = "a package both already import or a new internal one (neither of the two imports the other)"
+
 // Clone is two runs of statements with the same shape. A is the earlier
 // occurrence, by file name and then line; B, the later, is where a clone is
 // reported.
@@ -31,6 +36,11 @@ type Clone struct {
 	// more are further copies of A in B's declaration, each in a block of
 	// its own: the other closures of a list of them.
 	more []Clone
+	// Home is where a function shared across packages can go without an
+	// import cycle, "" when the caller of Clones has not said.
+	Home string
+	// advice is what moving the statements into one function must keep.
+	advice advice
 }
 
 // addMore folds c, a pair of other blocks than the clone's, into more:
@@ -87,7 +97,8 @@ func (c Clone) Check(cross bool) string {
 }
 
 // Message is the finding of check reported at c.B, naming the fix that
-// check needs. file is how to name c.A's file: its base name within one
+// check needs and what a literal move of the statements would change (see
+// advice). file is how to name c.A's file: its base name within one
 // package, a relative path across packages. Copies that differ in one call
 // alone are told so first: one of the two calls is often the wrong one.
 func (c Clone) Message(file, check string) string {
@@ -96,31 +107,33 @@ func (c Clone) Message(file, check string) string {
 	switch check {
 	case Cross:
 		prefix, lines = Cross+": ", lines+", in another package"
-		fix = "move the shared statements into one function of a package both import (the earlier copy's, or a new " +
-			"internal package), and call it from both"
+		home := cmp.Or(c.Home, Below)
+		fix = "move the shared statements into one function in " + home + ", and call it from both"
+		if c.advice.cut != "" {
+			fix = c.advice.cut + "; put that function in " + home
+		}
 	case Test:
 		prefix = Test + ": "
 		fix = "make the two one table-driven test, a case per value that differs, or move the shared steps into a " +
 			"helper that calls t.Helper()"
+		if c.advice.cut != "" {
+			fix = "make the two one table-driven test, a case per value that differs, or " + c.advice.cut
+		}
+	default:
+		fix = cmp.Or(c.advice.cut, fix)
 	}
-	if a, b, ok := c.diff.oneCall(); ok {
-		return prefix + lines + ", but for one call, " + b + " here and " + a + " there: a near-copy that differs in " +
-			"one call is where a mismatch hides, so check each copy calls the one it needs, then " + fix
+	if len(c.advice.notes) > 0 {
+		fix += "; " + strings.Join(c.advice.notes, "; ")
+	}
+	if p := c.advice.oneCall; p != nil {
+		one := p.here + " here and " + p.there + " there"
+		if p.here == p.there {
+			one = "as each copy has its own " + p.here
+		}
+		return prefix + lines + ", but for one call, " + one + ": check that each copy " +
+			"calls the one it needs, as a mismatch hides in a near-copy, then " + fix + "; if both are right, pass that call in as a func" + p.returning()
 	}
 	return prefix + lines + ": " + fix
-}
-
-// shareable reports whether one function both copies call reads better
-// than c's copies. It does not when the copies read two fields or more of
-// values of two declared types, as an int and a float histogram's builders
-// or a StatefulSet's and a DaemonSet's diff do: sharing them needs an
-// interface of getters or generics over fields Go has not got. Nor does it
-// when they differ in maxParams values or more, one for every
-// linesPerParam lines or fewer: the copies are data, and the function's
-// parameter list would be harder to read than they are.
-func (c Clone) shareable() bool {
-	n := c.diff.params()
-	return !c.diff.overTypes() && (n < maxParams || n*linesPerParam <= c.B.End-c.B.Start+1)
 }
 
 // perType reports whether c's copies are one short step written once per

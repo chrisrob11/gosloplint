@@ -21,15 +21,16 @@ func TestPiecesSplitAFormatAtItsVerbs(t *testing.T) {
 	}
 }
 
-// TestBuildsNeedsThreeWordsOnTheShorterSide: or one joined code built
-// whole, never a plain word.
-func TestBuildsNeedsThreeWordsOnTheShorterSide(t *testing.T) {
+// TestBuildsNeedsTheWholeText: three words of it or more, or one joined
+// code built whole, never a plain word.
+func TestBuildsNeedsTheWholeText(t *testing.T) {
 	for _, tc := range []struct {
 		piece, text string
 		want        bool
 	}{
 		{"lease expired on", "lease expired on", true},
 		{"metadata key not found", "metadata key not found: repo_id", true},
+		{"file not found", "executable file not found", false},
 		{"issue not found", "not found", false},
 		{"not found", "task 7 not found", false},
 		{"remote already exists", "already exists", false},

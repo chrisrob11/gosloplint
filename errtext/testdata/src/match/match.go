@@ -1,4 +1,4 @@
-package match // want package:`sentinels \[ErrGone\] built \[\]`
+package match
 
 import (
 	"bufio"
@@ -21,7 +21,7 @@ const busy = "resource busy"
 // func returns an int, so none is a helper that may hold the match.
 
 func contains(err error) int {
-	if strings.Contains(err.Error(), "timeout") { // want `the text of err matched by strings.Contains: no sentinel or error type carries this text, so each match is a guess at wording that may change: put the match in one named helper, such as func isConnRefused\(err error\) bool, and call that everywhere \(if this module builds the error, declare a sentinel where it does instead\)`
+	if strings.Contains(err.Error(), "timeout") { // want `the text of err matched by strings.Contains: no sentinel or error type in sight carries this text, so each match is a guess at wording that may change: if the producer's error type has a code or status that says the same, match that with errors.As; else put the match in one named helper, such as func isConnRefused\(err error\) bool, and call that everywhere \(if this module builds the error, declare a sentinel where it does instead\)`
 		return 1
 	}
 	return 0
@@ -103,9 +103,25 @@ func carriedPart(err error) bool {
 	return strings.Contains(err.Error(), busy) // want `errBusy carries this message`
 }
 
-func carriedContained(err error) bool {
-	return strings.HasSuffix(err.Error(), "source busy") // want `errBusy carries this message`
+// Part of one, of fewer than three words, names it only in an error this
+// package returned: "found" is in anyone's.
+func carriedContained(err error) int {
+	if strings.HasSuffix(err.Error(), "source busy") { // want `the text of err matched by strings.HasSuffix: no sentinel`
+		return 1
+	}
+	if err := acquire(); strings.HasSuffix(err.Error(), "source busy") { // want `no sentinel`
+		return 2
+	}
+	if err := acquire(); strings.Contains(err.Error(), "busy") { // want `no sentinel`
+		return 3
+	}
+	if err := acquire(); strings.Contains(err.Error(), "Resource") { // want `errBusy carries this message`
+		return 4
+	}
+	return 0
 }
+
+func acquire() error { return errBusy }
 
 // A short text is too common to name the sentinel that holds it.
 func carriedSubstring(err error) int {

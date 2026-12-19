@@ -46,9 +46,9 @@ func toAPIError(err error) error   { return err }
 func (*ListActorsRequest) GetOptions() options         { return options{} }
 func (*ListActorTemplatesRequest) GetOptions() options { return options{} }
 
-// ListActors and ListActorTemplates differ in one call that is not the
-// type's: ListActorTemplates calls DeleteActors, the slip a per-type copy
-// hides, so the pair is still reported.
+// ListActors and ListActorTemplates call two functions that differ and build
+// two types: a function of both would take more than it saves, so the pair
+// is not reported.
 func (s *service) ListActors(ctx context.Context, req *ListActorsRequest) (*ListActorsResponse, error) {
 	if errs := ValidateListActorsRequest(req); len(errs) > 0 {
 		return nil, toAPIError(errors.Join(errs...))
@@ -62,7 +62,7 @@ func (s *service) ListActors(ctx context.Context, req *ListActorsRequest) (*List
 }
 
 func (s *service) ListActorTemplates(ctx context.Context, req *ListActorTemplatesRequest) (*ListActorTemplatesResponse, error) {
-	if errs := ValidateListActorTemplatesRequest(req); len(errs) > 0 { // want `lines \d+-\d+ duplicate lines \d+-\d+ of pertype.go \(service.ListActors\)`
+	if errs := ValidateListActorTemplatesRequest(req); len(errs) > 0 {
 		return nil, toAPIError(errors.Join(errs...))
 	}
 	ctx = withSpace(ctx, req.Space, len(req.Space) > 0)

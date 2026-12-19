@@ -1,0 +1,13 @@
+go_library(
+    name = "bazel",
+    srcs = [
+        "blocked_counter.go",
+        "store.go",
+    ],
+)
+
+go_test(
+    name = "bazel_test",
+    srcs = ["qj7_failopen_test.go"],
+    embed = [":bazel"],
+)

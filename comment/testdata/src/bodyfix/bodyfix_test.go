@@ -20,11 +20,10 @@ func TestApply(t *testing.T) {
 	})
 }
 
-// From substrate: in a test, the lines a long comment explains go to a
-// helper or a subtest, not to a function of the package.
+// From substrate: two lines of a test are too few for a helper.
 func TestUpgrade(t *testing.T) {
 	w := &wire{}
-	// Every actor resumes on a new worker with its memory, or cold-boots // want `body: comment in a function body is 4 lines, limit 3: a long explanation above several statements says the code wants a name; move the lines it explains into a helper, or a t.Run subtest, whose name carries it, and cut what narrates the next lines, or exempt`
+	// Every actor resumes on a new worker with its memory, or cold-boots // want `body-why: comment in a function body is 4 lines, limit 3: it sits above lines too few, or too tied to the code around them, to be a function: trim it to their why`
 	// on the new default runtime when its version was retired, and so does
 	// one created after the upgrade from the old golden snapshot, which
 	// is why the fresh actor joins the list here.

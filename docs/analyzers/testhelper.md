@@ -19,7 +19,8 @@ Not reported:
 
 - a setup helper over a function whose error cases a test asserts directly:
   a test function (not a `must` helper) calls it and checks that it fails,
-  with `err == nil`, `(err != nil) != tc.wantErr`, an assertion named for
+  with `err == nil`, `(err != nil) != tc.wantErr`, a comparison with the
+  error it expects (`err != ErrInvalidKey`), an assertion named for
   errors (`require.Error`, `assert.ErrorIs`, `assert.EqualError`),
   `errors.Is`/`errors.As`, or a type assertion or type switch on the error
   (`ue, ok := err.(*UnsupportedError)`). Then the helper hides nothing, and

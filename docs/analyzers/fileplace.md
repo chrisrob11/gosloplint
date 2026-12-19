@@ -78,7 +78,13 @@ with no methods of its own, a row or a config struct, which is data a
 type's methods may sit next to; nor one of a group of three or more such
 methods of one type in one non-test file (seven `Caches` getters in
 `filecache_config.go`): the file is that type's concern, and moving one
-would split the group. `testname`: `foo_test.go`
+would split the group; nor one whose every caller outside tests is in the
+file it sits in; nor one beside a method of the same type that calls a
+function the file declares (`ClawHubConfig.BuildRegistry` calling
+`NewClawHubRegistry` ties the config's methods to that file); nor, of the
+methods a test file adds, one the type needs to satisfy an interface the
+package names (`hasSynced`), or one used as a value (`run(p.env)`), which no
+plain function can replace. `testname`: `foo_test.go`
 and `foo_<suffix>_test.go` for a source `foo.go`, with the suffixes
 `internal`, `integration`, `external`, `bench`, `fuzz`, `example` and
 `fake` (`wasteland_fake_test.go` holding the package's fake);
@@ -89,7 +95,14 @@ a stem spelling a run of the words of a name the test file itself
 declares, a test file named for the behaviour its tests exercise as
 `net/http`'s are (`retries_test.go` holding `TestResponseRetryHeader`,
 `acceptance_test.go` holding `TestAcceptanceReply`,
-`slot_commit_boundary_test.go` holding `slotCommitBoundaryConn`);
+`slot_commit_boundary_test.go` holding `slotCommitBoundaryConn`); a stem
+whose words are in the tests' names in any order, its kind (`_bench`,
+`_fuzz`) aside (`schema_trusted_bots_test.go` holding
+`TestSandboxMCPTrustedBotsSchema`), all but one of them when it has three
+or more; one with a word that is in the name of each of several tests
+(`claimer_contract_test.go` holding `TestClaimerTakesOpenRow` and its
+like); one whose first word is a prefix three test files share
+(`schema_*_test.go`) and half of whose other words are in the tests' names;
 the package's general test file, `<pkg>_test.go`, or one named for the
 directory, alone or with one of those suffixes, a plural's `s` aside
 (`sitematrix_integration_test.go` in package `sitesmatrix`); `<pkg>_<x>_test.go` only
@@ -131,7 +144,12 @@ and a recorder) and has no one test to sit beside; and a
 (`runtime_types.go` holding a package's response structs), with an enum's
 values and constructors of them; a `types.go` holding at least as many
 types as other declarations, Go's convention for a package's types (a
-wire contract's types and its version constant); and a
+wire contract's types and its version constant), or whose other
+declarations are one group of constants, or constants named for a type of
+the file; `base` and `manager` in a family of three files or more of one
+prefix (`codemeta_base.go` among `codemeta_*.go`), where the word names the
+member; a test file whose own tests hold the word
+(`TestSupportedTypesLockstep` in `agent_supported_types_test.go`); and a
 `<concern>_helpers.go` (or `_util`, `_common`) whose other part names a
 concern and whose declarations two other files or more use
 (`reflect_helpers.go` serving the template functions' files), which
@@ -149,9 +167,11 @@ only file; the portable base platform files share (`reaper.go` beside
 `reaper_linux.go` and `reaper_other.go`); a
 file of nothing but blank imports (`import _ "image/png"`), which exists to
 register what it imports, or of `init` functions alone, a registration a
-build can leave out or tag; a file declaring an `init` function whose name two
-sibling directories of the package repeat (each of Hugo's `tpl/*`
-packages registers its template namespace in `init.go`), a pattern a
+build can leave out or tag; a file whose name two sibling directories of the
+package repeat, each declaring a function it declares too (each of Hugo's
+`tpl/*` packages registers its template namespace in the `init` of `init.go`;
+each of a CLI's command packages lists its commands in the `Shortcuts` of
+`shortcuts.go`), a pattern a
 reader finds the rest by; a file of more than 40 lines' bytes (64 bytes
 a line, from the package clause on), one long literal such as a prompt
 in few lines, which folding would make another file worse; an item of a
@@ -167,7 +187,21 @@ part two or more other source files share (`codemod_rename.go` among
 `codemod_*.go`, `view_get.go` among `view_*.go`), one registration per
 file; and a file of two or more constants and nothing else that share a
 type or a first word (`action_paths.go` holding the paths a setup step
-uses).
+uses); one of three files or more that end in the same two parts
+(`accent_picker_input.go` beside `path_picker_input.go`); the file
+holding a command's `main`; `testing.go`, the
+seam other packages' tests use, and a file whose name ends in `_testing`,
+`_fake`, `_mock` or `_stub` (`wsl_fake.go`), kept apart from the code it
+stands in for; a file that a `//go:embed` line of the package names, whose
+text the program reads (and no file is told to fold into one); a file
+whose own comment says why it is one ("kept in a separate file so tests can
+replace it", "lives outside rowSource's files"); one method of a type kept
+a file per method (`dcs.go` holding `Terminal.handleDcs` beside `esc.go`
+and `osc.go`); a file holding only a `//go:generate` line
+or a `+kubebuilder` marker; a file embedding a file of its own name
+(`loader.go` for `loader.mjs`); and a file with no one home: two files or
+more use it, only other packages do, its type is in a generated file (a
+method added to a protobuf message), or the fold would pass `long-lines`.
 
 Scope: each rule reads one package pass. `testname` reads the names of the
 non-test `.go` files in the package's directory from the directory itself,
@@ -200,6 +234,10 @@ In golangci-lint they are `fileplace.disable`, `fileplace.enable`,
 
 ## How to fix
 
+Where the directory's `BUILD.bazel` or `BUILD` names the file, the message
+says so: a file renamed, split or folded needs its target's lists changed in
+the same edit, or the Bazel build breaks.
+
 ### `receiver`
 
 Move the method into the file the message names: the one file that
@@ -227,20 +265,40 @@ test, `func remember(l *jepaLink, ...)`, or put it in `export_test.go`.
 
 ### `testname`
 
-Name the file for the source file whose code it tests,
-`foo_test.go` or `foo_internal_test.go`, or fold its tests into that file's
-test.
+The message says which source files the tests use. When they use one, rename
+the file for it (`foo_test.go`, or `foo_internal_test.go` where that is
+taken), or fold the tests into its test file: that fix is offered only where
+the two share a package clause, as a test of `foo` does not compile in a file
+of `foo_test`. When they use a few, move each test to the test file of the
+source it is about. When the tests share a behaviour rather than a file, name
+the file for that, in words the tests' names use.
+
+No name is offered to two files of a package: where several test files use
+one source, the first is offered `foo_test.go`, the next
+`foo_internal_test.go`, and the rest are told to take the name of their
+behaviour. A file of `foo_test` beside test files of `foo` is offered
+`foo_external_test.go`.
 
 ```text
 Before: extra_coverage_test.go, holding tests of parse.go
 After:  parse_test.go (or parse_internal_test.go)
+
+Before: misc_behaviour_test.go, holding TestRetryAfterReset and TestRetryStops
+After:  retry_test.go
 ```
 
 ### `tiny`
 
-Fold the file into the file of the type its code serves, or into
-its only caller's file; a file holding only the package doc becomes
-`doc.go`.
+Fold the file into the one the message names, and delete it. That file is,
+in order: the file declaring the type whose methods this one holds; the file
+its name says it is a part of (`label_command.go` for
+`label_command_parser.go`); the one file that uses it; the one file it is
+built on. It is never a generated file, a platform's or another package's. A
+file holding only the package doc becomes `doc.go`, or is merged into the one
+there is; one holding no code and no doc is deleted. When several small
+files go into one, each message after the first names the file to fold before
+it; when the file named is itself to go, or would pass `long-lines`, the
+message says which move to make first.
 
 ```text
 Before: twice.go, 12 lines, one helper used by render.go
@@ -254,28 +312,37 @@ rather than an ignore when it is the layout you mean.
 
 ### `grabbag`
 
-Move each declaration into the file of the type it serves, or of its only
-caller, then delete the file. A name the package has no better word for
-is a sign the declarations belong to different files.
+Do what the message says, which follows from who uses the file:
+
+- only the package's tests do, and it exports nothing: rename it
+  `<name>_test.go`, so it is not built into the package;
+- it opens with an exported interface and holds more beside: rename it for
+  that interface (`base.go` declaring `Tool` becomes `tool.go`), which a
+  reader of the package looks for first;
+- it has one home, as under `tiny`: fold it there (`escalate_impl.go` into
+  `escalate.go`);
+- it is about one thing: rename it for that thing;
+- otherwise split it: a function one file uses goes into that file, unless
+  that takes it past `long-lines`, and the rest into files named for what
+  they work on.
 
 ```text
 Before: util.go, holding parseSort (used by query.go) and retryDelay (used by client.go)
 After:  parseSort at the end of query.go, retryDelay at the end of client.go
-```
 
-When the declarations serve one concern, as cohesive peer-discovery code
-in a `cluster_util.go` does, the message offers a name for it, the first
-type's or the word its functions share: rename the file (`peer.go`), and
-do not scatter it.
-
-```text
-Before: cluster_util.go, holding peerURLs and peerVersions
+Before: cluster_util.go, holding peerURLs and peerVersions, used by three files
 After:  peer.go, the same code
 ```
 
+The name offered is safe to take as it stands: no file of the directory has
+it, and Go does not read it as a build constraint (`build_windows.go`). A test
+file's fix is the one under `testname`, and keeps `_test.go`, so `go test`
+still runs it.
+
 A `<domain>_types.go` file, or a `types.go` holding more besides its
 types than types, keeps its types: move only the functions and
-values the message names, which no type of the file declares or returns.
+values the message names, which no type of the file declares or returns. A
+group of constants moves whole.
 
 ```text
 Before: arrange_types.go, the arrange family's types and ToLayoutNode, a converter

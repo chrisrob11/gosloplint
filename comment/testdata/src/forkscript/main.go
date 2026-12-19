@@ -14,7 +14,7 @@ func main() {
 		* Some replacements match exact upstream source; if upstream drifts, update them.
 		* Some test code depends on internals we do not fork; stub those out.
 		* Only the execution part is patched, so check its history for changes.
-		// want `body-doc: comment in a function body is 8 lines, limit 3: it opens main: a command's documentation belongs in its package doc, or in the doc of the file it is about; move it there and keep main for code, or exempt` */
+		// want `body-doc: comment in a function body is 8 lines \(5 counted: blank lines, list openings, code and drawings are not\), limit 3: it opens main: a command's documentation belongs in its package doc, or in the doc of the file it is about; move it there and keep main for code, or exempt` */
 	fmt.Println("Forking ...")
 	defer fmt.Println("Done ...")
 

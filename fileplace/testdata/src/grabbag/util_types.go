@@ -1,4 +1,4 @@
-package bag // want `grabbag: util_types.go holds the util types, and joinUtil, which no type of it declares or returns: move each into the file of the code that calls it, and keep the types here`
+package bag // want `grabbag: util_types.go holds the util types, and joinUtil, which no type of it declares or returns: move each function into the one file that calls it, or, where there is none, into a file named for what it does, and keep the types here`
 
 // util_types.go holds, beside its types, an enum's values and a
 // constructor, which serve them, and a function serving none: the types

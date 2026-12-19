@@ -3,7 +3,7 @@
 package ignored
 
 //gosloplint:ignore emptyid an empty ID means every user here
-func byUser(userID string) error {
+func deleteByUser(userID string) error {
 	if userID == "" {
 		return nil
 	}

@@ -378,14 +378,17 @@ func (c *checker) asserted(named *types.Named) bool {
 // assertedResult reports whether some call of obj has its result
 // type-asserted or type-switched, directly or through the local it is
 // assigned to (v := f(); s, ok := v.(string)): the assertion a concrete
-// result type would remove.
-func (c *checker) assertedResult(obj types.Object) bool {
+// result type would remove. Test files count where tests is set.
+func (c *checker) assertedResult(obj types.Object, tests bool) bool {
 	if obj == nil {
 		return false
 	}
 	found := false
 	locals := c.resultLocals(obj)
 	for _, f := range c.pass.Files {
+		if !tests && strings.HasSuffix(c.pass.Fset.Position(f.Pos()).Filename, "_test.go") {
+			continue
+		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			ta, ok := n.(*ast.TypeAssertExpr)
 			if !ok || found {
@@ -423,6 +426,75 @@ func (c *checker) resultLocals(obj types.Object) map[types.Object]bool {
 		})
 	}
 	return out
+}
+
+// mixedIn reports whether a map or slice of t that holds obj's result holds
+// one made elsewhere too: a struct in place of obj's does not fit beside it.
+// The two are put in by one function.
+func (c *checker) mixedIn(obj types.Object, t types.Type) bool {
+	if obj == nil || types.IsInterface(t) {
+		return false // an any holds a struct as well as a map
+	}
+	locals := c.resultLocals(obj)
+	for _, f := range c.pass.Files {
+		for _, d := range f.Decls {
+			own, others := false, false
+			c.flows(d, nil, func(to types.Type, v ast.Expr, _ types.Type, via *ast.CallExpr, elem bool) {
+				if !elem || via != nil && !isBuiltinCall(c.pass.TypesInfo, via, "append") || !types.Identical(to, t) {
+					return
+				}
+				switch x := ast.Unparen(v).(type) {
+				case *ast.CallExpr:
+					if calls(c.pass.TypesInfo, x, obj) {
+						own = true
+						return
+					}
+				case *ast.Ident:
+					if locals[c.pass.TypesInfo.Uses[x]] {
+						own = true
+						return
+					}
+				case *ast.CompositeLit:
+					return // its keys fit the same struct
+				}
+				others = true
+			})
+			if own && others {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isBuiltinCall(info *types.Info, call *ast.CallExpr, name string) bool {
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	return ok && isBuiltin(info, id, name)
+}
+
+// readAtOnce reports whether every call of obj, unexported, is indexed by a
+// constant where it is made, and there is one.
+func (c *checker) readAtOnce(obj types.Object) bool {
+	if obj == nil || obj.Exported() {
+		return false
+	}
+	made, indexed := 0, 0
+	for _, f := range c.pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.IndexExpr:
+				if call, ok := ast.Unparen(n.X).(*ast.CallExpr); ok && calls(c.pass.TypesInfo, call, obj) && c.pass.TypesInfo.Types[n.Index].Value != nil {
+					indexed++
+				}
+			case *ast.CallExpr:
+				if calls(c.pass.TypesInfo, n, obj) {
+					made++
+				}
+			}
+			return true
+		})
+	}
+	return made > 0 && made == indexed
 }
 
 // resultArgs calls fn for each argument that is a call of obj, or a local
@@ -466,6 +538,60 @@ func (c *checker) resultArgs(obj types.Object, fn func(to types.Type, via *ast.C
 	}
 }
 
+// forwarded reports whether a local holding obj's result is returned,
+// stored or sent as a t: the function, field or channel there takes that
+// type, as a call passing the result on as it stands does.
+func (c *checker) forwarded(obj types.Object, t types.Type) bool {
+	if obj == nil {
+		return false
+	}
+	locals := c.resultLocals(obj)
+	found := false
+	for _, f := range c.pass.Files {
+		c.flows(f, nil, func(to types.Type, v ast.Expr, _ types.Type, _ *ast.CallExpr, elem bool) {
+			id, ok := ast.Unparen(v).(*ast.Ident)
+			found = found || ok && !elem && locals[c.pass.TypesInfo.Uses[id]] && types.Identical(to, t)
+		})
+	}
+	return found
+}
+
+// returnedUnchecked reports whether some function returns obj's results on
+// as an it without looking at the error beside them: the call whole, or the
+// local it assigned beside an error that is not nil. A concrete nil there
+// becomes an it that is not nil.
+func (c *checker) returnedUnchecked(obj types.Object, it types.Type) bool {
+	if obj == nil {
+		return false
+	}
+	info := c.pass.TypesInfo
+	locals := c.resultLocals(obj)
+	found := false
+	for _, f := range c.pass.Files {
+		c.flows(f, nil, func(to types.Type, v ast.Expr, _ types.Type, _ *ast.CallExpr, _ bool) {
+			if call, ok := ast.Unparen(v).(*ast.CallExpr); ok && calls(info, call, obj) {
+				found = found || types.Identical(to, it)
+			}
+		})
+		ast.Inspect(f, func(n ast.Node) bool {
+			r, ok := n.(*ast.ReturnStmt)
+			if !ok || len(r.Results) < 2 || found {
+				return !found
+			}
+			last := r.Results[len(r.Results)-1]
+			if t := info.TypeOf(last); t == nil || info.Types[last].IsNil() || !types.Implements(t, errorType) {
+				return true
+			}
+			found = slices.ContainsFunc(r.Results[:len(r.Results)-1], func(e ast.Expr) bool {
+				id, ok := ast.Unparen(e).(*ast.Ident)
+				return ok && locals[info.Uses[id]]
+			})
+			return true
+		})
+	}
+	return found
+}
+
 // replacesParam reports whether a local holding obj's result is assigned
 // to a parameter (node = merged, where node is what a walker of generic
 // maps was given): the parameter's type is the one the result must have.
@@ -496,13 +622,15 @@ func (c *checker) replacesParam(obj types.Object) bool {
 	return false
 }
 
-// nonJSONEncoder reports whether call encodes its argument in a format
-// other than JSON: its package's path names toml or yaml, or an argument
-// names the format (metadecoders.TOML). A struct's json tags mean nothing
-// there, and its field names change the output's keys.
-func nonJSONEncoder(info *types.Info, call *ast.CallExpr) bool {
+// needsMap reports whether call reads its argument's keys where a struct
+// has none of them: it encodes a format other than JSON, where json tags
+// mean nothing (its package's path names toml or yaml, or an argument
+// names the format, metadecoders.TOML), executes a template, whose
+// {{.name}} would have to become {{.Name}}, or writes Redis fields.
+func needsMap(info *types.Info, call *ast.CallExpr) bool {
 	if fn, ok := typeutil.Callee(info, call).(*types.Func); ok && fn.Pkg() != nil {
-		if p := strings.ToLower(fn.Pkg().Path()); strings.Contains(p, "toml") || strings.Contains(p, "yaml") {
+		p := strings.ToLower(fn.Pkg().Path())
+		if slices.ContainsFunc([]string{"toml", "yaml", "template", "redis"}, func(w string) bool { return strings.Contains(p, w) }) {
 			return true
 		}
 	}

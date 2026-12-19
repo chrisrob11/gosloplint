@@ -53,17 +53,27 @@ func TestLong(t *testing.T) {
 }
 
 func TestTinyLines(t *testing.T) {
-	got := diagnostics(t, fileplace.New(fileplace.Settings{TinyLines: 41}), "tinypass")
-	if len(got) != 1 || !strings.HasPrefix(got[0], "tiny: long.go is 40 lines") {
-		t.Errorf("tiny-lines 41: %q, want long.go", got)
+	got := diagnostics(t, fileplace.New(fileplace.Settings{TinyLines: 4}), "tiny")
+	if slices.ContainsFunc(got, func(d string) bool { return strings.HasPrefix(d, "tiny: limits.go") }) ||
+		!slices.ContainsFunc(got, func(d string) bool { return strings.HasPrefix(d, "tiny: twice.go is 3 lines") }) {
+		t.Errorf("tiny-lines 4: %q, want twice.go and not limits.go", got)
 	}
 }
+
+// The fixes for a file whose code shows no one home, and for a test file that
+// uses no function of the package.
+const (
+	splitByWork = "split it by what its functions work on, a file named for each, or rename it for that if it is one thing"
+
+	nameForSource = "name it for the file whose code it tests (foo_test.go, foo_internal_test.go), or name it for the behaviour its tests share, " +
+		"in words their names use (retry_test.go for TestRetryAfterReset), or move each test to the test file of the source it is about"
+)
 
 func TestGrabBagReplacesTheDefault(t *testing.T) {
 	got := diagnostics(t, fileplace.New(fileplace.Settings{GrabBag: []string{"string"}}), "grabbag")
 	want := []string{
-		"grabbag: string_utils.go has a grab-bag name: move each declaration into the file of the type it serves, then delete the file",
-		"testname: helpers_test.go names no source file in its directory: name it for the file whose code it tests (foo_test.go, foo_internal_test.go), or fold its tests into that file's test",
+		"grabbag: string_utils.go has a grab-bag name: " + splitByWork,
+		"testname: helpers_test.go names no source file in its directory: " + nameForSource,
 	}
 	if slices.Sort(got); !slices.Equal(got, want) {
 		t.Errorf("grab-bag [string]: %q, want %q, and helpers_test.go now read as a test name", got, want)
@@ -113,7 +123,7 @@ func TestExempt(t *testing.T) {
 		"testname": {"testname"},
 	}})
 	got := diagnostics(t, a, "grabbag")
-	if want := []string{"grabbag: helpers_test.go has a grab-bag name: move each declaration into the file of the type it serves, then delete the file"}; !slices.Equal(got, want) {
+	if want := []string{"grabbag: helpers_test.go has a grab-bag name: " + nameForSource}; !slices.Equal(got, want) {
 		t.Errorf("grabbag exempt by file glob: %q, want %q", got, want)
 	}
 	if got := diagnostics(t, a, "testname"); len(got) != 1 || !strings.HasPrefix(got[0], "grabbag:") {
@@ -239,10 +249,76 @@ func TestGrabBagNamesTheConcern(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{Disable: []string{"tiny"}}), "concern")
 }
 
+// TestGrabBagOffersNoNameThatBreaksTheBuild: a test file's new name keeps
+// _test.go, and no name is offered that a file already has or that Go reads
+// as a build constraint.
+func TestGrabBagOffersNoNameThatBreaksTheBuild(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{Disable: []string{"tiny", "testname"}}), "rename")
+}
+
 // TestARegistrationItsSiblingsShareIsNotTiny: an init.go registering a
 // namespace, beside sibling packages that each have one, keeps its file.
 func TestARegistrationItsSiblingsShareIsNotTiny(t *testing.T) {
 	if got := diagnostics(t, fileplace.Analyzer, "namespaces/lang"); len(got) != 0 {
 		t.Errorf("namespaces/lang: %q, want none", got)
 	}
+}
+
+// TestAListItsSiblingsShareIsNotTiny: from larkcli, whose command packages
+// each list their commands in the Shortcuts of a shortcuts.go.
+func TestAListItsSiblingsShareIsNotTiny(t *testing.T) {
+	if got := diagnostics(t, fileplace.Analyzer, "commands/docs"); len(got) != 0 {
+		t.Errorf("commands/docs: %q, want none", got)
+	}
+}
+
+// TestAGrabBagIsNamedForTheInterfaceItOpensWith: from picoclaw's base.go,
+// which was told to fold Tool into the file of the type Tool returns.
+func TestAGrabBagIsNamedForTheInterfaceItOpensWith(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "leadiface")
+}
+
+// TestATestFileIsFoldedOnlyWhereItCompiles: the file a test file is told to
+// go into has its package clause, or a name is offered instead.
+func TestATestFileIsFoldedOnlyWhereItCompiles(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{Disable: []string{"tiny"}}), "foldtest")
+}
+
+// TestACommandsSmallFiles: main.go keeps main, and a file with no code is
+// not renamed over a doc.go.
+func TestACommandsSmallFiles(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "smallcmd")
+}
+
+// TestNoNameIsOfferedTwice: from gh-aw's pkg/parser, where two test files
+// were told to take one name, so that the second rename overwrote the first
+// file's tests; and an external test file is offered a name its package's
+// own test files are not.
+func TestNoNameIsOfferedTwice(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "foldonce")
+}
+
+// TestATestFileNamedInItsTestsWords: from gh-aw's schema_<topic>_test.go
+// files, whose names hold the words of their tests in another order.
+func TestATestFileNamedInItsTestsWords(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{Disable: []string{"tiny"}}), "schema")
+}
+
+// TestASmallFileKeptApart: from magpie's internal/usage, whose cache is
+// keyed by the source files it embeds, and pentagi's vt, a file per kind of
+// sequence.
+func TestASmallFileKeptApart(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "usage", "vt")
+}
+
+// TestAGrabBagIsNotMovedIntoAFullFile: from open-code-review, whose agent.go
+// is past the limit that util.go's functions were told to move into.
+func TestAGrabBagIsNotMovedIntoAFullFile(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{LongLines: 50}), "fullagent")
+}
+
+// TestABazelFileListsTheFile: a file renamed or folded leaves the target that
+// names it broken, as beads' blocked_recomputer.go would.
+func TestABazelFileListsTheFile(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.Analyzer, "bazel")
 }

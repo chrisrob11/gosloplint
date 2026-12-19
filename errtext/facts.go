@@ -279,12 +279,16 @@ func fold(s string) string {
 }
 
 // builds reports whether piece, built by an error, is where text comes
-// from: one of them lies in the other, and the shorter has minWords, or
-// they are one code of minText or more, a word joined by _, -, . or /
-// ("external_read_budget_exhausted"), which no other producer spells. A
-// plain word ("removing") is not one: many formats start with it.
+// from: it holds the whole of text, of minWords or more ("file not found"
+// says nothing of a match on "executable file not found"), or text opens
+// with it and goes on into the value formatted after it ("key not found:
+// repo_id" of "key not found: %s"), or they are one code of minText or
+// more, a word joined by _, -, . or / ("external_read_budget_exhausted"),
+// which no other producer spells. A plain word ("removing") is not one:
+// many formats start with it.
 func builds(piece, text string) bool {
-	return words(text) >= minWords && strings.Contains(piece, text) || words(piece) >= minWords && strings.Contains(text, piece) ||
+	return words(text) >= minWords && strings.Contains(piece, text) ||
+		words(piece) >= minWords && strings.HasPrefix(text, piece) && !wordByte(text[len(piece)]) ||
 		piece == text && len(text) >= minText && words(text) == 1 && strings.ContainsAny(text, "_-./")
 }
 

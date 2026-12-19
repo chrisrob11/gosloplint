@@ -25,11 +25,17 @@ func launchStatus(err error) int {
 
 var _ = profiles.Validate
 
+// unconfigured is from artex: the sentinel is every refusal's, so
+// errors.Is would call each one an unconfigured server.
+func unconfigured(err error) bool {
+	return strings.Contains(err.Error(), "has no administrator runtime profile") // want `profiles.ErrBadRequest is returned with this text, but with others too, so errors.Is with it would match more: keep the text match, in one named helper, until this case has an error of its own`
+}
+
 // Two words are in many errors' texts, another package's sentinel is not
 // profiles', and %v wraps nothing: no errors.Is would find these.
 func other(err error) int {
 	switch {
-	case strings.Contains(err.Error(), "cannot contain"): // want `no sentinel or error type carries this text`
+	case strings.Contains(err.Error(), "cannot contain"): // want `no sentinel or error type in sight carries this text`
 		return 1
 	case strings.Contains(err.Error(), "store ended too early"): // want `package example.com/profiles builds this text`
 		return 2

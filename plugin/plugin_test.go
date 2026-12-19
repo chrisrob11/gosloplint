@@ -272,7 +272,7 @@ func TestBaselineHoldsEveryAnalyzer(t *testing.T) {
 	write(`{"slop": {"dupl": 1, "fileplace:typefile": 1}}`)
 	got := findings(t, settings, "emptyid")
 	if len(got) != 1 || strings.Contains(got[0], "baseline") {
-		t.Errorf("emptyid off the baseline: findings = %q, want byUser's, unnoted", got)
+		t.Errorf("emptyid off the baseline: findings = %q, want deleteByUser's, unnoted", got)
 	}
 	write(`{"slop": {"dupl": 1, "emptyid": 1, "fileplace:typefile": 1}`)
 	if _, err := plugin.New(settings); err == nil || !strings.Contains(err.Error(), "baseline: ") {

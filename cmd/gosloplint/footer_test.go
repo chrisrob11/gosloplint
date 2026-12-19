@@ -58,7 +58,7 @@ func TestNamed(t *testing.T) {
 func TestTheBinaryPrintsTheFooterOnce(t *testing.T) {
 	bin := build(t)
 	module(t)
-	write(t, "b/b2.go", "package b\n\nfunc Third(in input) (int, error) {\n"+body+"\nfunc Fourth(in input) (int, error) {\n"+body)
+	write(t, "b/b2.go", "package b\n\nfunc Third(x, y, z int) (int, error) {\n"+body+"\nfunc Fourth(x, y, z int) (int, error) {\n"+body)
 	var stderr bytes.Buffer
 	cmd := exec.Command(bin, "-dupl", "./b")
 	cmd.Stderr = &stderr

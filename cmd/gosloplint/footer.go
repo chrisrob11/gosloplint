@@ -23,13 +23,18 @@ const footer = `gosloplint: for how to fix a finding, and when an ignore is righ
 // findings as text and failed nowhere.
 const findingsCode = 3
 
-// withFooter runs cmd, gosloplint's own command line in a child process
-// with the same output, and prints footer to stderr when it exits with
-// findingsCode. multichecker.Main prints the findings and exits the process
+// withFooter runs cmd, gosloplint's own command line in a child process,
+// its errors passed on to stderr with the cause of an undefined name added,
+// and prints footer there when it exits with findingsCode. multichecker.Main prints the findings and exits the process
 // itself, so only a parent can write after them.
 func withFooter(cmd *exec.Cmd, stderr io.Writer) int {
 	cmd.Env = append(os.Environ(), childEnv+"=1")
+	lines := &lineWriter{w: stderr, edit: explainUndefined}
+	cmd.Stderr = lines
 	err := cmd.Run()
+	if ferr := lines.flush(); err == nil && ferr != nil {
+		err = ferr
+	}
 	var exit *exec.ExitError
 	switch {
 	case err == nil:

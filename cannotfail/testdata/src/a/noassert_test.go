@@ -12,7 +12,7 @@ import (
 	"mylib/check"
 )
 
-func TestEmpty(t *testing.T) {} // want `no-assert: TestEmpty calls no t.Error, t.Fatal or assertion`
+func TestEmpty(t *testing.T) {} // want `no-assert: TestEmpty runs no code under test`
 
 func TestOnlyLogs(t *testing.T) { // want `no-assert: TestOnlyLogs calls no`
 	got := query()
@@ -33,7 +33,7 @@ func show(t *testing.T, v any) {
 }
 
 func TestSubtests(t *testing.T) {
-	t.Run("empty", func(t *testing.T) {}) // want `empty-subtest: subtest "empty" calls no t.Error, t.Fatal or assertion`
+	t.Run("empty", func(t *testing.T) {}) // want `empty-subtest: subtest "empty" runs no code under test`
 	t.Run("logs", func(t *testing.T) {    // want `empty-subtest: subtest "logs" calls no`
 		t.Log(query())
 	})
@@ -436,7 +436,7 @@ func TestOsFSImplementsStringerInParallel(t *testing.T) { // want `no-assert: Te
 
 // A test of nothing but t.Parallel checks nothing, and is no compile-time
 // check either.
-func TestOnlyParallel(t *testing.T) { // want `no-assert: TestOnlyParallel calls no t.Error`
+func TestOnlyParallel(t *testing.T) { // want `no-assert: TestOnlyParallel runs no code under test`
 	t.Parallel()
 }
 
@@ -465,11 +465,29 @@ func TestSampleLeak(t *testing.T) {
 }
 
 // logger has an Errorf but no FailNow: logging through it fails nothing.
-type logger interface{ Errorf(format string, args ...any) }
+type logger interface {
+	Errorf(format string, args ...any)
+}
 
 func logLeak(l logger) { l.Errorf("leaked") }
 
 func TestLogsOnly(t *testing.T) { // want `no-assert: TestLogsOnly calls no t.Error`
 	var l logger
 	logLeak(l)
+}
+
+// From etcd: an empty test with a TODO has no result to assert on.
+func TestFeatureGateOverrideDefault(t *testing.T) { // want `no-assert: TestFeatureGateOverrideDefault runs no code under test, so it passes whatever the code does: call the code its name promises to check and assert on the result, or delete the test$`
+	// TODO: write this test.
+}
+
+// From gh-aw: a body that only logs calls no code.
+func TestLipglossStyling(t *testing.T) { // want `no-assert: TestLipglossStyling runs no code under test`
+	t.Log("styling is applied by the console package")
+}
+
+func TestLipglossCases(t *testing.T) {
+	t.Run("logs", func(t *testing.T) { // want `empty-subtest: subtest "logs" runs no code under test, so it passes whatever the code does: .* or delete it`
+		t.Logf("%d styles", len("ab"))
+	})
 }

@@ -18,12 +18,17 @@ import (
 
 // modPkg is what one package of the module declares, read from source:
 // the paths its files import, the method names of each receiver type,
-// and the types its struct types embed, as import path and name.
+// the types its struct types embed, as import path and name, and in names
+// every package-qualified name and selector its files read: "path.Name"
+// for an import's, with inInterface before it in an interface type,
+// ".Name" for any, and asMap and the name of a field or parameter asserted to
+// a map[string]any outside the tests.
 type modPkg struct {
 	dir, name string
 	imports   map[string]bool
 	methods   map[string]map[string]bool
 	embeds    map[string]bool
+	names     map[string]bool
 }
 
 // modules caches each module's packages by its root directory: read once
@@ -93,11 +98,14 @@ func readModule(root string) []*modPkg {
 		key := dir + "\x00" + f.Name.Name
 		pkg := byKey[key]
 		if pkg == nil {
-			pkg = &modPkg{dir: dir, name: f.Name.Name, imports: map[string]bool{}, methods: map[string]map[string]bool{}, embeds: map[string]bool{}}
+			pkg = &modPkg{dir: dir, name: f.Name.Name, imports: map[string]bool{}, methods: map[string]map[string]bool{}, embeds: map[string]bool{}, names: map[string]bool{}}
 			byKey[key] = pkg
 			out = append(out, pkg)
 		}
 		pkg.add(f)
+		if !strings.HasSuffix(p, "_test.go") {
+			pkg.addMapReads(f)
+		}
 		return nil
 	})
 	return out
@@ -118,6 +126,24 @@ func (p *modPkg) add(f *ast.File) {
 		}
 		local[name] = ip
 	}
+	var read func(prefix string) func(ast.Node) bool
+	read = func(prefix string) func(ast.Node) bool {
+		return func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.InterfaceType:
+				if prefix == "" {
+					ast.Inspect(n, read(inInterface))
+				}
+			case *ast.SelectorExpr:
+				p.names["."+n.Sel.Name] = true
+				if x, ok := n.X.(*ast.Ident); ok && local[x.Name] != "" {
+					p.names[prefix+local[x.Name]+"."+n.Sel.Name] = true
+				}
+			}
+			return true
+		}
+	}
+	ast.Inspect(f, read(""))
 	for _, decl := range f.Decls {
 		switch decl := decl.(type) {
 		case *ast.FuncDecl:
@@ -136,6 +162,55 @@ func (p *modPkg) add(f *ast.File) {
 			})
 		}
 	}
+}
+
+// asMap goes before the name of a field f asserted to a map,
+// x.f.(map[string]any), and before that of a function asserting its
+// parameter i, as mapParam spells it.
+const asMap = "as map "
+
+func mapParam(fn string, i int) string { return fn + " " + strconv.Itoa(i) }
+
+func (p *modPkg) addMapReads(f *ast.File) {
+	for _, decl := range f.Decls {
+		params := map[string]string{}
+		if fd, ok := decl.(*ast.FuncDecl); ok {
+			i := 0
+			for _, field := range fd.Type.Params.List {
+				for _, name := range field.Names {
+					params[name.Name] = mapParam(funcName(fd), i)
+					i++
+				}
+			}
+		}
+		for n := range ast.Preorder(decl) {
+			ta, ok := n.(*ast.TypeAssertExpr)
+			if !ok {
+				continue
+			}
+			if t, ok := ta.Type.(*ast.MapType); !ok || identName(t.Key) != "string" || !anyName(t.Value) {
+				continue
+			}
+			if sel, ok := ta.X.(*ast.SelectorExpr); ok {
+				p.names[asMap+sel.Sel.Name] = true
+			} else if param := params[identName(ta.X)]; param != "" {
+				p.names[asMap+param] = true
+			}
+		}
+	}
+}
+
+// anyName reports whether e spells any or interface{}.
+func anyName(e ast.Expr) bool {
+	it, ok := e.(*ast.InterfaceType)
+	return identName(e) == "any" || ok && len(it.Methods.List) == 0
+}
+
+func identName(e ast.Expr) string {
+	if id, ok := e.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
 }
 
 func (p *modPkg) addEmbeds(st *ast.StructType, local map[string]string) {
@@ -169,19 +244,12 @@ const byNameAlone = 3
 // name, importing this package or, for byNameAlone methods or more, not.
 // An interface with an unexported method is matched by embedding alone.
 func (c *checker) implementedElsewhere(named *types.Named) bool {
-	if len(c.pass.Files) == 0 {
-		return false
-	}
-	dir := filepath.Dir(c.pass.Fset.Position(c.pass.Files[0].Pos()).Filename)
-	root := moduleRoot(dir, c.pass.Pkg.Path())
-	if root == "" {
-		return false
-	}
+	pkgs, _ := c.module()
 	it := named.Underlying().(*types.Interface)
 	self := c.pass.Pkg.Path()
 	qualified := self + "." + named.Obj().Name()
-	for _, p := range modulePackages(root) {
-		if p.dir == dir && p.name == c.pass.Pkg.Name() {
+	for _, p := range pkgs {
+		if c.isSelf(p) {
 			continue
 		}
 		if p.embeds[qualified] {
@@ -192,6 +260,50 @@ func (c *checker) implementedElsewhere(named *types.Named) bool {
 		}
 	}
 	return false
+}
+
+// module is the packages of the pass's module, and whether there is one.
+func (c *checker) module() ([]*modPkg, bool) {
+	dir := c.dir()
+	if dir == "" {
+		return nil, false
+	}
+	root := moduleRoot(dir, c.pass.Pkg.Path())
+	if root == "" {
+		return nil, false
+	}
+	return modulePackages(root), true
+}
+
+// dir is the directory of the package's files, "" for a package of none.
+func (c *checker) dir() string {
+	if len(c.pass.Files) == 0 {
+		return ""
+	}
+	return filepath.Dir(c.pass.Fset.Position(c.pass.Files[0].Pos()).Filename)
+}
+
+func (c *checker) isSelf(p *modPkg) bool {
+	return p.dir == c.dir() && p.name == c.pass.Pkg.Name()
+}
+
+// inInterface marks a name of modPkg.names that an interface's method or
+// embedding spells.
+const inInterface = "interface "
+
+// namedElsewhere reports whether another package of the module, an
+// external test package included, reads name: "path.Name" for a
+// package-level one, ".Name" for a method, inInterface before the first for
+// one an interface there spells. known is false where the module
+// cannot be read.
+func (c *checker) namedElsewhere(name string) (named, known bool) {
+	pkgs, ok := c.module()
+	for _, p := range pkgs {
+		if !c.isSelf(p) && p.names[name] {
+			return true, true
+		}
+	}
+	return false, ok
 }
 
 // hasAllMethods reports whether one receiver in methods has every method

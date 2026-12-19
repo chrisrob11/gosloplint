@@ -27,7 +27,7 @@ func lookup(ok bool) (Shape, bool) {
 
 // loadShape returns nil only beside an error: a caller never uses the result
 // then, so the one concrete type is reported.
-func loadShape(fail bool) (Shape, error) { // want `returns-one-concrete: loadShape returns the interface Shape, but every return statement returns \*Circle: return \*Circle\.`
+func loadShape(fail bool) (Shape, error) { // want `returns-one-concrete: loadShape returns the interface Shape, but every return statement returns \*Circle: return \*Circle, and test the error before passing the result on as Shape, since a nil \*Circle in it is not nil\.`
 	if fail {
 		return nil, errors.New("fail")
 	}

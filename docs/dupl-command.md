@@ -19,9 +19,11 @@ error. It takes the dupl flags, unprefixed: `-min-nodes`, `-min-statements`,
 `-tests` and `-exempt`. A copy within one package is reported both here and
 by the dupl analyzer. The package patterns default to `./...`. It compares
 code as the analyzer does, so what the analyzer leaves out (lists of one
-function, runs of bare calls spelled differently, copies over two types,
-copies of data, forks of the standard library, and generated files) it
-leaves out too.
+function, runs of bare calls spelled differently, copies that differ in too
+much for one function, forks of the standard library, and generated files) it
+leaves out too. Like the analyzer it reads types: a package that does not
+compile, or imports one that does not, is named and left out, the copies in
+the others are still reported, and the exit code is 2.
 
 Each copy is reported once, against the earliest copy before it in its own
 package, else the earliest copy anywhere, so a copy within a package is
@@ -43,11 +45,15 @@ of the check `dupl:test`, as the analyzer reports it.
 
 ## How to fix
 
-A `dupl:cross` copy names the earlier copy's file and function. Move the
-shared statements into one function of a package both copies can import:
-the earlier copy's package when the later one may import it, else a new
-internal package for the concept the statements share. Then call it from
-both places, passing what differs as parameters.
+A `dupl:cross` copy names the earlier copy's file and function, and where
+the shared function can go without an import cycle: the package of the two
+that the other already depends on, or, when neither imports the other, one both
+already import or a new internal package for the concept the statements
+share. A copy in a `_test.go` file needs a package of test helpers, since no
+package can import a `_test.go` file. Call the function from both places,
+passing what differs as parameters, and keep what the rest of the message
+says a literal move would break (a `defer`, an early `return`, a value read
+later): see [dupl](analyzers/dupl.md) for each part.
 
 ```go
 // Before: handler/lark.go and handler/dingtalk.go each redeem a binding

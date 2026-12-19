@@ -11,7 +11,23 @@ Reported:
 - A guard that returns a nil error, in a function with an error result
   (`return nil`, `return nil, nil`): an empty ID reported as success. This is
   the core finding and has no category, so a baseline's `emptyid` count
-  holds it.
+  holds it. It is reported where the code shows the empty value is a
+  mistake, and the message says what shows it:
+  - the function's doc comment says, in one clause, that an empty one is an
+    error or not allowed;
+  - every caller tests the value first, so the guard answers no call;
+
+  and where an empty value is likely a mistake but nothing proves that no
+  caller means one, so the message says what to check:
+  - a function beside it returns an error for one: a method of the same
+    type with a parameter of the same name, or, between plain functions, a
+    parameter named in two words or more (`ledgerID`, not `id`). The other
+    function may need an ID where this one has a default (resurrect needs a
+    session name, attach takes the last one);
+  - the function was asked for an effect and answers that it happened: its
+    name opens with save, send, write, publish (the verbs of `no-op`
+    below), put, set, add, enforce, authorize, require, or a verb that
+    removes (delete, clear, revoke, ...).
 - `fail-open`: a guard that returns `true` from a permission check, a
   function whose name starts with Allow, Authorize, Permit, Grant or Can, or
   reads `IsXAllowed`, with one bool result that, if named, is named
@@ -23,6 +39,10 @@ Reported:
   upload, commit, record, bind, register, submit, dispatch, deliver or
   broadcast: the call does nothing and its caller, who asked for it done,
   never hears of it.
+
+A guard is silent when all it does is return. One whose body calls
+something first (`addExclusion(set, reason)`, `useDefaultTheme()`) does what
+the empty value asks for.
 
 Every spelling of the test is read alike: `x == ""` in either order or
 against a named empty constant, `len(x) == 0` on a string or a `[]byte` (the
@@ -37,6 +57,10 @@ Not reported, because each is how Go says "nothing to do":
   a lookup result, an environment variable, the current focus. It is what
   the function found, not what a caller dropped, and empty is often a
   legitimate state of it ("not configured", "nothing focused").
+- A nil error from any other function: a lookup, a check or a setup step has
+  an answer for an empty value ("nothing found", "nothing to check", "no
+  signature chosen"), and nil is how it gives it. An error there breaks the
+  callers who leave an optional value out.
 - `true` from a bool that is not a grant: a bool named `ok`, `skip` or
   `found`, a filter predicate (`responsesEnumAllowed`), a conservative "may
   be" test (`mayBeIn`), a function with two bool results. Returning false
@@ -62,7 +86,9 @@ Not reported, because each is how Go says "nothing to do":
   ignored, legitimate, allowed, off, the default, optional ("Pass an empty
   session id to no-op", "An empty name is allowed: the manager generates
   one", `("" is off)`, "An empty name means that no override was
-  requested"), and one whose name starts Try or Maybe: both tell the caller
+  requested") or that the step is taken "if requested", "when set" or the
+  like, one that says it is best effort, and one whose name starts Try or
+  Maybe: both tell the caller
   that an empty input does nothing. A doc that says empty is not allowed,
   or an error, does not count.
 - For the core finding, a validator: a function whose name starts
@@ -73,7 +99,7 @@ Not reported, because each is how Go says "nothing to do":
 - For the core finding, a guard joined by `||` to a test of something else
   against a constant (`item.Kind != KindCreate || item.Create == nil ||
   item.Create.Key == ""`): the guard first asks whether the check applies.
-- For the core finding, a field that another function of the package also
+- But for `fail-open`, a field that another function of the package also
   tests for emptiness (`tc.workerID != ""`): empty is a state the code
   knows ("no worker started yet").
 - For the core finding, a guard the function's own lookup repeats: after
@@ -97,10 +123,12 @@ Not reported, because each is how Go says "nothing to do":
 - A guard of tests joined by `&&` that are each an emptiness test
   (`len(vars) == 0 && len(names) == 0 && agentID == ""`): the call has
   nothing to do only when every input is empty.
-- For `no-op`: a function whose name promises no effect (a cache's
+- For `no-op`: a guard joined by `||` to a test that the payload is empty
+  (`text == "" || chatID == ""`), which says there is nothing to send; a
+  function whose name promises no effect (a cache's
   `rememberPointerPosition`, a scanner's `forEachIDRef`, an optional
   setting's `ensureLicenseKey`), which has nothing to do for an empty ID;
-  one whose doc says it is best effort; a guard that also tests an input
+  a guard that also tests an input
   for `nil` (`t == nil || t.chatID == "" || l.bus == nil`), a guard on
   everything the function cannot work without rather than a lost ID; a
   function that sends in a `select` with a `default`, which
@@ -138,27 +166,47 @@ Flags:
 ## How to fix
 
 The guard is usually right to exist; what is wrong is that it is quiet.
-Make it loud, or move the check to where the ID is read.
+Make it loud where no caller can mean the empty value, and say what empty
+means where one can.
 
-A nil error: return an error that names the function and the ID.
+A nil error: first read the callers. When each must have an ID, return an
+error that names the function and the ID.
 
 ```go
-// Before: a tab with no ID skips the lease check, so anyone may drive it.
-func (h *Handlers) enforceTabLease(tabID, owner string) error {
-	if tabID == "" {
+// Before: Bind refuses an empty chatID, and Unbind reports it done.
+func (r *Routes) Unbind(chatID string) error {
+	if chatID == "" {
 		return nil
 	}
-	// ... check the lease
+	// ... delete the route
 }
 
 // After
-func (h *Handlers) enforceTabLease(tabID, owner string) error {
-	if tabID == "" {
-		return errors.New("enforceTabLease: empty tabID")
+func (r *Routes) Unbind(chatID string) error {
+	if chatID == "" {
+		return errors.New("Unbind: empty chatID")
 	}
-	// ... check the lease
+	// ... delete the route
 }
 ```
+
+When a caller may have none (an optional flag, a field not set yet), an
+error would break it. Keep the guard and say so in the doc comment, which
+also ends the finding:
+
+```go
+// setParent records the issue's parent. An empty parentID is a no-op: most
+// issues have none.
+func setParent(issueID, parentID string) error {
+	if parentID == "" {
+		return nil
+	}
+	// ...
+}
+```
+
+When the finding says every caller tests the value first, drop the guard:
+no call reaches it, and it would hide the next caller that forgets.
 
 ### `fail-open`
 
@@ -204,7 +252,11 @@ empty ID.
 
 Return an error if callers can act on it; log it if they cannot;
 or, when an empty ID is a caller's bug, validate it where the ID is read and
-drop the guard, so the bug shows instead of vanishing.
+drop the guard, so the bug shows instead of vanishing. When a caller may
+have no ID, say in the doc comment that an empty one is a no-op. In a rate
+limiter, have the method that counts and the one that allows or denies both
+use one shared key for the calls with none, or they are never limited:
+counting alone does nothing when the check lets an empty key through.
 
 ```go
 // Before: a session bound with no ID is dropped, and the caller believes

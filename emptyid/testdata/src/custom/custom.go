@@ -1,14 +1,14 @@
 // Package custom is analyzed with -suffixes=ref,Prefix.
 package custom
 
-func ref(tableRef string) error {
+func saveRef(tableRef string) error {
 	if tableRef == "" { // want `guard on empty tableRef`
 		return nil
 	}
 	return nil
 }
 
-func prefix(pathPrefix string) error {
+func savePrefix(pathPrefix string) error {
 	if pathPrefix == "" { // want `guard on empty pathPrefix`
 		return nil
 	}
@@ -16,7 +16,7 @@ func prefix(pathPrefix string) error {
 }
 
 // Not reported: the flag replaces the default list rather than adding to it.
-func id(userID string) error {
+func saveID(userID string) error {
 	if userID == "" {
 		return nil
 	}

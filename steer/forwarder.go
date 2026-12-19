@@ -20,8 +20,16 @@ const (
 	msgTwin  = "%s only calls %s with its own parameters: export the one function instead of keeping two names for it"
 	msgAlias = "%s only calls %s, of the same signature, with its own parameters: call the original; " +
 		"a second name for one function is two things to keep in step"
+	msgAliasAsks = "%s only calls %s, of the same signature, with its own parameters: call the original; " +
+		"a second name for one function is two things to keep in step. If %s asks a question of its own, which only shares today's answer, " +
+		"keep it and say so in a comment inside its body"
 	msgAliasExport = "%s only calls the unexported %s, of the same signature, with its own parameters: " +
 		"rename %s to %s and delete the wrapper; a second name for one function is two things to keep in step"
+	msgAliasUnused = "%s only calls the unexported %s, of the same signature, with its own parameters, and no other package of the module " +
+		"names %s: delete it and call %s; a second name for one function is two things to keep in step"
+	msgAliasOwnName = "%s only calls the unexported %s, of the same signature, with its own parameters, and %s has other callers here: " +
+		"keep the one name that says what it does, either by exporting %s under its own name or by renaming it to %s, and delete the other; " +
+		"a second name for one function is two things to keep in step"
 )
 
 // forwarder finds the package's forwarding functions: each a function or
@@ -80,7 +88,7 @@ func (fw *forwarder) run() {
 	forked := header.Forked(c.pass.Pkg.Path(), c.pass.Files)
 	for _, f := range c.pass.Files {
 		name := c.pass.Fset.Position(f.Pos()).Filename
-		if ast.IsGenerated(f) || strings.HasSuffix(name, "_test.go") || forked || header.FromGo(f, name) {
+		if ast.IsGenerated(f) || strings.HasSuffix(name, "_test.go") || forked || header.FromGo(f, name) || fw.surface(f) {
 			continue
 		}
 		for _, d := range f.Decls {
@@ -97,17 +105,83 @@ func (fw *forwarder) run() {
 			switch {
 			case g.twin():
 				c.report(fd.Name, TwinWrapper, fmt.Sprintf(msgTwin, wrapper, callee))
-			case fw.family(fd):
+			case fw.family(fd), fw.modes(g):
 			case g.fn.Exported() && !g.callee.Exported() && fw.calls(g.callee) > 1+aliasCallers:
 				// The unexported name is the package's own word for it,
 				// used throughout; the export is its API name.
+			case sameAnswer(g):
 			case g.fn.Exported() && !g.callee.Exported():
-				c.report(fd.Name, Alias, fmt.Sprintf(msgAliasExport, wrapper, callee, g.callee.Name(), g.fn.Name()))
+				c.report(fd.Name, Alias, fw.exportFix(g, wrapper, callee))
+			case predicate(g.fn):
+				c.report(fd.Name, Alias, fmt.Sprintf(msgAliasAsks, wrapper, callee, fd.Name.Name))
 			default:
 				c.report(fd.Name, Alias, fmt.Sprintf(msgAlias, wrapper, callee))
 			}
 		}
 	}
+}
+
+// surfaceFuncs is the fewest functions that make a file a surface.
+const surfaceFuncs = 4
+
+// surface reports whether f is the package's exported surface, kept in one
+// place: every function in it is exported, and one call of an unexported
+// function or method of the package, some with arguments of their own. The
+// file is then the list of what other code may use.
+func (fw *forwarder) surface(f *ast.File) bool {
+	n := 0
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		if !fd.Name.IsExported() || fd.Body == nil || len(fd.Body.List) != 1 {
+			return false
+		}
+		call := soleCall(fd.Body.List[0])
+		if call == nil {
+			return false
+		}
+		callee, ok := typeutil.Callee(fw.c.pass.TypesInfo, call).(*types.Func)
+		if !ok || callee.Pkg() != fw.c.pass.Pkg || callee.Exported() {
+			return false
+		}
+		n++
+	}
+	return n >= surfaceFuncs
+}
+
+// exportFix is the message for an exported wrapper of an unexported
+// function: delete the wrapper when no other package of the module names it
+// and none outside can, else keep one exported name, which is the author's
+// choice where other functions call the callee by its own.
+func (fw *forwarder) exportFix(g forwarding, wrapper, callee string) string {
+	c := fw.c
+	name := c.pass.Pkg.Path() + "." + g.fn.Name()
+	if g.decl.Recv != nil {
+		name = "." + g.fn.Name()
+	}
+	if used, known := c.namedElsewhere(name); known && !used && !c.importable() {
+		return fmt.Sprintf(msgAliasUnused, wrapper, callee, g.fn.Name(), g.callee.Name())
+	}
+	if fw.calls(g.callee) > 1 {
+		return fmt.Sprintf(msgAliasOwnName, wrapper, callee, g.callee.Name(), g.callee.Name(), g.fn.Name())
+	}
+	return fmt.Sprintf(msgAliasExport, wrapper, callee, g.callee.Name(), g.fn.Name())
+}
+
+// sameAnswer reports whether g's functions are two exported questions of
+// policy, the wrapper a Can, May, Should or Needs of no parameters returning
+// one bool (CanRemoveAll and CanFactoryReset): they share today's answer,
+// not their meaning. An Is or Has asks a fact, and one fact needs one name.
+func sameAnswer(g forwarding) bool {
+	sig := g.fn.Signature()
+	if sig.Params().Len() != 0 || sig.Results().Len() != 1 || !types.Identical(sig.Results().At(0).Type(), types.Typ[types.Bool]) ||
+		!g.callee.Exported() {
+		return false
+	}
+	words := camel.Words(g.fn.Name())
+	return len(words) > 1 && slices.Contains([]string{"can", "may", "should", "needs"}, strings.ToLower(words[0]))
 }
 
 // aliasCallers is how many callers besides the wrapper an unexported
@@ -191,6 +265,49 @@ func (fw *forwarder) family(fd *ast.FuncDecl) bool {
 		}
 	}
 	return false
+}
+
+// modes reports whether g's callee is the core of several named modes: some
+// other function of the package is one call of it too, passing its own
+// parameters and a constant, nil or literal for the rest
+// (revokeAndRemoveMember passing revokeMember a nil where
+// revokeAndDemoteToGuest passes on guestProjects). The names say which mode
+// a caller asks for, and the core's arguments alone do not.
+func (fw *forwarder) modes(g forwarding) bool {
+	for fn, d := range fw.decls {
+		if fn == g.fn || d.Body == nil || len(d.Body.List) != 1 {
+			continue
+		}
+		call := soleCall(d.Body.List[0])
+		if call == nil {
+			continue
+		}
+		if callee, ok := typeutil.Callee(fw.c.pass.TypesInfo, call).(*types.Func); !ok || callee.Origin() != g.callee.Origin() {
+			continue
+		}
+		own := fn.Signature().Params()
+		passed, filled := 0, 0
+		for _, a := range call.Args {
+			a = ast.Unparen(a)
+			tv := fw.c.pass.TypesInfo.Types[a]
+			_, lit := a.(*ast.CompositeLit)
+			if id, ok := a.(*ast.Ident); ok && fw.c.pass.TypesInfo.Uses[id].Parent() == fw.c.pass.TypesInfo.Scopes[d.Type] && !tv.IsNil() {
+				passed++
+			} else if tv.IsNil() || tv.Value != nil || lit {
+				filled++
+			}
+		}
+		if filled > 0 && passed == own.Len() && passed+filled == len(call.Args) {
+			return true
+		}
+	}
+	return false
+}
+
+// predicate reports whether fn's one result is a bool.
+func predicate(fn *types.Func) bool {
+	r := fn.Signature().Results()
+	return r.Len() == 1 && types.Identical(r.At(0).Type().Underlying(), types.Typ[types.Bool])
 }
 
 // oneWordApart reports whether a and b differ in exactly one word.

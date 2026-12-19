@@ -63,11 +63,11 @@ func End() {
 	// One more line.
 }
 
-// Remove has a long why above a loop and the return after it: the loop is
-// code a named function could take.
+// Remove has a long why above a loop and the return after it: the loop
+// alone is too little for a function.
 func Remove(paths []string) (int, error) {
 	freed := 0
-	// The slow deletion happens after all retires, outside the lock, so // want `body: comment in a function body is 4 lines, limit 3: a long explanation above several statements`
+	// The slow deletion happens after all retires, outside the lock, so // want `body-why: comment in a function body is 4 lines, limit 3: it sits above one statement, where there is nothing to extract: trim it to the why of that statement`
 	// hits never wait on it. A crash before it finishes leaves debris for
 	// the sweeper, as does a removal failure here: those bytes are not
 	// counted freed.
@@ -80,11 +80,11 @@ func Remove(paths []string) (int, error) {
 	return freed, nil
 }
 
-// Pick has a long why above one statement that holds a loop of its own:
-// the loop is code a named function could take.
+// Pick has a long why above one statement that holds a loop of its own: the
+// loop is three lines, which a call would not say better.
 func Pick(picks []string, at map[string]bool) []string {
 	if len(picks) > 0 {
-		// An account is served what its list offers it, less what it was // want `body: comment in a function body is 4 lines`
+		// An account is served what its list offers it, less what it was // want `body-why: comment in a function body is 4 lines, limit 3: it sits above one statement, where there is nothing to extract`
 		// refused: a pick its list does not have is left out; with none
 		// left, as if none were picked. It comes back when the list has
 		// it again.

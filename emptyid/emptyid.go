@@ -10,6 +10,10 @@
 //
 //   - the core finding, with no category: in a function with an error
 //     result, the guard returns a nil error: an empty ID reported as success.
+//     It needs a sign that the ID is required (the doc, a function beside it
+//     that returns an error for an empty one, callers that all test it
+//     first), or a function asked for an effect (save, delete, enforce);
+//     a lookup or a setup step has an answer for an empty value, and nil is it.
 //   - fail-open: in a permission check (a function named Allow, Authorize,
 //     Permit, Grant, Can... or IsXAllowed, with one bool result that means
 //     allowed), the guard returns true: an empty ID granted access.
@@ -34,8 +38,8 @@
 // empty, a comment saying what empty means; a no-op in a function that
 // drops when full, enriches a result it has begun, or records a parsed
 // name as a map key; and a nil error from a validator, beside a test that
-// the check applies, on a field other code tests for empty, or before a
-// lookup that passes a missing value the same way.
+// the check applies, or before a lookup that passes a missing value the
+// same way; nor either of the two on a field other code tests for empty.
 //
 // An identifier is a name whose last camelCase or snake_case word is in
 // -suffixes (default id,ids,key,keys,name), so "valid" and "grid" stay out.
@@ -166,7 +170,7 @@ func (c *checker) checkIf(st *ast.IfStmt, fn funcInfo) {
 		return
 	}
 	if check, silent := c.silentExit(fn, st.Body.List); silent && !c.meantEmpty(st, name, check, fn) {
-		c.report(st.Pos(), check, name, fn)
+		c.report(st.Pos(), check, c.guarded(st.Cond, name), name, fn)
 	}
 }
 
@@ -186,20 +190,37 @@ func (c *checker) checkSwitch(sw *ast.SwitchStmt, fn funcInfo) {
 			continue
 		}
 		if check, silent := c.silentExit(fn, cc.Body); silent {
-			c.report(cc.Pos(), check, name, fn)
+			c.report(cc.Pos(), check, sw.Tag, name, fn)
 		}
 	}
 }
 
 // report reports a guard under its check's category. Every message starts
 // "guard on empty <name> exits silently", which baselines and the plugin's
-// tests match on.
-func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
+// tests match on. guarded is the value the guard tests.
+func (c *checker) report(pos token.Pos, check string, guarded ast.Expr, name string, fn funcInfo) {
 	var msg string
 	switch check {
 	case nilError:
-		msg = fmt.Sprintf("guard on empty %s exits silently with a nil error, so a call that lost its ID reports success: "+
-			"return an error such as fmt.Errorf(%q), or have the caller validate the ID", name, fn.name+": empty "+name)
+		g, ok := c.nilErrorFinding(guarded, fn)
+		if !ok {
+			return
+		}
+		msg = fmt.Sprintf("guard on empty %s exits silently with a nil error, so a call that lost its ID reports success", name)
+		fail := fmt.Sprintf("return an error such as fmt.Errorf(%q)", fn.name+": empty "+name)
+		switch {
+		case g.unreachable:
+			msg += ": every caller tests it first, so drop the guard, or " + fail + " for the next caller that does not"
+		case g.required != "":
+			msg += ", but " + g.required + ": " + fail
+		default:
+			if g.sibling != "" {
+				msg += ", though " + g.sibling + " returns an error for one"
+			}
+			msg += fmt.Sprintf(": read %[1]s's callers; if each must have one, %[2]s; if one may pass none (an optional flag, "+
+				"a field not set yet), an error would break it, so keep the guard and say in %[1]s's doc comment that an empty %[3]s is a no-op",
+				fn.name, fail, name)
+		}
 	case FailOpen:
 		fix := fmt.Sprintf("deny it (return false), or reject it where it is read so it never reaches %s", fn.name)
 		if fn.limiter() {
@@ -213,9 +234,31 @@ func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
 			"through unchecked: %s", name, fn.name, name, fix)
 	default:
 		msg = fmt.Sprintf("guard on empty %s exits silently: %s returns early and tells no one, so a caller that lost "+
-			"the ID never learns the call did nothing: return an error, log it, or validate the ID at the caller and drop the guard", name, fn.name)
+			"the ID never learns the call did nothing: log it, return an error, or validate the ID at the caller and drop the guard; "+
+			"if a caller may pass none, say in the doc comment that an empty %s is a no-op", name, fn.name, name)
+		if fn.limiter() {
+			msg = fmt.Sprintf("guard on empty %s exits silently: %s counts nothing for a call with no %s, so such calls are never "+
+				"limited: have it and the limiter's check, the method that allows or denies, both use one shared key for an empty %s, "+
+				"as counting here alone limits nothing if the check lets the empty one through; or reject it where it is read", name, fn.name, name, name)
+		}
 	}
 	c.pass.Report(analysis.Diagnostic{Pos: pos, Category: check, Message: msg})
+}
+
+// guarded is the value cond tests for emptiness under name.
+func (c *checker) guarded(cond ast.Expr, name string) ast.Expr {
+	var found ast.Expr
+	ast.Inspect(cond, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok && found == nil {
+			if v := c.emptied(e); v != nil {
+				if n, ok := exprName(v); ok && n == name {
+					found = v
+				}
+			}
+		}
+		return found == nil
+	})
+	return found
 }
 
 // writesDenial reports whether fn is given an http.ResponseWriter, and

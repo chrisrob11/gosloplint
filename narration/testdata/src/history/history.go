@@ -116,3 +116,7 @@ func Cached() {}
 
 // Key is the key the memory now lives under: the request's, or a derived one.
 func Key() {}
+
+// Palette is the tool's own. From etcd: parity with what is ported is why the
+// colors are these, to match the original implementation.
+func Palette() {}

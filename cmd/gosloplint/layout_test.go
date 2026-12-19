@@ -90,9 +90,9 @@ func layoutCmd(args ...string) (int, string, string) {
 const (
 	staleGone = "auth/go.mod:9:1: stalereplace: replace of github.com/acme/gone, which is not in the module graph, so the go command ignores it: delete it\n"
 	tinyPair  = "pair/go.mod:1:1: tinymodule: module github.com/acme/kit/pair is 2 packages of 2 lines in all, under -min-lines 30: make it a package of module github.com/acme/kit rather than versioning and releasing it apart\n"
-	oneEntry  = "entry/entry.go:1:1: oneimporter: github.com/acme/kit/entry is imported only by github.com/acme/app, of module github.com/acme/app: fold it into that package, or move it below it as internal/, so module github.com/acme/kit stops releasing a package only another module uses\n"
+	oneEntry  = "entry/entry.go:1:1: oneimporter: github.com/acme/kit/entry is imported only by github.com/acme/app, of module github.com/acme/app, as far as this scan sees: if code outside these modules imports it, keep it and name that code in its package doc (\"also used by ...\"); if none does, fold it into that package, or move it below it as internal/, so module github.com/acme/kit stops releasing a package only another module uses\n"
 	tinyTiny  = "tiny/go.mod:1:1: tinymodule: module github.com/acme/kit/tiny is one package of 3 lines: make it a package of module github.com/acme/kit rather than versioning and releasing it apart\n"
-	oneVerify = "verify/verify.go:2:1: oneimporter: github.com/acme/kit/verify is imported only by github.com/acme/kit/auth, of module github.com/acme/kit/auth: fold it into that package, or move it below it as internal/, so module github.com/acme/kit stops releasing a package only another module uses\n"
+	oneVerify = "verify/verify.go:2:1: oneimporter: github.com/acme/kit/verify is imported only by github.com/acme/kit/auth, of module github.com/acme/kit/auth, as far as this scan sees: if code outside these modules imports it, keep it and name that code in its package doc (\"also used by ...\"); if none does, fold it into that package, or move it below it as internal/, so module github.com/acme/kit stops releasing a package only another module uses\n"
 	oneSolo   = "solo/solo.go:1:1: oneimporter: github.com/acme/kit/solo is imported only by github.com/acme/kit: fold it into that package, or move it below it as internal/\n"
 )
 
@@ -541,13 +541,70 @@ func appTree(t *testing.T) {
 // library released on its own. Only plain is reported.
 func TestLayoutLeavesAloneWhatHasAReasonToStandApart(t *testing.T) {
 	appTree(t)
-	want := "ui/plain/plain.go:2:1: oneimporter: acme.dev/ui/plain is imported only by github.com/acme/app, of module github.com/acme/app: fold it into that package, or move it below it as internal/, so module acme.dev/ui stops releasing a package only another module uses\n"
+	want := "ui/plain/plain.go:2:1: oneimporter: acme.dev/ui/plain is imported only by github.com/acme/app, of module github.com/acme/app, as far as this scan sees: if code outside these modules imports it, keep it and name that code in its package doc (\"also used by ...\"); if none does, fold it into that package, or move it below it as internal/, so module acme.dev/ui stops releasing a package only another module uses\n"
 	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 1 || out != want {
 		t.Errorf("layout in app = %d, %q (stderr %q), want only plain:\n%s", code, out, errOut, want)
 	}
 	write(t, "ui/go.mod", "module acme.dev/ui\n\ngo 1.22\n\nrequire (\n\tacme.dev/cellstr v0.0.0\n\tgithub.com/ext/tea v1.0.0\n)\n\nreplace acme.dev/cellstr => ../cellstr\n\nreplace github.com/ext/tea => ../_tea\n")
 	if code, out, _ := layoutCmd("-min-lines", "30", "./ui/tea"); code != 1 || !strings.Contains(out, "tinymodule: module acme.dev/ui/tea is one package of 5 lines: make it a package of module acme.dev/ui,") {
 		t.Errorf("ui/tea once ui requires its dependency = %d, %q, want it told to join ui", code, out)
+	}
+}
+
+// TestLayoutKeepsAPackageOfAReleasedMajorVersion: the module's path says
+// importers rely on it, and no scan sees them all, so the fix is to keep
+// the package and say so. From etcd's go.etcd.io/etcd/pkg/v3/crc.
+func TestLayoutKeepsAPackageOfAReleasedMajorVersion(t *testing.T) {
+	write3 := func(doc string) {
+		write(t, "pkg/go.mod", "module acme.dev/pkg/v3\n\ngo 1.22\n")
+		write(t, "pkg/crc/crc.go", "// Package crc sums."+doc+"\npackage crc\n\nvar X = 1\n")
+		write(t, "server/go.mod", "module acme.dev/server/v3\n\ngo 1.22\n\nrequire acme.dev/pkg/v3 v3.0.0\n\nreplace acme.dev/pkg/v3 => ../pkg\n")
+		write(t, "server/wal/wal.go", "package wal\n\nimport \"acme.dev/pkg/v3/crc\"\n\nvar _ = crc.X\n")
+	}
+	t.Chdir(t.TempDir())
+	write3("")
+	want := "acme.dev/pkg/v3 is released at major version 2 or later, so its packages are public API whose other users a scan cannot see: keep it, and say in its package doc that it \"is public API\", or who uses it (\"also used by ...\"); to drop it, mark it Deprecated: now and remove it in the next major version"
+	if code, out, errOut := layoutCmd(); code != 1 || !strings.Contains(out, want) {
+		t.Errorf("layout = %d, %q (stderr %q), want\n%s", code, out, errOut, want)
+	}
+	write3(" It is public API.")
+	if _, out, errOut := layoutCmd(); errOut != "" || strings.Contains(out, "oneimporter") {
+		t.Errorf("layout once the doc says so = %q (stderr %q), want no oneimporter", out, errOut)
+	}
+}
+
+// TestLayoutLeavesGeneratedPackagesWhereTheirGeneratorPutsThem: ui/gw is
+// generated beside its protocol. From etcd's etcdserverpb/gw.
+func TestLayoutLeavesGeneratedPackagesWhereTheirGeneratorPutsThem(t *testing.T) {
+	appTree(t)
+	write(t, "ui/plain/plain.go", "// Code generated by protoc-gen-grpc-gateway. DO NOT EDIT.\n\npackage plain\n\nvar X = 1\n")
+	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 0 || out != "" {
+		t.Errorf("layout with a generated package = %d, %q (stderr %q), want nothing", code, out, errOut)
+	}
+}
+
+// TestLayoutCountsASiblingModuleAsADependency: ui/chart requires plot,
+// another module of the repository, and ui does not: joining ui would add
+// plot to it. Once ui requires plot, chart is told to join. From tuios.
+func TestLayoutCountsASiblingModuleAsADependency(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for path, content := range map[string]string{
+		"plot/go.mod":       "module acme.dev/plot\n\ngo 1.22\n",
+		"plot/plot.go":      "package plot\n\nvar X = 1\n",
+		"plot/LICENSE":      "MIT\n",
+		"ui/go.mod":         "module acme.dev/ui\n\ngo 1.22\n",
+		"ui/ui.go":          "package ui\n" + filler,
+		"ui/chart/go.mod":   "module acme.dev/ui/chart\n\ngo 1.22\n\nrequire acme.dev/plot v0.0.0\n\nreplace acme.dev/plot => ../../plot\n",
+		"ui/chart/chart.go": "package chart\n\nimport \"acme.dev/plot\"\n\nvar _ = plot.X\n",
+	} {
+		write(t, path, content)
+	}
+	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 0 || out != "" {
+		t.Errorf("layout = %d, %q (stderr %q), want nothing", code, out, errOut)
+	}
+	write(t, "ui/go.mod", "module acme.dev/ui\n\ngo 1.22\n\nrequire acme.dev/plot v0.0.0\n\nreplace acme.dev/plot => ../plot\n")
+	if code, out, _ := layoutCmd("-min-lines", "30"); code != 1 || !strings.Contains(out, "make it a package of module acme.dev/ui, which already requires every module it requires,") {
+		t.Errorf("once ui requires plot = %d, %q, want chart told to join ui", code, out)
 	}
 }
 

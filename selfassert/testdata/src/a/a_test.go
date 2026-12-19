@@ -51,7 +51,7 @@ func TestSelfCompareBinary(t *testing.T) {
 			t.Errorf("keyword %q is not lowercase", kw)
 		}
 	}
-	if "" == "" { // want `== compares "" to itself, so it is true whatever "" holds`
+	if "" == "" { // want `== compares "" to itself, so it is true whatever "" holds: neither side comes from the code under test, so there is no expected value to fix: call the code whose check this copies with that value and assert what it does, or delete the comparison$`
 		return
 	}
 	info, _ := os.Stat(".")

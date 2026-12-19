@@ -1,9 +1,11 @@
 package fileplace
 
 import (
+	"errors"
 	"go/ast"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,6 +57,9 @@ type pkg struct {
 	// testsOf are the norm'd stems of the directory's _test.go files,
 	// without _test and any GOOS/GOARCH suffix.
 	testsOf map[string]bool
+	// testFiles are the same stems, as spelled.
+	testFiles []string
+	offers    offers
 	// sourceNames are the stems of the directory's non-test .go files, as
 	// spelled, without any GOOS/GOARCH suffix.
 	sourceNames []string
@@ -63,6 +68,10 @@ type pkg struct {
 	platformBases map[string]bool
 	// users memoises users.
 	usersMemo map[types.Object]map[*file]bool
+	// ifaceMemo memoises interfaces.
+	ifaceMemo []types.Type
+	// build is the name of the directory's Bazel file, and built what it says.
+	build, built string
 }
 
 // bytesPerLine is the width, in bytes, of the line TinyLines counts: a file
@@ -93,6 +102,12 @@ func newPkg(pass *analysis.Pass, s Settings) *pkg {
 		}
 	}
 	p.dirName = filepath.Base(dir)
+	for _, name := range []string{"BUILD.bazel", "BUILD"} {
+		if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
+			p.build, p.built = name, string(data)
+			break
+		}
+	}
 	for _, f := range pass.Files {
 		name := pass.Fset.Position(f.Package).Filename
 		if filepath.Dir(name) != dir {
@@ -107,7 +122,9 @@ func newPkg(pass *analysis.Pass, s Settings) *pkg {
 			switch {
 			case e.IsDir() || !strings.HasSuffix(n, ".go"):
 			case strings.HasSuffix(n, "_test.go"):
-				p.testsOf[norm(dropPlatform(strings.TrimSuffix(n, "_test.go")))] = true
+				stem := dropPlatform(strings.TrimSuffix(n, "_test.go"))
+				p.testsOf[norm(stem)] = true
+				p.testFiles = append(p.testFiles, stem)
 			default:
 				base := strings.TrimSuffix(n, ".go")
 				stem := dropPlatform(base)
@@ -158,7 +175,19 @@ func (p *pkg) report(rule string, f *file, n ast.Node, msg string) {
 	if n != nil {
 		pos = n.Pos()
 	}
+	if rule != Receiver {
+		msg += p.buildNote(f)
+	}
 	p.pass.Report(analysis.Diagnostic{Pos: pos, Category: rule, Message: rule + ": " + msg})
+}
+
+// buildNote is what to change with f's name, or the files its code goes to,
+// where the directory's Bazel file lists f: a target names each file.
+func (p *pkg) buildNote(f *file) string {
+	if !strings.Contains(p.built, strconv.Quote(f.name)) {
+		return ""
+	}
+	return "; " + p.build + " lists " + f.name + ": update its file lists in the same edit"
 }
 
 // typeLines is the lines of typ's non-test, non-generated files: those
@@ -229,6 +258,9 @@ func (p *pkg) receiver() {
 				continue
 			}
 			testAdds := m.f.test && !decls[0].test && m.f.stem != "export"
+			if testAdds && p.needsMethod(typ, m.decl) || !m.f.test && p.onlyUsedIn(m.decl, m.f) {
+				continue
+			}
 			owner := p.anotherTypesFile(m.f, typ, m.decl)
 			if testAdds || owner != "" {
 				strays = append(strays, stray{m, owner, testAdds})
@@ -246,8 +278,8 @@ func (p *pkg) receiver() {
 				msg += ", in " + m.f.name + ", the file of " + owner + "; neither its name nor its signature names a type or a word of " + m.f.name
 			}
 			fix := "move it into " + home
-			if caller := p.callerFile(m.decl, m.f); caller != "" && caller != home && !m.f.test {
-				fix = "move it into " + caller + ", the one file that calls it"
+			if caller := p.callerFile(m.decl, m.f); caller != nil && caller.name != home && !m.f.test {
+				fix = "move it into " + caller.name + ", the one file that calls it"
 			}
 			switch {
 			case testAdds:
@@ -277,7 +309,7 @@ func (p *pkg) receiver() {
 func (p *pkg) anotherTypesFile(f *file, typ string, m *ast.FuncDecl) string {
 	if f.namedForType(typ, p.name) || f.namedForType(m.Name.Name, p.name) || namesAWordOf(m.Name.Name, f.stem) ||
 		compounds(m.Name.Name, f.stem) || p.signatureNamesATypeOf(m, f) || p.buildsOn(m, f, typ) ||
-		p.signatureNamesWordOf(m, f) {
+		p.signatureNamesWordOf(m, f) || p.buildsFor(typ, f) {
 		return ""
 	}
 	for _, u := range p.types {
@@ -350,24 +382,112 @@ func (p *pkg) buildsOn(m *ast.FuncDecl, f *file, typ string) bool {
 	return found
 }
 
-// callerFile is the name of the one non-test file of the package, other
-// than f, whose code calls m, when all of m's callers sit in it; "" when
+// buildsFor reports whether f holds a method of typ that calls a function f
+// declares: ClawHubConfig.BuildRegistry, which calls NewClawHubRegistry in
+// clawhub_registry.go, ties the other methods of its config to that file.
+func (p *pkg) buildsFor(typ string, f *file) bool {
+	return slices.ContainsFunc(p.methods[typ], func(m method) bool {
+		if m.f != f || m.decl.Body == nil {
+			return false
+		}
+		found := false
+		ast.Inspect(m.decl.Body, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return !found
+			}
+			fn, ok := p.pass.TypesInfo.Uses[id].(*types.Func)
+			if ok && fn.Signature().Recv() == nil && fn.Pkg() == p.pass.Pkg && p.pass.Fset.Position(fn.Pos()).Filename == p.path(f) {
+				found = true
+			}
+			return !found
+		})
+		return found
+	})
+}
+
+// onlyUsedIn reports whether every use of m outside tests is in f, the file
+// it is in: it sits with its caller.
+func (p *pkg) onlyUsedIn(m *ast.FuncDecl, f *file) bool {
+	in := p.users()[p.pass.TypesInfo.Defs[m.Name]]
+	return len(in) == 1 && in[f]
+}
+
+// needsMethod reports whether m, which a test adds to typ, cannot be a
+// function: an interface the package names asks for it and typ meets it
+// (var _ hasSynced = &Pod{}), or a test uses it as a value (run(s.env)),
+// where a function would need a closure at each use.
+func (p *pkg) needsMethod(typ string, m *ast.FuncDecl) bool {
+	tn, ok := p.pass.Pkg.Scope().Lookup(typ).(*types.TypeName)
+	if !ok {
+		return false
+	}
+	for _, i := range p.interfaces() {
+		obj, _, _ := types.LookupFieldOrMethod(i, false, p.pass.Pkg, m.Name.Name)
+		if iface := i.Underlying().(*types.Interface); obj != nil && (types.Implements(tn.Type(), iface) || types.Implements(types.NewPointer(tn.Type()), iface)) {
+			return true
+		}
+	}
+	obj, called, used := p.pass.TypesInfo.Defs[m.Name], 0, 0
+	for _, g := range p.files {
+		ast.Inspect(g.ast, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if sel, ok := ast.Unparen(n.Fun).(*ast.SelectorExpr); ok && p.pass.TypesInfo.Uses[sel.Sel] == obj {
+					called++
+				}
+			case *ast.Ident:
+				if p.pass.TypesInfo.Uses[n] == obj {
+					used++
+				}
+			}
+			return true
+		})
+	}
+	return used > called
+}
+
+// interfaces are the named interfaces the package's code names, its own or
+// another package's.
+func (p *pkg) interfaces() []types.Type {
+	if p.ifaceMemo != nil {
+		return p.ifaceMemo
+	}
+	seen := map[types.Object]bool{}
+	p.ifaceMemo = []types.Type{}
+	for _, objs := range []map[*ast.Ident]types.Object{p.pass.TypesInfo.Uses, p.pass.TypesInfo.Defs} {
+		for _, obj := range objs {
+			tn, ok := obj.(*types.TypeName)
+			if !ok || seen[tn] || !types.IsInterface(tn.Type()) {
+				continue
+			}
+			seen[tn] = true
+			if _, param := tn.Type().(*types.TypeParam); !param {
+				p.ifaceMemo = append(p.ifaceMemo, tn.Type())
+			}
+		}
+	}
+	return p.ifaceMemo
+}
+
+// callerFile is the one non-test file of the package, other
+// than f, whose code calls m, when all of m's callers sit in it; nil when
 // there is none or more than one.
-func (p *pkg) callerFile(m *ast.FuncDecl, f *file) string {
+func (p *pkg) callerFile(m *ast.FuncDecl, f *file) *file {
 	obj := p.pass.TypesInfo.Defs[m.Name]
 	if obj == nil {
-		return ""
+		return nil
 	}
 	in := p.users()[obj]
 	if len(in) != 1 {
-		return ""
+		return nil
 	}
 	for g := range in {
 		if g != f {
-			return g.name
+			return g
 		}
 	}
-	return ""
+	return nil
 }
 
 // users maps each object the package's non-test files use to the files
@@ -461,11 +581,10 @@ func (p *pkg) testName() {
 		}) {
 			continue
 		}
-		if p.ownTest(f.stem) || f.namedForItsTests() {
+		if p.ownTest(f.stem) || f.namedForItsTests() || p.namedByWords(f) {
 			continue
 		}
-		p.report(TestName, f, nil, f.name+" names no source file in its directory: name it for the file whose code it tests "+
-			"(foo_test.go, foo_internal_test.go), or fold its tests into that file's test")
+		p.report(TestName, f, nil, f.name+" names no source file in its directory: "+p.testHome(f))
 	}
 }
 
@@ -746,9 +865,14 @@ func (p *pkg) fileName() {
 			continue
 		}
 		p.report(FileName, f, nil, f.name+" is named for nothing it declares: rename it for the type it declares, "+
-			"or move each declaration to the file of the type it serves")
+			"or move each declaration to the file of the type it serves"+p.embedNote(f))
 	}
 }
+
+// domainWords are the grab-bag words that also name a thing: base in
+// codemeta_base.go is one of the nine codemeta_*.go products. In a family of
+// files of one prefix such a word is read as the member's name.
+var domainWords = map[string]bool{"base": true, "manager": true}
 
 // isGrabBag reports whether stem has a grab-bag part that names no type of
 // the package's non-test files (types.go holding a type Types is named),
@@ -763,8 +887,9 @@ func (p *pkg) isGrabBag(stem string) bool {
 		return false
 	}
 	bag := p.s.grabBag()
+	prefix, _, _ := strings.Cut(stem, "_")
 	return slices.ContainsFunc(strings.Split(stem, "_"), func(part string) bool {
-		if !slices.Contains(bag, part) {
+		if !slices.Contains(bag, part) || domainWords[part] && part != prefix && p.prefixed(prefix) >= minGroup {
 			return false
 		}
 		return !slices.ContainsFunc(p.types, func(typ string) bool {
@@ -781,7 +906,7 @@ func (p *pkg) isGrabBag(stem string) bool {
 // file told to go is offered a name for its concern.
 func (p *pkg) grabBag() {
 	for _, f := range p.files {
-		if f.exempt() || !p.isGrabBag(f.stem) || f.test && (p.sources[norm(f.stem)] || len(p.sources) == 0 || !f.hasTests()) ||
+		if f.exempt() || !p.isGrabBag(f.stem) || f.test && p.domainTest(f) || f.test && (p.sources[norm(f.stem)] || len(p.sources) == 0 || !f.hasTests()) ||
 			f.platform() || p.sharedByVariants(f) || p.namedConcern(f) {
 			continue
 		}
@@ -790,20 +915,65 @@ func (p *pkg) grabBag() {
 			domain, ok = p.name, true
 		}
 		if ok && !f.test && f.declaresType() {
-			strays := p.strays(f)
-			if len(strays) > 0 && (f.stem != "types" || len(strays) > f.typeCount()) {
-				p.report(GrabBag, f, nil, f.name+" holds the "+domain+" types, and "+strings.Join(strays, ", ")+
-					", which no type of it declares or returns: move each into the file of the code that calls it, and keep the types here")
+			if st := p.strays(f); len(st.names()) > 0 && (f.stem != "types" || len(st.names()) > f.typeCount()) && (len(st.funcs) > 0 || st.groups > 1) {
+				p.report(GrabBag, f, nil, f.name+" holds the "+domain+" types, and "+st.String()+
+					", which no type of it declares or returns: "+st.fix()+", and keep the types here")
 			}
 			continue
 		}
-		msg := f.name + " has a grab-bag name: move each declaration into the file of the type it serves, then delete the file"
-		if name := f.concernName(); len(name) >= 3 && name != f.stem {
-			msg = f.name + " has a grab-bag name: if its declarations serve one concern, rename the file for it (" + name +
-				".go, say); otherwise move each declaration into the file of the type it serves, then delete the file"
+		fix := ""
+		if f.test {
+			fix = p.testHome(f)
+		} else {
+			fix = p.grabBagFix(f)
 		}
-		p.report(GrabBag, f, nil, msg)
+		p.report(GrabBag, f, nil, f.name+" has a grab-bag name: "+fix+p.embedNote(f))
 	}
+}
+
+// domainTest reports whether test file f uses the grab-bag word of its name
+// as a word of its subject: a test it declares holds the word
+// (TestSupportedTypesLockstep in agent_supported_types_test.go), or the word
+// is one of domainWords beside another (applications_manager_test.go). A
+// test file named util or helpers is a grab bag whatever it holds.
+func (p *pkg) domainTest(f *file) bool {
+	parts := strings.Split(f.stem, "_")
+	return len(parts) > 1 && !slices.ContainsFunc(parts, func(part string) bool {
+		if !slices.Contains(p.s.grabBag(), part) || domainWords[part] {
+			return false
+		}
+		return part != "types" && part != "impl" || !slices.ContainsFunc(f.names(), func(n string) bool {
+			return slices.ContainsFunc(lowerWords(n), func(w string) bool { return oneS(w, part) })
+		})
+	})
+}
+
+// freeName is the file name that renames f for concern, or "" when the
+// rename would break something: a test keeps its _test.go, or go test stops
+// running it; a name the directory already has would overwrite that file;
+// and one ending in _test, a GOOS or a GOARCH would change which builds
+// hold the code.
+func (p *pkg) freeName(f *file, concern string) string {
+	if len(concern) < 3 || concern == f.stem || strings.HasSuffix(concern, "_test") || dropPlatform(concern) != concern {
+		return ""
+	}
+	name := concern + ".go"
+	if f.test {
+		name = concern + "_test.go"
+	}
+	if p.isGrabBag(concern) || !p.free(name) || p.embedded(f.name) || !p.offers.take(f, name) {
+		return ""
+	}
+	return name
+}
+
+// free reports whether the directory has no file called name.
+func (p *pkg) free(name string) bool {
+	if len(p.files) == 0 {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(filepath.Dir(p.path(p.files[0])), name))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // namedConcern reports whether f, a non-test file, has a part besides its
@@ -853,9 +1023,10 @@ func declIdents(d ast.Decl) []*ast.Ident {
 }
 
 // strays are the names of what f declares besides its types, their methods
-// and the functions, constants and variables of those types (a
-// constructor, an enum's values).
-func (p *pkg) strays(f *file) []string {
+// and the functions, constants and variables of those types (a constructor,
+// an enum's values, the constants named for a type, AttentionMail beside
+// AttentionItem).
+func (p *pkg) strays(f *file) strays {
 	ofFile := func(t types.Type) bool {
 		for {
 			switch x := t.(type) {
@@ -870,7 +1041,17 @@ func (p *pkg) strays(f *file) []string {
 			}
 		}
 	}
-	var out []string
+	named := map[string]bool{}
+	for _, typ := range p.types {
+		if words := lowerWords(typ); slices.Contains(p.decl[typ], f) && len(words) > 0 && len(words[0]) >= 4 {
+			named[words[0]] = true
+		}
+	}
+	ofType := func(name string) bool {
+		words := lowerWords(name)
+		return len(words) > 0 && named[words[0]]
+	}
+	var out strays
 	for _, d := range f.ast.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
@@ -881,21 +1062,58 @@ func (p *pkg) strays(f *file) []string {
 			if ok && sig.Results().Len() > 0 && ofFile(sig.Results().At(0).Type()) {
 				continue
 			}
-			out = append(out, d.Name.Name)
+			out.funcs = append(out.funcs, d.Name.Name)
 		case *ast.GenDecl:
 			if d.Tok != token.CONST && d.Tok != token.VAR {
 				continue
 			}
+			n0 := len(out.values)
 			for _, s := range d.Specs {
 				for _, n := range s.(*ast.ValueSpec).Names {
-					if obj := p.pass.TypesInfo.Defs[n]; n.Name != "_" && (obj == nil || !ofFile(obj.Type())) {
-						out = append(out, n.Name)
+					if obj := p.pass.TypesInfo.Defs[n]; n.Name != "_" && (obj == nil || !ofFile(obj.Type())) && (d.Tok != token.CONST || !ofType(n.Name)) {
+						out.values = append(out.values, n.Name)
 					}
 				}
+			}
+			if len(out.values) > n0 {
+				out.groups++
 			}
 		}
 	}
 	return out
+}
+
+// strays are what a types file declares for no type of its own: functions,
+// and constants and variables, in how many declarations.
+type strays struct {
+	funcs, values []string
+	groups        int
+}
+
+func (s strays) names() []string { return slices.Concat(s.funcs, s.values) }
+
+// String lists the first six.
+func (s strays) String() string {
+	const shown = 6
+	names := s.names()
+	if len(names) <= shown {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:shown], ", ") + " and " + strconv.Itoa(len(names)-shown) + " more"
+}
+
+// fix says where strays go: a function to its callers; a group of constants
+// whole, as its members are read together.
+func (s strays) fix() string {
+	const funcs = "move each function into the one file that calls it, or, where there is none, into a file named for what it does"
+	const values = "move each group of constants or variables, whole, into the file of the code it configures"
+	switch {
+	case len(s.values) == 0:
+		return funcs
+	case len(s.funcs) == 0:
+		return values
+	}
+	return funcs + ", and " + strings.TrimPrefix(values, "move ")
 }
 
 // family reports whether f's stem has a prefix part, family_member.go,
@@ -907,9 +1125,33 @@ func (p *pkg) family(f *file) bool {
 	if !ok {
 		return false
 	}
+	return p.prefixed(prefix) >= minGroup
+}
+
+// prefixed is how many non-test files of the directory are named stem, "_"
+// and something more.
+func (p *pkg) prefixed(stem string) int {
 	n := 0
 	for _, s := range p.sourceNames {
-		if strings.HasPrefix(s, prefix+"_") {
+		if strings.HasPrefix(s, stem+"_") {
+			n++
+		}
+	}
+	return n
+}
+
+// suffixFamily reports whether f's stem ends in two parts that two or more
+// other non-test files of the directory share, accent_picker_input.go and
+// path_picker_input.go beside theme_picker_input.go: a file per item.
+func (p *pkg) suffixFamily(f *file) bool {
+	parts := strings.Split(f.stem, "_")
+	if len(parts) < 3 {
+		return false
+	}
+	suffix := "_" + strings.Join(parts[len(parts)-2:], "_")
+	n := 0
+	for _, s := range p.sourceNames {
+		if strings.HasSuffix(s, suffix) {
 			n++
 		}
 	}
@@ -972,30 +1214,30 @@ func (p *pkg) tiny() {
 	}
 	for _, f := range p.files {
 		if code <= 1 || f.test || f.exempt() || f.lines >= p.s.tinyLines() || f.bytes > p.s.tinyLines()*bytesPerLine ||
-			f.declaresType() || p.concern(f) || f.platform() || p.platformBases[f.base] || f.onlyBlankImports() || f.onlyInit() ||
-			p.declaresCommand(f) || p.testsOf[norm(f.stem)] || f.oneDecl() && p.family(f) || p.sharedConsts(f) || p.item(f) ||
+			f.declaresType() || f.forTests() || f.saysWhyApart() || p.embedded(f.name) || f.declaresMain() || f.forTools() || f.embedsNamesake() || p.concern(f) || f.platform() || p.platformBases[f.base] || f.onlyBlankImports() || f.onlyInit() ||
+			p.declaresCommand(f) || p.testsOf[norm(f.stem)] || f.oneDecl() && p.family(f) || p.suffixFamily(f) || p.sharedConsts(f) || p.item(f) || p.methodItem(f) ||
 			p.sharedByVariants(f) || p.siblingRegistration(f) {
 			continue
 		}
-		fix := "fold it into the file of the type its code serves, or its only caller's file"
-		if len(f.ast.Decls) == 0 {
-			fix = "it holds only the package doc: rename it doc.go"
+		if fix, ok := p.tinyFix(f); ok {
+			p.report(Tiny, f, nil, f.name+" is "+strconv.Itoa(f.lines)+" lines and declares no type: "+fix)
 		}
-		p.report(Tiny, f, nil, f.name+" is "+strconv.Itoa(f.lines)+" lines and declares no type: "+fix)
 	}
 }
 
-// siblingRegistration reports whether f is a registration laid out the way
-// its sibling packages lay theirs: it declares an init function and two
-// other directories beside the package's hold a file of the same name
-// (each of Hugo's tpl/* packages registers its namespace in init.go).
-// Folding one away breaks the pattern a reader finds the rest by.
+// siblingRegistration reports whether f is laid out the way its sibling
+// packages lay theirs: two other directories beside the package's hold a file
+// of the same name that declares a function f does, as each of Hugo's tpl/*
+// packages registers its namespace in the init of init.go, and each of a
+// CLI's command packages lists its commands in the Shortcuts of
+// shortcuts.go. Folding one away breaks the pattern a reader finds the rest
+// by.
 func (p *pkg) siblingRegistration(f *file) bool {
-	if !slices.ContainsFunc(f.ast.Decls, func(d ast.Decl) bool {
-		fd, ok := d.(*ast.FuncDecl)
-		return ok && fd.Recv == nil && fd.Name.Name == "init"
-	}) {
-		return false
+	var funcs []string
+	for _, d := range f.ast.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil {
+			funcs = append(funcs, "\nfunc "+fd.Name.Name+"(")
+		}
 	}
 	dir := filepath.Dir(p.pass.Fset.File(f.ast.Pos()).Name())
 	entries, err := os.ReadDir(filepath.Dir(dir))
@@ -1005,7 +1247,8 @@ func (p *pkg) siblingRegistration(f *file) bool {
 	n := 0
 	for _, e := range entries {
 		if e.IsDir() && e.Name() != filepath.Base(dir) {
-			if _, err := os.Stat(filepath.Join(filepath.Dir(dir), e.Name(), f.name)); err == nil {
+			src, err := os.ReadFile(filepath.Join(filepath.Dir(dir), e.Name(), f.name))
+			if err == nil && slices.ContainsFunc(funcs, func(fn string) bool { return strings.Contains(string(src), fn) }) {
 				n++
 			}
 		}
