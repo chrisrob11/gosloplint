@@ -50,18 +50,30 @@ Checks:
   explains the whole function: the function has no doc comment, or the
   block sits above every statement of the body. It belongs in the
   function's doc comment. One opening `main` is the command's
-  documentation, which belongs in the package doc.
+  documentation, which belongs in the package doc. Not `body-doc`: a block
+  that is the why of the first lines rather than of the function, where
+  the first statement branches on a name the comment uses (caddy's "dynamic
+  upstreams are tracked in a separate map" above `if dynamic`), or the
+  comment says in what order two statements run (first, before, after,
+  order) and uses two names or more of the first two (magpie's "the move's
+  state goes first" above `moving := moveState()`). Moved into the doc it
+  would lose the lines it is about; it falls to `body-why` or `body`, by
+  what sits below it.
 
 - `body-why`: a long block with nothing below it to extract: inside a
   composite literal (a test table, a struct value) or another expression;
   opening a `t.Run` subtest, whose name already says what it checks; or
-  above one statement, a call with its `defer`, or a guard (an `if` with
+  above one statement, a call with its `defer`, an assignment and the
+  `return` of what it set (`err = send(...)`, `return outcome(err), err`), or a
+  guard (an `if` with
   no `else` whose body ends in a `return` or a branch). It is trimmed to
   its why.
 
 - `body-history`: a long block in a body that recounts history: "the
-  previous code", "it used to", "this fixes the bug", "before this fix".
-  The story goes to the commit message.
+  previous code", "the old implementation", "it used to", "this fixes the
+  bug", "before this fix". The story goes to the commit message. "The old
+  version" is not history: it is as often a value the code reads (the
+  version a package manager records) as the code's past.
 
 - `narrates`: three or more comments in a row in one block of a function
   body, each one line directly above the statement it names, that open with
@@ -80,7 +92,9 @@ Checks:
   20% of those comments and its code lines, in its non-test, non-generated
   files. Doc comments, field docs and section comments are in no count: an
   API or schema package is rightly doc-heavy, and narration lives in bodies.
-  A line with code and a trailing comment is code. A header (a license, a
+  A line with code and a trailing comment is code, and its comment is not
+  named as narration to cut: it is the why of its own line (a field copied
+  "(#1003)"). A header (a license, a
   copyright or SPDX notice) is in no count either. A package under 100 such
   lines is not held to it. It is reported once, on the package clause of the
   file with the most comment lines in bodies, preferring a file that
@@ -89,10 +103,21 @@ Checks:
   of its blocks over the `inline` limit, to move with the code they explain
   into a function whose doc comment carries the why.
 
+- `dead-code`: a comment over its limit, in a body or attached to no
+  declaration, that is mostly commented-out Go: a run of three lines or
+  more, half the comment or more, that parses as statements, declarations
+  or a composite literal's elements and holds a call, an assignment, a
+  function or a literal. Up to three lines of prose may sit against it. It
+  is code to delete, which git keeps, or to restore, not prose to trim, so
+  it takes the place of the `length`, `inline` or `body` finding the
+  comment would get. A declaration's doc is never dead code (a usage
+  example is documentation), nor is code that a blank line sets off from
+  the prose introducing it, such as the script that wrote a fixture.
+
 Each finding carries its check as its category (`comment:length`,
 `comment:field`, `comment:inline`, `comment:body`, `comment:body-doc`,
 `comment:body-why`, `comment:body-history`, `comment:narrates`,
-`comment:narrates-test`, `comment:density`), which a baseline key and an
+`comment:narrates-test`, `comment:density`, `comment:dead-code`), which a baseline key and an
 ignore directive name. Before v0.12.0 field and inline findings were under
 `comment:length`, and before v0.13.0 the `body-*` and `narrates-test`
 findings were under `comment:body` and `comment:narrates`, so a baseline
@@ -115,7 +140,7 @@ Flags:
 
 - `-comment.disable` (default empty): comma-separated checks not to run,
   `length`, `field`, `inline`, `body`, `narrates`, `density`, `body-doc`,
-  `body-why`, `body-history` and `narrates-test`.
+  `body-why`, `body-history`, `narrates-test` and `dead-code`.
 - `-comment.package`, `-comment.file`, `-comment.type`, `-comment.func`,
   `-comment.field`, `-comment.value`, `-comment.inline` (default 0, meaning
   the limits above): the limit for each kind, in lines. `-comment.field` is
@@ -329,6 +354,24 @@ the reason the code is written as it is.
 // Read may return less than the entry, so copy exactly Size bytes.
 ```
 
+### `dead-code`
+
+Delete the commented-out code: git keeps it, and the commit that drops it
+says where to find it. If it should run, restore it. Keep one line saying
+why a case is left out, if a reader needs it.
+
+```go
+// Before
+// We are not interested in float compression we're not changing it.
+// {
+// 	name: "v=rand-steps",
+// 	next: func(v float64, i int) float64 { return v + rFloats[i] - 50 },
+// },
+
+// After
+// Float compression is unchanged, so its cases are left out.
+```
+
 ### `narrates`
 
 Delete the narration: the code already says what each step does. Keep a
@@ -357,8 +400,14 @@ if err != nil {
 
 ### `narrates-test`
 
-Each numbered step states a rule the test checks: make each a `t.Run`
-subtest named for its rule, so a failure names the rule that broke.
+When each numbered step stands alone and ends in an assertion of its own,
+each states a rule the test checks: make each a `t.Run` subtest named for
+its rule, so a failure names the rule that broke. When the steps build on
+each other (a later step reads what an earlier one made) or one changes
+the test's environment (`t.Setenv`, `t.Cleanup`, `t.Chdir`, all undone
+when a subtest ends), they are one sequence: the message says to drop the
+numbers and keep it as one, saying why where the order matters, since
+subtests would break what the later steps prove.
 
 ```go
 // Before

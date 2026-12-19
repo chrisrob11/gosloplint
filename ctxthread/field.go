@@ -15,7 +15,8 @@ import (
 // Options, a struct holding its cancel func or sent on a channel (sent),
 // one embedding a Context (a context type of its own, as caddy.Context
 // is), and one that stores by design (see storesByDesign) are skipped.
-func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, sent map[*types.TypeName]bool, methods map[*types.TypeName][]*ast.FuncDecl, made map[*types.Var]string) {
+// Each field reported is added to reported.
+func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, sent map[*types.TypeName]bool, methods map[*types.TypeName][]*ast.FuncDecl, made map[*types.Var]string, reported map[*types.Var]bool) {
 	if name == nil || !name.Exported() || optionsName(name.Name()) || sent[name] || holdsCancel(pass, st) {
 		return
 	}
@@ -32,6 +33,7 @@ func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, 
 		for _, id := range field.Names {
 			v, _ := pass.TypesInfo.Defs[id].(*types.Var)
 			if root := made[v]; root != "" {
+				reported[v] = true
 				report(pass, id, StructField, name.Name()+" keeps "+root+" in its field "+id.Name+
 					", so its methods run under a context no caller can cancel or bound: take ctx as the first parameter of each method that needs it and delete the field")
 			}

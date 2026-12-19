@@ -6,6 +6,7 @@ import (
 	"go/printer"
 	"go/token"
 	"strings"
+	"unicode"
 )
 
 // maxParams is the fewest values two copies may differ in that make a
@@ -101,6 +102,76 @@ func middles(a, b string) string {
 		j++
 	}
 	return strings.TrimSpace(a[i:len(a)-j]) + "\x00" + strings.TrimSpace(b[i:len(b)-j])
+}
+
+// perTypeLines is the most lines of a run of per-type copies left alone:
+// a handler's validate, call and wrap, once per RPC. Longer runs are logic
+// a generic helper can share.
+const perTypeLines = 10
+
+// typeSubs is, for each parameter or result of fa and fb whose type is
+// spelled differently, the pair of what the two type names hold between
+// the prefix and suffix they share, squashed: "template" and "" for
+// *ListActorTemplatesRequest and *ListActorsRequest.
+func typeSubs(fset *token.FileSet, fa, fb *ast.FuncDecl) [][2]string {
+	if fa == nil || fb == nil {
+		return nil
+	}
+	ta, tb := sigTypes(fset, fa.Type), sigTypes(fset, fb.Type)
+	if len(ta) != len(tb) {
+		return nil
+	}
+	var out [][2]string
+	for i := range ta {
+		if ta[i] == tb[i] {
+			continue
+		}
+		x, y, _ := strings.Cut(middles(squash(ta[i]), squash(tb[i])), "\x00")
+		if x != "" || y != "" {
+			out = append(out, [2]string{x, y})
+		}
+	}
+	return out
+}
+
+// sigTypes lists the types of ft's parameters and results as written, one
+// per name.
+func sigTypes(fset *token.FileSet, ft *ast.FuncType) []string {
+	var out []string
+	for _, fl := range []*ast.FieldList{ft.Params, ft.Results} {
+		if fl == nil {
+			continue
+		}
+		for _, f := range fl.List {
+			for range max(len(f.Names), 1) {
+				out = append(out, source(fset, f.Type))
+			}
+		}
+	}
+	return out
+}
+
+// substitutes reports whether b is a with one of subs substituted, read
+// squashed: case, spaces and underscores aside.
+func substitutes(subs [][2]string, a, b string) bool {
+	a, b = squash(a), squash(b)
+	for _, s := range subs {
+		if s[0] != "" && strings.ReplaceAll(a, s[0], s[1]) == b || s[1] != "" && strings.ReplaceAll(b, s[1], s[0]) == a {
+			return true
+		}
+	}
+	return false
+}
+
+// squash lower-cases s and drops its spaces, underscores and dashes.
+func squash(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '_', '-':
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, s)
 }
 
 // params is how many parameters a function both copies call would take:

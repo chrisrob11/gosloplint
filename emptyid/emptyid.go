@@ -13,8 +13,9 @@
 //   - fail-open: in a permission check (a function named Allow, Authorize,
 //     Permit, Grant, Can... or IsXAllowed, with one bool result that means
 //     allowed), the guard returns true: an empty ID granted access.
-//   - no-op: in a function with no results, the guard returns: the call
-//     does nothing and its caller never hears of it.
+//   - no-op: in a function with no results whose name promises an effect
+//     (save, send, write, publish, ...), the guard returns: the call does
+//     nothing and its caller never hears of it.
 //
 // The guard is read for what it means: ==, len, a switch case, a map entry,
 // or one test of several joined by ||, on a parameter: a value the function
@@ -25,13 +26,16 @@
 // 0 on a collection; a guard in a function literal; a bare return from a
 // function that removes (Clear, Release, ...), or a nil error from one that
 // removes on a condition (clearIfMatches) or takes a missing target as done
-// (it reads a NotFound or NotExist); a function whose doc calls an empty
-// input a no-op, or named Try... or Maybe...; id == "" || seen[id]; and a
-// body that reports before leaving. Nor, but for fail-open, a guard whose
-// empty value is meant (see meantEmpty): a default named beside it, a flag
-// joined to it, all inputs empty, a comment saying what empty means; and a
-// no-op in a function that drops when full, enriches a result it has begun,
-// or records a parsed name as a map key.
+// (it reads a NotFound or NotExist); a function whose doc says what an
+// empty input means (a no-op, allowed, off, the default), or named Try...
+// or Maybe...; id == "" || seen[id]; and a body that reports before
+// leaving. Nor, but for fail-open, a guard whose empty value is meant (see
+// meantEmpty): a default named beside it, a flag joined to it, all inputs
+// empty, a comment saying what empty means; a no-op in a function that
+// drops when full, enriches a result it has begun, or records a parsed
+// name as a map key; and a nil error from a validator, beside a test that
+// the check applies, on a field other code tests for empty, or before a
+// lookup that passes a missing value the same way.
 //
 // An identifier is a name whose last camelCase or snake_case word is in
 // -suffixes (default id,ids,key,keys,name), so "valid" and "grid" stay out.
@@ -201,6 +205,9 @@ func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
 		if fn.limiter() {
 			fix = fmt.Sprintf("check the empty %s like any other, so all calls with none share one bucket, "+
 				"or reject it where it is read so it never reaches %s", name, fn.name)
+		} else if status, ok := c.writesDenial(fn); ok {
+			fix = fmt.Sprintf("deny it as %s's other denials do, writing the response (%s) before it returns false, "+
+				"so the client hears why; or reject it where it is read so it never reaches %s", fn.name, status, fn.name)
 		}
 		msg = fmt.Sprintf("guard on empty %s exits silently by granting permission, so %s lets every call with no %s "+
 			"through unchecked: %s", name, fn.name, name, fix)
@@ -209,6 +216,38 @@ func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
 			"the ID never learns the call did nothing: return an error, log it, or validate the ID at the caller and drop the guard", name, fn.name)
 	}
 	c.pass.Report(analysis.Diagnostic{Pos: pos, Category: check, Message: msg})
+}
+
+// writesDenial reports whether fn is given an http.ResponseWriter, and
+// the status its other denials write: the first http.Status constant of
+// 400 or more in its body, http.StatusForbidden when none. A denial that
+// returns false without writing leaves the client with no answer.
+func (c *checker) writesDenial(fn funcInfo) (string, bool) {
+	writer := false
+	for p := range fn.sig.Params().Variables() {
+		if n, ok := types.Unalias(p.Type()).(*types.Named); ok && n.Obj().Pkg() != nil &&
+			n.Obj().Pkg().Path() == "net/http" && n.Obj().Name() == "ResponseWriter" {
+			writer = true
+		}
+	}
+	if !writer || fn.body == nil {
+		return "", false
+	}
+	status := "http.StatusForbidden"
+	ast.Inspect(fn.body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok || status != "http.StatusForbidden" {
+			return status == "http.StatusForbidden"
+		}
+		k, ok := c.pass.TypesInfo.Uses[sel.Sel].(*types.Const)
+		if ok && k.Pkg() != nil && k.Pkg().Path() == "net/http" && strings.HasPrefix(k.Name(), "Status") {
+			if v, exact := constant.Int64Val(k.Val()); exact && v >= 400 {
+				status = "http." + k.Name()
+			}
+		}
+		return true
+	})
+	return status, true
 }
 
 // emptyGuard reports whether cond tests an identifier for emptiness, either

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -254,7 +255,9 @@ func findLayout(cfg layoutConfig, patterns []string, warn func(string)) ([]layou
 	if err != nil {
 		return nil, err
 	}
-	found := run.oneImporters(importgraph.New(all), mods, match, cfg.sameModule)
+	graph := importgraph.New(all)
+	graph.AddOtherBuilds(all)
+	found := run.oneImporters(graph, mods, match, cfg.sameModule)
 	found = append(found, run.tinyModules(mods, match, cfg.minLines)...)
 	found = append(found, stale...)
 	found = append(found, run.directiveProblems(mods, match)...)
@@ -659,7 +662,7 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 			if q == nil || q.mod == m && !sameModule || r.docIgnores(p, oneImporterCheck) {
 				continue
 			}
-			if len(importers) != 1 || r.consumerHeld.of(m.path) {
+			if len(importers) != 1 || r.consumerHeld.of(m.path) || q.mod != m && (len(code) == 0 || p.path == m.path && released(m, q.mod)) || documented(p) {
 				continue
 			}
 			out = append(out, layoutFinding{owner: p.path, check: oneImporterCheck, msg: oneImporterMessage(p, q, len(code) == 0), pos: p.clause})
@@ -670,17 +673,81 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 
 // oneImporterMessage is the oneimporter message for p, whose only importer
 // is q, or only q's tests when testOnly is set: code only tests use
-// belongs in their _test.go files, not in q's build.
+// belongs in their _test.go files, not in q's build. Only a package of q's
+// own module is reported test-only: a package of another module that only
+// tests here import is that module's API, tested here for its users.
 func oneImporterMessage(p, q *layoutPackage, testOnly bool) string {
-	by, fix, user := q.path, "fold it into that package, or move it below it as internal/", "another module uses"
 	if testOnly {
-		by, fix, user = "the tests of "+q.path, "move it into that package's _test.go files, or below it as internal/", "another module's tests use"
+		return fmt.Sprintf("%s is imported only by the tests of %s: move it into that package's _test.go files, or below it as internal/", p.path, q.path)
 	}
+	fix := "fold it into that package, or move it below it as internal/"
 	if q.mod == p.mod {
-		return fmt.Sprintf("%s is imported only by %s: %s", p.path, by, fix)
+		return fmt.Sprintf("%s is imported only by %s: %s", p.path, q.path, fix)
 	}
-	return fmt.Sprintf("%s is imported only by %s, of module %s: %s, so module %s stops releasing a package only %s",
-		p.path, by, q.mod.path, fix, p.mod.path, user)
+	return fmt.Sprintf("%s is imported only by %s, of module %s: %s, so module %s stops releasing a package only another module uses",
+		p.path, q.path, q.mod.path, fix, p.mod.path)
+}
+
+// released reports whether module m is released for users outside the
+// repository, so joining target would change its import path for them: it
+// has its own LICENSE, Example tests at its root, or a path of another
+// owner than target (a vanity path, tuios.dev/acp beside
+// github.com/acme/tuios). A README alone is no sign of that: modules only
+// their repository uses have one too.
+func released(m, target *layoutModule) bool {
+	return pathRoot(m.path) != pathRoot(target.path) || hasFile(m.dir, "license") || hasExamples(m.dir)
+}
+
+// documented reports whether package p is documented for users who import
+// it: it has its own README, LICENSE or Example tests, or its module's
+// README names it. What its module holds beside it says nothing about p.
+func documented(p *layoutPackage) bool {
+	if p.dir == "" || p.dir == p.mod.dir {
+		return false
+	}
+	return hasFile(p.dir, "readme") || hasFile(p.dir, "license") || hasExamples(p.dir) || readmeNames(p)
+}
+
+// readmeNames reports whether the README of p's module names p: by its
+// import path, as `termconfig` in backquotes, or by an identifier of it,
+// termconfig.Load. The bare word is not enough: proxy and client are
+// English too.
+func readmeNames(p *layoutPackage) bool {
+	entries, err := os.ReadDir(p.mod.dir)
+	if err != nil {
+		return false
+	}
+	name, path := regexp.QuoteMeta(p.name), regexp.QuoteMeta(p.path)
+	names := regexp.MustCompile("`" + name + "`|\\b" + name + `\.[A-Z]|` + path + `(?:[^\w/.-]|$)`)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(strings.ToLower(e.Name()), "readme") {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(p.mod.dir, e.Name()))
+		if err == nil && names.Match(src) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasExamples reports whether a _test.go file of dir declares an Example
+// function, which godoc shows to the package's users.
+func hasExamples(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err == nil && bytes.Contains(src, []byte("\nfunc Example")) {
+			return true
+		}
+	}
+	return false
 }
 
 // isInternal reports whether path has an internal element, so only its
@@ -762,7 +829,7 @@ func (r *layoutRun) tinyModules(mods []*layoutModule, match layoutMatcher, minLi
 				importable = importable || p.name != "main" && !isInternal(p.path)
 			}
 		}
-		if !importable || pkgs > 1 && lines >= minLines || isolates(m, target, scanned) || encloses(m, scanned) || r.enclosesSkipped(m) || standalone(m, target, scanned) {
+		if !importable || pkgs > 1 && lines >= minLines || isolates(m, target, scanned) || encloses(m, scanned) || r.enclosesSkipped(m) || released(m, target) {
 			continue
 		}
 		pos := m.pos(m.file.Module.Syntax)
@@ -773,9 +840,12 @@ func (r *layoutRun) tinyModules(mods []*layoutModule, match layoutMatcher, minLi
 		if pkgs > 1 {
 			size = fmt.Sprintf("%d packages of %d lines in all, under -min-lines %d", pkgs, lines, minLines)
 		}
+		join := fmt.Sprintf("make it a package of module %s, which already requires every module it requires,", target.path)
+		if !slices.ContainsFunc(m.file.Require, func(req *modfile.Require) bool { return !req.Indirect }) {
+			join = fmt.Sprintf("make it a package of module %s", target.path)
+		}
 		out = append(out, layoutFinding{owner: m.path, check: tinyModuleCheck, pos: r.fset.Position(pos),
-			msg: fmt.Sprintf("module %s is %s: make it a package of module %s, which already requires every module it requires, rather than versioning and releasing it apart",
-				m.path, size, target.path)})
+			msg: fmt.Sprintf("module %s is %s: %s rather than versioning and releasing it apart", m.path, size, join)})
 	}
 	return out
 }
@@ -815,24 +885,6 @@ func isolates(m, target *layoutModule, scanned []*layoutModule) bool {
 // requires reports whether m's go.mod requires path, directly or not.
 func requires(m *layoutModule, path string) bool {
 	return slices.ContainsFunc(m.file.Require, func(req *modfile.Require) bool { return req.Mod.Path == path })
-}
-
-// standalone reports whether m is a library released on its own: two or
-// more other scanned modules require it directly, it has its own README
-// and LICENSE, and its path is not under target's owner (a vanity path,
-// tuios.dev/cellstr beside github.com/acme/tuios). Merging it into target
-// would make every module that requires it require target.
-func standalone(m, target *layoutModule, scanned []*layoutModule) bool {
-	if pathRoot(m.path) == pathRoot(target.path) || !hasFile(m.dir, "readme") || !hasFile(m.dir, "license") {
-		return false
-	}
-	n := 0
-	for _, s := range scanned {
-		if s != m && slices.ContainsFunc(s.file.Require, func(req *modfile.Require) bool { return !req.Indirect && req.Mod.Path == m.path }) {
-			n++
-		}
-	}
-	return n >= 2
 }
 
 // hasFile reports whether dir holds a file whose name, case aside, starts

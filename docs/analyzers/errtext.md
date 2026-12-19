@@ -32,8 +32,23 @@ this order:
      found" and "already exists" are in the messages of many producers,
      so they name none. errtext exports each package's sentinels as an
      analysis fact, so this covers your dependencies.
+   - **one error type or sentinel carries it**, in the package or one it
+     imports: an error type whose `Error` method spells it (pflag's
+     `ValueRequiredError`, "flag needs an argument: --%s"; match it with
+     `var target *pflag.ValueRequiredError; errors.As(err, &target)`), or
+     a sentinel a call returning an error is given with it
+     (`tagged(ErrInvalidProfileName, "profile name cannot contain '..'")`,
+     `fmt.Errorf("%w: no such table", ErrSchema)`; match it with
+     `errors.Is(err, profiles.ErrInvalidProfileName)`). The text is whole
+     words of the carried part, three or more ("already exists" names
+     none). A text two carry names neither, nor
+     does one the same package also builds a plain error with, which the
+     match would miss. `fmt.Errorf` counts only
+     with `%w`.
 2. **This module builds it**: the package, or the one other package of
-   its module, that builds an error holding the text with `errors.New`,
+   its module or of another module of the repository (a main module, or
+   one replaced by a directory, as etcd's `tests` module takes `pkg`),
+   that builds an error holding the text with `errors.New`,
    `fmt.Errorf` (its format's literal parts), a function that passes its
    first parameter on to one of those as the message or format (a wrapper
    such as `errfmt.Errorf(format string, a ...any) error`, exported as the
@@ -52,12 +67,16 @@ this order:
    can be. A producer in this module comes before the standard library:
    the package's own "workspace %d out of range" is what a match of "out
    of range" reads, not `strconv.ErrRange`.
-3. **An AWS error code**: the package imports the AWS SDK (a path under
-   `github.com/aws/`) and the text is one CamelCase word, as AWS spells
-   its codes (`ExpiredToken`, `InvalidGrantException`). The SDK's errors
-   carry the code in `smithy.APIError`, which `errors.As` reaches through
-   any wrapping: `var ae smithy.APIError; errors.As(err, &ae) &&
-   ae.ErrorCode() == "ExpiredToken"`, from `github.com/aws/smithy-go`.
+3. **An AWS error code**: the package imports an AWS SDK v2 service client
+   (a path under `github.com/aws/aws-sdk-go-v2/service/`) or
+   `github.com/aws/smithy-go`, and the text is one CamelCase word, as AWS
+   spells its codes (`ExpiredToken`, `InvalidGrantException`). The SDK's
+   errors carry the code in `smithy.APIError`, which `errors.As` reaches
+   through any wrapping: `var ae smithy.APIError; errors.As(err, &ae) &&
+   ae.ErrorCode() == "ExpiredToken"`, from `github.com/aws/smithy-go`. A
+   package that only loads AWS config and reaches AWS through another SDK
+   (`anthropic-sdk-go`'s Bedrock middleware) gets that SDK's error type,
+   which `smithy.APIError` misses.
 4. **A client library's predicate reports it**: the error was last set by
    a call into the Kubernetes client (a package under `k8s.io/`, or a
    package of this module that imports one) or the Docker client
@@ -112,13 +131,20 @@ The standard library texts, each matched whole (case aside):
 
 `syscall.Errno` matches the `fs` errors through its `Is` method, and
 `i/o timeout` is the text of both a deadline and a dial timeout, which
-`net.Error`'s `Timeout` covers.
+`net.Error`'s `Timeout` covers. A search for `EOF` inside the text
+(`strings.Contains(err.Error(), "EOF")`) is read as `io.EOF` only when a
+read (`Read`, `ReadString`, `Recv`, `Decode`, `Next`, `Scan`, `Copy`) last
+set the error: "unexpected EOF" in a template parser's message is part of
+its text, not `io.EOF`, and `errors.Is` would never find it.
 
 Not reported:
 
 - a match against a variable or parameter: a file name or a user's search
   looked for in a message says nothing of which error it is;
 - a comparison with `""`, which asks whether there is text;
+- a match against a single character or markup alone
+  (`strings.Contains(message, "<")`), which asks what the text looks
+  like, not which error it is;
 - two errors' texts compared with each other, `e.Err.Error() !=
   o.Err.Error()`, when neither is a package-level sentinel's: merging or
   deduplicating two errors by their text names no error to match with
@@ -325,7 +351,10 @@ exported sentinel of another package declares too. `errors.Is` against one
 never matches the other, so a caller that checks the one it imports misses
 the error the other package returns. It is reported at each such
 declaration, naming the others: an unexported copy should return or wrap
-the exported one; of two exported ones, keep one. Two unexported sentinels
+the exported one; of two exported ones, keep the one in the package the
+other already imports (`storage.ErrNotFound`, which `tsdb/record`
+imports), which the importer can return with no new import, or either
+when neither imports the other. Two unexported sentinels
 with one message are not reported: no caller outside their packages can
 match either, so only the text repeats. For a generic message, four words
 or fewer ("invalid size", "not found"), two more cases are not reported:

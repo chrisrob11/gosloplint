@@ -218,3 +218,31 @@ type recorder []string
 func (r *recorder) Errorf(format string, args ...any) {
 	*r = append(*r, fmt.Sprintf(format, args...))
 }
+
+// TestTestSuitesNameWhatTheyExercise: a directory of tests whose non-test
+// files are a doc and utils, and a package's integration test named for it
+// but for a plural's s, are not told to rename their test files.
+func TestTestSuitesNameWhatTheyExercise(t *testing.T) {
+	for _, pkg := range []string{"suite", "sitesmatrix"} {
+		for _, d := range diagnostics(t, fileplace.Analyzer, pkg) {
+			if strings.HasPrefix(d, "testname:") {
+				t.Errorf("%s: %q, want no testname finding", pkg, d)
+			}
+		}
+	}
+}
+
+// TestGrabBagNamesTheConcern: a <concern>_helpers.go several files use and
+// a types.go mostly of types are left alone, and a cohesive file under a
+// generic name is offered a name for its concern.
+func TestGrabBagNamesTheConcern(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{Disable: []string{"tiny"}}), "concern")
+}
+
+// TestARegistrationItsSiblingsShareIsNotTiny: an init.go registering a
+// namespace, beside sibling packages that each have one, keeps its file.
+func TestARegistrationItsSiblingsShareIsNotTiny(t *testing.T) {
+	if got := diagnostics(t, fileplace.Analyzer, "namespaces/lang"); len(got) != 0 {
+		t.Errorf("namespaces/lang: %q, want none", got)
+	}
+}

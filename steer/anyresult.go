@@ -28,8 +28,8 @@ const (
 		"and encoding/json writes null, so pass the pointer itself where %s is called and delete %s"
 	msgAnyParam = "%s returns its parameter %s unchanged as any: make it generic, [T any] with %s T and a T result, " +
 		"so callers get back the type they passed"
-	msgAnyShape = "%s returns %s built under fixed keys (%s): define a struct with json tags for that shape and return it, " +
-		"so callers and the compiler know its fields"
+	msgAnyShape = "%s returns %s built under fixed keys (%s): define a struct with a field for each key (json tags where it is " +
+		"encoded as JSON) and return it, so callers and the compiler know its fields"
 	msgAnyObject = "%s returns %s built as a Kubernetes %s object under fixed keys (%s): build it as k8s.io/api's typed %s " +
 		"(networkingv1.NetworkPolicy for a NetworkPolicy, corev1.Pod for a Pod), so the compiler checks its fields, and convert it with " +
 		"runtime.DefaultUnstructuredConverter.ToUnstructured where a map is needed"
@@ -103,9 +103,14 @@ func (c *checker) anyResult(rc resultCtx, res ast.Expr, pos int) {
 		c.interfaceAny(rc, res, typ, pos)
 		return
 	}
+	if c.testFixtureMethod(rc) {
+		return
+	}
 	vals, nils, ok := funcBody{c, rc.ft, rc.body}.returns(pos, rc.n)
 	if !ok {
-		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyBare, site, typ))
+		if !c.takesAny(rc.ft) {
+			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyBare, site, typ))
+		}
 		return
 	}
 	switch v, how := verdict(vals); how {
@@ -132,9 +137,12 @@ func (c *checker) anyShape(rc resultCtx, res ast.Expr, v anyValue) {
 		return
 	}
 	t := c.pass.TypesInfo.TypeOf(res)
-	dictated := false
+	dictated := c.apiTakes(t, rc.obj) || c.replacesParam(rc.obj)
 	c.callFlows(rc.obj, func(to types.Type, elem bool) {
 		dictated = dictated || !elem && types.Identical(to, t)
+	})
+	c.resultArgs(rc.obj, func(to types.Type, via *ast.CallExpr) {
+		dictated = dictated || types.Identical(to, t) || nonJSONEncoder(c.pass.TypesInfo, via)
 	})
 	switch typ := types.ExprString(res); {
 	case v.kind != "":
@@ -175,6 +183,11 @@ func (c *checker) anyTyped(rc resultCtx, res ast.Expr, pos int, t types.Type, ni
 		if ptr || !intoSQL {
 			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyTyped, site, typ, conc, conc))
 		}
+	case !c.assertedResult(rc.obj):
+		// A result that goes into SQL arguments, a JSON map or a %v, or
+		// is stored in an any that is type-switched later, gains nothing
+		// from a pointer, or breaks: only a caller's type assertion is
+		// one the pointer removes.
 	default:
 		if p := c.derefsParam(rc, pos, t); p != "" {
 			c.report(res, AnyNil, fmt.Sprintf(msgAnyDeref, site, typ, p, rc.site, rc.site))
@@ -705,4 +718,49 @@ func quoteKeys(keys []string) string {
 		out = append(out, strconv.Quote(k))
 	}
 	return strings.Join(out, ", ")
+}
+
+// takesAny reports whether ft has a parameter of type any, []any or
+// ...any: a door for dynamic values, as a function backing a template
+// func is (Hugo's doArithmetic(inputs []any) (any, error), whose result is
+// an int64, a float64 or a string by its inputs). What it returns is
+// decided by what it is given, and any is the type of that.
+func (c *checker) takesAny(ft *ast.FuncType) bool {
+	if ft.Params == nil {
+		return false
+	}
+	for _, f := range ft.Params.List {
+		e := f.Type
+		if el, ok := e.(*ast.Ellipsis); ok {
+			e = el.Elt
+		}
+		t := c.pass.TypesInfo.TypeOf(e)
+		if t == nil {
+			continue
+		}
+		if s, ok := t.(*types.Slice); ok {
+			t = s.Elem()
+		}
+		if iface, ok := types.Unalias(t).(*types.Interface); ok && iface.Empty() {
+			return true
+		}
+	}
+	return false
+}
+
+// testFixtureMethod reports whether rc is a method declared in a test file
+// on a type declared in a test file: a fixture whose method signature is
+// what the test exercises, often through reflection (Count() any, read by
+// an i18n plural lookup), not an API to tighten.
+func (c *checker) testFixtureMethod(rc resultCtx) bool {
+	if rc.fn == nil || rc.fn.Signature().Recv() == nil {
+		return false
+	}
+	inTest := func(p token.Pos) bool { return strings.HasSuffix(c.pass.Fset.Position(p).Filename, "_test.go") }
+	recv := rc.fn.Signature().Recv().Type()
+	if p, ok := recv.(*types.Pointer); ok {
+		recv = p.Elem()
+	}
+	named, ok := recv.(*types.Named)
+	return ok && inTest(rc.fn.Pos()) && inTest(named.Obj().Pos())
 }

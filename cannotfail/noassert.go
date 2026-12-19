@@ -11,6 +11,7 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/chrisrob11/gosloplint/internal/camel"
+	"github.com/chrisrob11/gosloplint/internal/testapi"
 )
 
 // smokeWords in a comment on or in a test say it checks only that the code
@@ -301,14 +302,33 @@ const (
 	signatureAssertions
 )
 
+// bookkeeping reports whether st is t.Parallel() or t.Helper(), which say
+// how a test runs and check nothing.
+func (c *checker) bookkeeping(st ast.Stmt) bool {
+	es, ok := st.(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := es.X.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	fn, ok := testapi.TestingMethod(c.pass.TypesInfo, call)
+	return ok && (fn.Name() == "Parallel" || fn.Name() == "Helper")
+}
+
 // compileTimeOnly sorts body by whether it holds nothing but compile-time
 // assertions, var _ T = v.
 func compileTimeOnly(c *checker, body *ast.BlockStmt) assertionKind {
 	if len(body.List) == 0 {
 		return notCompileTime
 	}
-	kind := interfaceAssertions
+	kind, decls := interfaceAssertions, 0
 	for _, st := range body.List {
+		if c.bookkeeping(st) {
+			continue
+		}
+		decls++
 		decl, ok := st.(*ast.DeclStmt)
 		if !ok {
 			return notCompileTime
@@ -331,6 +351,9 @@ func compileTimeOnly(c *checker, body *ast.BlockStmt) assertionKind {
 				kind = signatureAssertions
 			}
 		}
+	}
+	if decls == 0 {
+		return notCompileTime
 	}
 	return kind
 }

@@ -63,11 +63,14 @@ const smithy = "github.com/aws/smithy-go"
 
 // awsCode is the fix for text when it is an AWS error code (ExpiredToken,
 // InvalidGrantException: one word in CamelCase) and the package imports
-// the AWS SDK: the SDK's errors carry the code in smithy.APIError, which
-// errors.As reaches through any wrapping. "" otherwise.
+// an AWS SDK v2 service client or smithy-go: the SDK's errors carry the
+// code in smithy.APIError, which errors.As reaches through any wrapping.
+// A package that only loads AWS config and reaches AWS through another
+// SDK (anthropic-sdk-go's bedrock) gets that SDK's error type, not
+// smithy's. "" otherwise.
 func (c *checker) awsCode(src, text string) string {
 	if !codeShaped(text) || !slices.ContainsFunc(c.pass.Pkg.Imports(), func(p *types.Package) bool {
-		return strings.HasPrefix(p.Path(), "github.com/aws/")
+		return strings.HasPrefix(p.Path(), "github.com/aws/aws-sdk-go-v2/service/") || strings.HasPrefix(p.Path(), smithy)
 	}) {
 		return ""
 	}
@@ -109,11 +112,38 @@ func clientPath(p *types.Package, client string) string {
 // call reads, before call, in the function call sits in; nil when the
 // error is not a local variable, or what last set it is not a call.
 func (c *checker) origin(call *ast.CallExpr) *types.Package {
+	if fn := c.originFunc(call); fn != nil {
+		return fn.Pkg()
+	}
+	return nil
+}
+
+// readPath reports whether the error call reads was last set by a read:
+// a call named Read, ReadAll, ReadString, Recv, Decode, Next, Scan or
+// Copy, whose io.EOF says the input ended. Text "EOF" in an error from
+// elsewhere (a template parser's "unexpected EOF") is part of a message,
+// not io.EOF, and errors.Is would never match it.
+func (c *checker) readPath(call *ast.CallExpr) bool {
+	fn := c.originFunc(call)
+	if fn == nil {
+		return false
+	}
+	for _, w := range []string{"Read", "Recv", "Decode", "Next", "Scan", "Copy", "Receive"} {
+		if strings.HasPrefix(fn.Name(), w) {
+			return true
+		}
+	}
+	return false
+}
+
+// originFunc is the function whose call last set the error call reads,
+// as origin describes, or nil.
+func (c *checker) originFunc(call *ast.CallExpr) *types.Func {
 	v := varOf(c.pass.TypesInfo, call.Fun.(*ast.SelectorExpr).X)
 	if v == nil || c.fn == nil || c.fn.Body == nil {
 		return nil
 	}
-	var last *types.Package
+	var last *types.Func
 	ast.Inspect(c.fn.Body, func(n ast.Node) bool {
 		if n == nil || n.Pos() >= call.Pos() {
 			return false
@@ -134,7 +164,7 @@ func (c *checker) origin(call *ast.CallExpr) *types.Package {
 			last = nil
 			if rc, ok := ast.Unparen(rhs).(*ast.CallExpr); ok {
 				if fn, ok := typeutil.Callee(c.pass.TypesInfo, rc).(*types.Func); ok && fn.Pkg() != nil {
-					last = fn.Pkg()
+					last = fn
 				}
 			}
 		}

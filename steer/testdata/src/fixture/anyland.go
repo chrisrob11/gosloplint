@@ -77,17 +77,17 @@ func ShortcutSchema(c *schemaContract) (any, bool) {
 	return *c, true
 }
 
-// NullInt hands database/sql what i points to, or nil: database/sql
-// reads a nil *int as NULL already.
-func NullInt(i *int) any { // want `returns-any-nil: NullInt returns any, nil or what its parameter i points to: database/sql reads a nil pointer as NULL and encoding/json writes null, so pass the pointer itself where NullInt is called and delete NullInt`
+// NullInt hands database/sql what i points to, or nil. No caller
+// type-asserts it, and a pointer passed to a %v prints an address: not
+// reported.
+func NullInt(i *int) any {
 	if i == nil {
 		return nil
 	}
 	return *i
 }
 
-// issueArgs is a query's arguments: an element of a []any is read as a
-// collection, so it leaves NullInt reported.
+// issueArgs is a query's arguments.
 func issueArgs(title string, minutes *int) []any {
 	return []any{title, NullInt(minutes)}
 }

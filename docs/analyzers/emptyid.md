@@ -17,8 +17,12 @@ Reported:
   reads `IsXAllowed`, with one bool result that, if named, is named
   `allowed`, `permitted`, `authorized` or `granted`: an empty ID granted
   access.
-- `no-op`: a bare `return` from a function with no results: the call does
-  nothing and its caller never hears of it.
+- `no-op`: a bare `return` from a function with no results whose name
+  promises an effect, opening with save, send, write, publish, store,
+  persist, insert, upsert, update, create, post, push, emit, notify,
+  upload, commit, record, bind, register, submit, dispatch, deliver or
+  broadcast: the call does nothing and its caller, who asked for it done,
+  never hears of it.
 
 Every spelling of the test is read alike: `x == ""` in either order or
 against a named empty constant, `len(x) == 0` on a string or a `[]byte` (the
@@ -54,13 +58,33 @@ Not reported, because each is how Go says "nothing to do":
   a missing target as done (it reads `http.StatusNotFound`,
   `fs.ErrNotExist`, `apierrors.IsNotFound`): either is idempotent, as
   `os.RemoveAll` on a missing path is.
-- A function whose doc comment says an empty value is a no-op, ignored or
-  legitimate ("Pass an empty session id to no-op"), and one whose name
-  starts Try or Maybe: both tell the caller that an empty input does
-  nothing.
+- A function whose doc comment says what an empty value means: a no-op,
+  ignored, legitimate, allowed, off, the default, optional ("Pass an empty
+  session id to no-op", "An empty name is allowed: the manager generates
+  one", `("" is off)`, "An empty name means that no override was
+  requested"), and one whose name starts Try or Maybe: both tell the caller
+  that an empty input does nothing. A doc that says empty is not allowed,
+  or an error, does not count.
+- For the core finding, a validator: a function whose name starts
+  Validate, Verify or Check with an error as its one result. Its nil says
+  "nothing wrong with this value", and an empty value is one it has
+  nothing to check in; making it return an error breaks every caller that
+  leaves an optional value out.
+- For the core finding, a guard joined by `||` to a test of something else
+  against a constant (`item.Kind != KindCreate || item.Create == nil ||
+  item.Create.Key == ""`): the guard first asks whether the check applies.
+- For the core finding, a field that another function of the package also
+  tests for emptiness (`tc.workerID != ""`): empty is a state the code
+  knows ("no worker started yet").
+- For the core finding, a guard the function's own lookup repeats: after
+  it, the function looks the value up and returns nil again when nothing
+  is found (`lock := locks.Get(tabID); if lock == nil { return nil }`), so
+  an empty value would pass the same way.
 - A comment that says what the empty value means: one on its own line in
   the guard's body (`// Root node.`), or one right above the guard that
-  speaks of the empty value ("an empty id means no assertion available").
+  speaks of the empty value ("an empty id means no assertion available")
+  or names the field ("node_name is required ... registered once it is
+  scheduled").
 - A guard where empty is one of the defaults it names, joined by `||` to a
   test of the same value against a non-empty constant (`name == "" ||
   name == "host"`, `name == "" || name == PresetDefault`).
@@ -73,7 +97,13 @@ Not reported, because each is how Go says "nothing to do":
 - A guard of tests joined by `&&` that are each an emptiness test
   (`len(vars) == 0 && len(names) == 0 && agentID == ""`): the call has
   nothing to do only when every input is empty.
-- For `no-op`: a function that sends in a `select` with a `default`, which
+- For `no-op`: a function whose name promises no effect (a cache's
+  `rememberPointerPosition`, a scanner's `forEachIDRef`, an optional
+  setting's `ensureLicenseKey`), which has nothing to do for an empty ID;
+  one whose doc says it is best effort; a guard that also tests an input
+  for `nil` (`t == nil || t.chatID == "" || l.bus == nil`), a guard on
+  everything the function cannot work without rather than a lost ID; a
+  function that sends in a `select` with a `default`, which
   drops its request when the queue is full by design; one that has stored
   into a field or map entry before the guard, so the guard stops adding
   optional parts of a result it has begun; and a guard on a name (its last
@@ -137,7 +167,12 @@ the check. In a rate limiter (the function or its type is named for a
 limit, limiter, throttle, rate or bucket), do not flip the guard to
 `return false`: that locks out every request whose key is empty. Give the
 empty key one shared bucket instead, so those requests are limited
-together; the finding says so only for a limiter.
+together; the finding says so only for a limiter. A check given an
+`http.ResponseWriter` answers the client itself, so a bare `return false`
+would leave the request with no response: deny the empty value the way its
+other denials do, writing their status (the first `http.Status` of 400 or
+more in the function, `http.StatusForbidden` when none) before returning
+false.
 
 ```go
 // Before: a login with no key is never rate limited.

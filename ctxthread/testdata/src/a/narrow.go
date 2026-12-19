@@ -104,8 +104,10 @@ type Module struct {
 	name string
 }
 
+// The Background that fills the field is not reported again: struct-field
+// says it once, at the field.
 func newModule(name string) Module {
-	return Module{ctx: context.Background(), name: name} // want `background: context.Background creates`
+	return Module{ctx: context.Background(), name: name}
 }
 
 func (m Module) String() string { return m.name }
@@ -149,7 +151,7 @@ type PriorityQueue struct {
 }
 
 func NewPriorityQueue(key string) *PriorityQueue {
-	return &PriorityQueue{context.TODO(), key} // want `background: context.TODO creates a context from nothing`
+	return &PriorityQueue{context.TODO(), key}
 }
 
 // Dequeue takes the first item.

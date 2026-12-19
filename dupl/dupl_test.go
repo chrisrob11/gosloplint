@@ -22,7 +22,7 @@ func TestCopiesAreReportedAtTheLaterOccurrence(t *testing.T) {
 // (example.com/fork) are left alone, as one function both call would read
 // worse or break the fork's sync.
 func TestCopiesOneFunctionCannotShareAreClean(t *testing.T) {
-	for _, pkg := range []string{"typed", "literals", "example.com/fork"} {
+	for _, pkg := range []string{"typed", "literals", "example.com/fork", "pertype"} {
 		if got := diagnostics(t, dupl.Analyzer, pkg); len(got) != 0 {
 			t.Errorf("%s: %q, want none", pkg, got)
 		}

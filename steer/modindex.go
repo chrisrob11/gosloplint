@@ -157,11 +157,17 @@ func (p *modPkg) addEmbeds(st *ast.StructType, local map[string]string) {
 	}
 }
 
+// byNameAlone is the fewest methods an interface has for a type of another
+// package with every one of them by name to count as an implementation
+// even when that package does not import this one: a recorder mock built
+// for the interface (etcd's mockstorage.StorageRecorder for Storage).
+const byNameAlone = 3
+
 // implementedElsewhere reports whether a package of the module other than
 // this one embeds named, an interface of this package, in a struct (a test
-// double or a decorator), or, importing this package, declares a type with
-// every method of it by name. An interface with an unexported method is
-// matched by embedding alone.
+// double or a decorator), or declares a type with every method of it by
+// name, importing this package or, for byNameAlone methods or more, not.
+// An interface with an unexported method is matched by embedding alone.
 func (c *checker) implementedElsewhere(named *types.Named) bool {
 	if len(c.pass.Files) == 0 {
 		return false
@@ -181,7 +187,7 @@ func (c *checker) implementedElsewhere(named *types.Named) bool {
 		if p.embeds[qualified] {
 			return true
 		}
-		if p.imports[self] && !sealed(it) && hasAllMethods(p.methods, it) {
+		if (p.imports[self] || it.NumMethods() >= byNameAlone) && !sealed(it) && hasAllMethods(p.methods, it) {
 			return true
 		}
 	}

@@ -96,6 +96,10 @@ type Duplicate struct {
 	// Others are the exported sentinels of other packages with its
 	// message, sorted by Qualified.
 	Others []Declared
+	// Keep is the qualified name of the one to keep, when one package
+	// already imports the other's: the imported one, which the importer
+	// can return or wrap without a new import. "" when neither does.
+	Keep string
 }
 
 // Text is the finding's message.
@@ -105,7 +109,13 @@ func (d Duplicate) Text() string {
 		names[i] = o.Qualified()
 	}
 	fix := "return or wrap it (fmt.Errorf(\"...: %w\", " + names[0] + ")) instead of declaring a second"
-	if d.Exported {
+	switch {
+	case d.Exported && d.Keep == d.Qualified():
+		fix = "keep this one, whose package the other's already imports, and have the other package return or wrap it " +
+			"instead of declaring its own"
+	case d.Exported && d.Keep != "":
+		fix = "keep " + d.Keep + ", whose package this one already imports, and return or wrap it here instead of declaring " + d.Name
+	case d.Exported:
 		fix = "keep one and have the other package return or wrap it instead of declaring its own"
 	}
 	return fmt.Sprintf("%s has the message %q of %s: errors.Is against one never matches the other; %s",

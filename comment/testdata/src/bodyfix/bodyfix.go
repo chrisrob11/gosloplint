@@ -102,3 +102,78 @@ func Put(w *strings.Builder, theme string) {
 	}
 	w.WriteString(theme)
 }
+
+type upstream struct{ dynamic, host bool }
+
+func (u *upstream) fillDynamicHost() { u.host = true }
+func (u *upstream) fillHost()        { u.host = true }
+
+// From caddy: the comment opening an undocumented function explains only
+// the branch below it, so it is that branch's why, not the function's doc.
+func provision(u *upstream, dynamic bool) bool {
+	// create or get the host representation for this upstream; dynamic // want `body: comment in a function body is 4 lines`
+	// upstreams are tracked in a separate map with last-seen timestamps
+	// so their health state persists across requests without being
+	// reference-counted (and thus discarded between requests).
+	if dynamic {
+		u.fillDynamicHost()
+	} else {
+		u.fillHost()
+	}
+	u.dynamic = dynamic
+	return u.host
+}
+
+func moveState() bool          { return true }
+func loadSettings() (int, int) { return 0, 0 }
+
+// From magpie: the comment says why two reads run in their order, the why
+// of the lines below it.
+func privacyState() (bool, int) {
+	// The move's state goes first, and the folder comes from the settings // want `body: comment in a function body is 4 lines`
+	// read after it: a move saves the new folder before it says it is
+	// done, so done means the folder read after is the new one. Read the
+	// other way, a move ending in between said done with the old folder.
+	moving := moveState()
+	folder, _ := loadSettings()
+	if !moving {
+		folder++
+	}
+	return moving, folder
+}
+
+// From magpie: "the old version" is a value the code reads, not history.
+func refuseDowngrade(installed, wanted int) error {
+	// The package manager's database records the old version until the // want `body-why: comment in a function body is 4 lines`
+	// new one is installed, so a downgrade read from it would compare
+	// against what is about to go: refuse it here, where both are known,
+	// rather than after the swap.
+	if wanted < installed {
+		return errors.New("downgrade")
+	}
+	installed = wanted
+	return nil
+}
+
+type mediaSend struct{ Kind, Title string }
+
+func sendMedia(m mediaSend) error { return nil }
+
+func outcome(err error) int { return 0 }
+
+// From multica: one call and the return of its result; the comment is the
+// why of that call, with nothing to extract.
+func deliver(kind, name string) (int, error) {
+	if kind == "" {
+		return 0, nil
+	}
+	// Video is the only kind with fields beyond the media id, and both are // want `body-why: comment in a function body is 4 lines, limit 3: it sits above one statement`
+	// required. The file's own name is what there is to say about it: the
+	// attachment row carries no caption and the agent's words are already
+	// in the message above.
+	err := sendMedia(mediaSend{
+		Kind:  kind,
+		Title: name,
+	})
+	return outcome(err), err
+}

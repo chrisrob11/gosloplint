@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"encoding/json"
+	"example.com/other"
 	"strconv"
 )
 
@@ -12,19 +13,36 @@ func Any() any { return 1 } // want `returns-any: Any returns any, but every val
 
 func Empty() interface{} { return "x" } // want `returns-any: Empty returns interface\{\}, but every value it returns is string`
 
-// nullID is nil or an int64, as a database argument often is.
-func nullID(id int64) any { // want `returns-any-nil: nullID returns any, but every value it returns is nil or int64: return \*int64, nil for none`
+// nullID is nil or an int64, as a database argument often is. No caller
+// type-asserts it, so a pointer would remove no assertion: not reported.
+func nullID(id int64) any {
 	if id == 0 {
 		return nil
 	}
 	return id
 }
 
+// nullName's caller type-asserts its result: *string would remove that.
+func nullName(name string) any { // want `returns-any-nil: nullName returns any, but every value it returns is nil or string: return \*string, nil for none`
+	if name == "" {
+		return nil
+	}
+	return name
+}
+
+func greet(name string) string {
+	v := nullName(name)
+	if s, ok := v.(string); ok {
+		return "hello " + s
+	}
+	return "hello"
+}
+
 // Keep hands back what it was given: a type parameter says so.
 func Keep(v any) any { return v } // want `returns-any: Keep returns its parameter v unchanged as any: make it generic`
 
 // payload builds a fixed shape: a struct says it.
-func payload(id string) map[string]any { // want `returns-any-shape: payload returns map\[string\]any built under fixed keys \("id", "kind"\): define a struct with json tags`
+func payload(id string) map[string]any { // want `returns-any-shape: payload returns map\[string\]any built under fixed keys \("id", "kind"\): define a struct with a field for each key \(json tags where it is encoded as JSON\)`
 	return map[string]any{"id": id, "kind": "user"}
 }
 
@@ -137,4 +155,17 @@ func local() {
 	_ = get()
 	put := func() any { return 2 }
 	register(put)
+}
+
+// doArithmetic backs a template func: its result is an int64, a float64 or
+// a string by its inputs, so any is its type. From hugo's tpl/math.
+func doArithmetic(inputs []any, op rune) (value any, err error) {
+	value = inputs[0]
+	for i := 1; i < len(inputs); i++ {
+		value, err = other.DoArithmetic(value, inputs[i], op)
+		if err != nil {
+			return
+		}
+	}
+	return
 }

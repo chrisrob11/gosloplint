@@ -64,6 +64,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -137,6 +138,10 @@ type checker struct {
 	helper *ast.FuncDecl
 	// fn is the function the node visited sits in, if any.
 	fn *ast.FuncDecl
+	// partial is set while the match reported looks for the text inside
+	// the error's (strings.Contains, Index, a prefix or suffix), not for
+	// the whole of it.
+	partial bool
 }
 
 func (c *checker) visit(n ast.Node) bool {
@@ -250,10 +255,12 @@ const (
 // wording declared once, as a wire message the code that sends it and the
 // code that matches it share.
 func (c *checker) report(pos token.Pos, e ast.Expr, others []ast.Expr, how string) {
-	if c.fallback[e] || c.textsAlone(others) {
+	if c.fallback[e] || c.textsAlone(others) || c.markupOnly(others) {
 		return
 	}
 	src := source(c.text(e))
+	c.partial = strings.HasPrefix(how, "matched by strings.") && !strings.HasSuffix(how, "EqualFold") &&
+		!strings.HasSuffix(how, "Compare")
 	fix, fragile := c.fix(c.text(e), src, others)
 	if fragile && (c.helper != nil && c.helper.Pos() <= pos && pos < c.helper.End() || c.namedConstants(others)) {
 		return
@@ -263,6 +270,15 @@ func (c *checker) report(pos token.Pos, e ast.Expr, others []ast.Expr, how strin
 		d.Category = Fragile
 	}
 	c.pass.Report(d)
+}
+
+// markupOnly reports whether others are each a string constant of one
+// character or of markup (strings.Contains(message, "<")): a test of what
+// the text looks like, not of which error it is.
+func (c *checker) markupOnly(others []ast.Expr) bool {
+	return len(others) > 0 && !slices.ContainsFunc(others, func(o ast.Expr) bool {
+		return !c.constant(o) || !markup(constant.StringVal(c.pass.TypesInfo.Types[o].Value))
+	})
 }
 
 // textsAlone reports whether others are each another error's text, none a
@@ -319,6 +335,9 @@ func (c *checker) fix(call *ast.CallExpr, src string, others []ast.Expr) (string
 	}
 	carried := func(std bool) string {
 		for _, t := range texts {
+			if std && c.partial && strings.Contains(Normalize(t), "eof") && !c.readPath(call) {
+				continue
+			}
 			if name, match := c.alternative(t, c.qual, std); name != "" {
 				verb := "carries"
 				if strings.Contains(name, " or ") {
@@ -331,6 +350,11 @@ func (c *checker) fix(call *ast.CallExpr, src string, others []ast.Expr) (string
 	}
 	if msg := carried(false); msg != "" {
 		return msg, false
+	}
+	for _, t := range texts {
+		if msg := c.carriedBy(src, t, c.qual); msg != "" {
+			return msg, false
+		}
 	}
 	for _, t := range texts {
 		if where := c.builder(t); where != "" {

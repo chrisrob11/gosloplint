@@ -2,6 +2,8 @@ package clone
 
 import (
 	"fmt"
+	"go/token"
+	"slices"
 	"strings"
 )
 
@@ -26,6 +28,43 @@ type Clone struct {
 	// starts than A's: the pairs folded into the clone with the same shift
 	// are its runs in step, those whose differences are its own.
 	shift int
+	// more are further copies of A in B's declaration, each in a block of
+	// its own: the other closures of a list of them.
+	more []Clone
+}
+
+// addMore folds c, a pair of other blocks than the clone's, into more:
+// widening the one of the same blocks, else as a copy of its own.
+func (c *Clone) addMore(p Clone) {
+	for i, m := range c.more {
+		if m.A.sameBlock(p.A) && m.B.sameBlock(p.B) {
+			c.more[i].A, c.more[i].B = m.A.widen(p.A), m.B.widen(p.B)
+			return
+		}
+	}
+	c.more = append(c.more, p)
+}
+
+// settleMore keeps of more the copies of A's lines that lie apart from
+// both sides: a run of a block nested in either side (an if's body in a
+// copied function) is already part of the clone, and one copying other
+// lines than A is not a copy of them. It keeps them in line order.
+func (c *Clone) settleMore() {
+	c.more = slices.DeleteFunc(c.more, func(m Clone) bool {
+		return m.B.overlaps(c.B) || m.B.overlaps(c.A) || !m.A.overlaps(c.A) || m.A.overlaps(m.B)
+	})
+	slices.SortFunc(c.more, func(p, q Clone) int { return p.B.compare(q.B) })
+}
+
+// lines names B's lines, and those of the further copies in more.
+func (c Clone) lines() string {
+	switch len(c.more) {
+	case 0:
+		return fmt.Sprintf("lines %d-%d", c.B.Start, c.B.End)
+	case 1:
+		return fmt.Sprintf("lines %d-%d and %d-%d", c.B.Start, c.B.End, c.more[0].B.Start, c.more[0].B.End)
+	}
+	return fmt.Sprintf("lines %d-%d (and %d more copies down to line %d)", c.B.Start, c.B.End, len(c.more), c.more[len(c.more)-1].B.End)
 }
 
 // key names the clone by its two files and declarations, never by line, so
@@ -52,7 +91,7 @@ func (c Clone) Check(cross bool) string {
 // package, a relative path across packages. Copies that differ in one call
 // alone are told so first: one of the two calls is often the wrong one.
 func (c Clone) Message(file, check string) string {
-	lines := fmt.Sprintf("lines %d-%d duplicate lines %d-%d of %s (%s)", c.B.Start, c.B.End, c.A.Start, c.A.End, file, c.A.Decl)
+	lines := fmt.Sprintf("%s duplicate lines %d-%d of %s (%s)", c.lines(), c.A.Start, c.A.End, file, c.A.Decl)
 	prefix, fix := "", "move the shared statements into one function both call"
 	switch check {
 	case Cross:
@@ -82,4 +121,30 @@ func (c Clone) Message(file, check string) string {
 func (c Clone) shareable() bool {
 	n := c.diff.params()
 	return !c.diff.overTypes() && (n < maxParams || n*linesPerParam <= c.B.End-c.B.Start+1)
+}
+
+// perType reports whether c's copies are one short step written once per
+// type: perTypeLines or fewer, in functions whose signatures name
+// different types, and every way they differ, a call, a field, a type or
+// a message, spells that difference of the types (ListActorTemplates
+// against ListActors, "listing actor templates" against "listing
+// actors"). Sharing it needs a generic function with a parameter per
+// difference, or reflection, which reads worse than the copies.
+func (c Clone) perType(fset *token.FileSet) bool {
+	if c.diff == nil || c.B.End-c.B.Start+1 > perTypeLines || len(c.diff.pairs)+len(c.diff.fields) == 0 {
+		return false
+	}
+	subs := typeSubs(fset, c.A.fd, c.B.fd)
+	if len(subs) == 0 {
+		return false
+	}
+	for _, m := range []map[string]bool{c.diff.pairs, c.diff.fields} {
+		for k := range m {
+			a, b, _ := strings.Cut(k, "\x00")
+			if !substitutes(subs, a, b) {
+				return false
+			}
+		}
+	}
+	return true
 }

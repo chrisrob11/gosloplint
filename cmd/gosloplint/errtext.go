@@ -179,12 +179,39 @@ func duplicateSentinels(pkgs []*packages.Package) []errtext.Duplicate {
 	}
 	var out []errtext.Duplicate
 	related, mixed := relation(pkgs)
+	imports := map[string]map[string]bool{}
+	for _, p := range pkgs {
+		if p.Types == nil {
+			continue
+		}
+		imports[p.PkgPath] = map[string]bool{}
+		for _, imp := range p.Types.Imports() {
+			imports[p.PkgPath][imp.Path()] = true
+		}
+	}
 	for _, d := range errtext.Duplicates(all, related, mixed) {
 		if !slices.ContainsFunc(dirs, func(dir *ignore.Directive) bool {
 			return dir.Analyzer == errtext.Analyzer.Name && dir.Covers(fset, errtext.Dup, d.Pos)
 		}) {
+			d.Keep = keep(d, imports)
 			out = append(out, d)
 		}
 	}
 	return out
+}
+
+// keep is the sentinel of d and its others to keep: the one whose package
+// the other's imports, so the importer returns or wraps it with no new
+// import (keep storage.ErrNotFound, which tsdb/record imports). "" when
+// no one of them imports another's.
+func keep(d errtext.Duplicate, imports map[string]map[string]bool) string {
+	for _, o := range d.Others {
+		switch {
+		case imports[d.Pkg][o.Pkg]:
+			return o.Qualified()
+		case imports[o.Pkg][d.Pkg]:
+			return d.Qualified()
+		}
+	}
+	return ""
 }

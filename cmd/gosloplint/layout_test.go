@@ -89,9 +89,9 @@ func layoutCmd(args ...string) (int, string, string) {
 
 const (
 	staleGone = "auth/go.mod:9:1: stalereplace: replace of github.com/acme/gone, which is not in the module graph, so the go command ignores it: delete it\n"
-	tinyPair  = "pair/go.mod:1:1: tinymodule: module github.com/acme/kit/pair is 2 packages of 2 lines in all, under -min-lines 30: make it a package of module github.com/acme/kit, which already requires every module it requires, rather than versioning and releasing it apart\n"
+	tinyPair  = "pair/go.mod:1:1: tinymodule: module github.com/acme/kit/pair is 2 packages of 2 lines in all, under -min-lines 30: make it a package of module github.com/acme/kit rather than versioning and releasing it apart\n"
 	oneEntry  = "entry/entry.go:1:1: oneimporter: github.com/acme/kit/entry is imported only by github.com/acme/app, of module github.com/acme/app: fold it into that package, or move it below it as internal/, so module github.com/acme/kit stops releasing a package only another module uses\n"
-	tinyTiny  = "tiny/go.mod:1:1: tinymodule: module github.com/acme/kit/tiny is one package of 3 lines: make it a package of module github.com/acme/kit, which already requires every module it requires, rather than versioning and releasing it apart\n"
+	tinyTiny  = "tiny/go.mod:1:1: tinymodule: module github.com/acme/kit/tiny is one package of 3 lines: make it a package of module github.com/acme/kit rather than versioning and releasing it apart\n"
 	oneVerify = "verify/verify.go:2:1: oneimporter: github.com/acme/kit/verify is imported only by github.com/acme/kit/auth, of module github.com/acme/kit/auth: fold it into that package, or move it below it as internal/, so module github.com/acme/kit stops releasing a package only another module uses\n"
 	oneSolo   = "solo/solo.go:1:1: oneimporter: github.com/acme/kit/solo is imported only by github.com/acme/kit: fold it into that package, or move it below it as internal/\n"
 )
@@ -186,7 +186,7 @@ func TestLayoutMinLinesAndNeighbours(t *testing.T) {
 	if strings.Contains(out, "go.mod:1:1: tinymodule: module github.com/acme/kit is") {
 		t.Errorf("layout at the default -min-lines reported kit, which holds the other modules: %q", out)
 	}
-	if code, out, _ := layoutCmd("-modules", "tiny,pair", "./tiny"); code != 1 || !strings.Contains(out, "make it a package of module github.com/acme/kit/pair,") {
+	if code, out, _ := layoutCmd("-modules", "tiny,pair", "./tiny"); code != 1 || !strings.Contains(out, "make it a package of module github.com/acme/kit/pair rather") {
 		t.Errorf("tiny beside pair = %d, %q, want pair named, the module sharing its directory", code, out)
 	}
 	if code, out, _ := layoutCmd("-modules", "tiny"); code != 0 || out != "" {
@@ -249,21 +249,79 @@ func TestLayoutReadsOnlyPackageDocs(t *testing.T) {
 	}
 }
 
-// TestLayoutTestOnlyImporter: a package only another package's tests
-// import is told to move into those tests, not into the package's build.
+// TestLayoutTestOnlyImporter: a package only its own module's tests import
+// is told to move into those tests, not into the package's build. One only
+// another module's tests import is its module's public API, tested there
+// for its users, as etcd's client/v3/naming/resolver is: not reported.
 func TestLayoutTestOnlyImporter(t *testing.T) {
 	layoutTree(t)
 	write(t, "fixture/fixture.go", "package fixture\n\nvar X = 1\n")
 	write(t, "auth/auth_test.go", "package auth_test\n\nimport \"github.com/acme/kit/fixture\"\n\nvar _ = fixture.X\n")
-	want := "fixture/fixture.go:1:1: oneimporter: github.com/acme/kit/fixture is imported only by the tests of github.com/acme/kit/auth, of module github.com/acme/kit/auth: move it into that package's _test.go files, or below it as internal/, so module github.com/acme/kit stops releasing a package only another module's tests use\n"
-	if code, out, _ := layoutCmd("-min-lines", "30", "./fixture"); code != 1 || out != want {
-		t.Errorf("fixture, imported only by auth's tests = %d, %q, want\n%s", code, out, want)
+	if code, out, _ := layoutCmd("-min-lines", "30", "./fixture"); code != 0 || out != "" {
+		t.Errorf("fixture, imported only by another module's tests = %d, %q, want nothing", code, out)
 	}
 	write(t, "auth/auth_test.go", "package auth_test\n")
 	write(t, "solo/solo_test.go", "package solo\n\nimport \"github.com/acme/kit/fixture\"\n\nvar _ = fixture.X\n")
-	want = "fixture/fixture.go:1:1: oneimporter: github.com/acme/kit/fixture is imported only by the tests of github.com/acme/kit/solo: move it into that package's _test.go files, or below it as internal/\n"
+	want := "fixture/fixture.go:1:1: oneimporter: github.com/acme/kit/fixture is imported only by the tests of github.com/acme/kit/solo: move it into that package's _test.go files, or below it as internal/\n"
 	if code, out, _ := layoutCmd("-same-module", "./fixture"); code != 1 || out != want {
 		t.Errorf("fixture, imported only by solo's tests = %d, %q, want\n%s", code, out, want)
+	}
+}
+
+// TestLayoutCountsEveryBuild: an import from a file another platform builds
+// (routes_linux.go on macOS) is an importer too, so a package two builds
+// import between them is not told to fold into one.
+func TestLayoutCountsEveryBuild(t *testing.T) {
+	layoutTree(t)
+	write(t, "verify/verify_plan9.go", "package verify\n\nimport \"github.com/acme/kit/solo\"\n\nvar _ = solo.X\n")
+	if code, out, _ := layoutCmd("-same-module", "./solo"); code != 0 || out != "" {
+		t.Errorf("solo, imported by kit and by verify's plan9 build = %d, %q, want nothing", code, out)
+	}
+}
+
+// TestLayoutLeavesDocumentedPackagesAlone: a package with Example tests, or
+// one its module's README names, is written for users the scan does not see.
+// A README or LICENSE that does not name it says nothing about it.
+func TestLayoutLeavesDocumentedPackagesAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, content, want string
+	}{
+		{"example", "verify/example_test.go", "package verify_test\n\nfunc ExampleX() {}\n", ""},
+		{"readme in backquotes", "README.md", "The `verify` package checks tokens.\n", ""},
+		{"readme usage", "README.md", "\tverify.Token(s)\n", ""},
+		{"readme import path", "README.md", "import \"github.com/acme/kit/verify\"\n", ""},
+		{"readme bare word", "README.md", "# kit\n\nRun the tests to verify. See github.com/acme/kit/verify/more.\n", oneVerify},
+		{"license", "LICENSE", "MIT\n", oneVerify},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layoutTree(t)
+			write(t, "app/main.go", "package main\n")
+			write(t, tc.path, tc.content)
+			if _, out, _ := layoutCmd("-min-lines", "30", "./verify"); out != tc.want {
+				t.Errorf("verify = %q, want %q", out, tc.want)
+			}
+		})
+	}
+}
+
+// TestLayoutLeavesReleasedModulesAlone: a module with its own LICENSE or
+// Example tests is released for users outside the repository. One with
+// only a README is not shown to be.
+func TestLayoutLeavesReleasedModulesAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, content, want string
+	}{
+		{"license", "tiny/LICENSE", "MIT\n", ""},
+		{"example", "tiny/example_test.go", "package tiny_test\n\nfunc ExampleF() {}\n", ""},
+		{"readme", "tiny/README.md", "# tiny\n", tinyTiny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layoutTree(t)
+			write(t, tc.path, tc.content)
+			if _, out, _ := layoutCmd("-min-lines", "30", "./tiny"); out != tc.want {
+				t.Errorf("tiny = %q, want %q", out, tc.want)
+			}
+		})
 	}
 }
 

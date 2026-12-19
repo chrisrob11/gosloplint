@@ -27,11 +27,12 @@ func named() (ctx context.Context) {
 	return ctx
 }
 
-// A ctx parameter is in scope, and a closure sees its enclosing func's:
-// detached work keeps its values through context.WithoutCancel.
+// A ctx parameter is in scope, and a closure sees its enclosing func's: a
+// goroutine may outlive the call, so detached work keeps its values
+// through context.WithoutCancel.
 func save(ctx context.Context, q string) error {
 	go func() {
-		_ = query(context.Background(), q) // want `background-in-scope: context.Background ignores ctx, a context already in scope: pass ctx, or context.WithoutCancel\(ctx\) for work that must outlive it`
+		_ = query(context.Background(), q) // want `background-in-scope: context.Background ignores ctx, a context already in scope, in a callback or goroutine that may run after the call returns: use context.WithoutCancel\(ctx\)`
 	}()
 	return query(ctx, q)
 }

@@ -1,6 +1,7 @@
 package match // want package:`sentinels \[ErrGone\] built \[\]`
 
 import (
+	"bufio"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -111,7 +112,6 @@ func carriedSubstring(err error) int {
 	return strings.Index(err.Error(), "busy") // want `the text of err matched by strings.Index: no sentinel`
 }
 
-
 // A sentinel of an imported package, read from its fact, names it: by its
 // message, or by a long enough part of it.
 
@@ -160,6 +160,22 @@ func isEOF(err error) bool {
 	return err.Error() == "EOF" // want `io.EOF carries this message; match it with errors.Is\(err, io.EOF\)`
 }
 
+// An error from a read path that holds "EOF" is io.EOF's.
+func readLine(r *bufio.Reader) bool {
+	_, err := r.ReadString('\n')
+	return err != nil && strings.Contains(err.Error(), "EOF") // want `io.EOF carries this message; match it with errors.Is\(err, io.EOF\)`
+}
+
+// "EOF" inside a parser's message ("unexpected EOF") is part of its
+// text, not io.EOF, which errors.Is would never find: no io.EOF fix, and
+// the fragile match sits in a classifier, so it is not reported.
+func syntaxHint(err error) string {
+	if strings.Contains(err.Error(), "EOF") {
+		return "the template is incomplete"
+	}
+	return ""
+}
+
 // A text this module builds names where: the fix is a sentinel there.
 
 func quota(user string) error { return fmt.Errorf("quota exceeded for %s", user) }
@@ -173,7 +189,7 @@ func expired(err error) bool {
 }
 
 func conflict(err error) bool {
-	return strings.HasPrefix(err.Error(), "write conflict on key") // want `package example.com/store builds this text`
+	return strings.HasPrefix(err.Error(), "write conflict on key") // want `store.ConflictError carries this text; match it with errors.As: var target \*store.ConflictError; errors.As\(err, &target\)`
 }
 
 var _ = store.Renew

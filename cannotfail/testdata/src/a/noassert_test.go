@@ -426,3 +426,50 @@ func TestSpecThreadSafetyTimeLocation(t *testing.T) {
 	}
 	wait.Wait()
 }
+
+// From gh-aw: t.Parallel says how the test runs, so the test still holds
+// nothing but a compile-time check, and is told to move it.
+func TestOsFSImplementsStringerInParallel(t *testing.T) { // want `no-assert: TestOsFSImplementsStringerInParallel only holds a compile-time interface check`
+	t.Parallel()
+	var _ stringer = (*osFS)(nil)
+}
+
+// A test of nothing but t.Parallel checks nothing, and is no compile-time
+// check either.
+func TestOnlyParallel(t *testing.T) { // want `no-assert: TestOnlyParallel calls no t.Error`
+	t.Parallel()
+}
+
+// TB is a package's own testing interface, as etcd's testutil declares, so
+// its helpers run under testing and its own harness.
+type TB interface {
+	Errorf(format string, args ...any)
+	FailNow()
+	Helper()
+}
+
+// afterTest fails the test through TB when goroutines leaked.
+func afterTest(t TB) {
+	t.Helper()
+	if leaked() {
+		t.Errorf("leaked goroutines")
+	}
+}
+
+func leaked() bool { return false }
+
+// From etcd: the deferred helper asserts through the package's TB.
+func TestSampleLeak(t *testing.T) {
+	defer afterTest(t)
+	_ = leaked()
+}
+
+// logger has an Errorf but no FailNow: logging through it fails nothing.
+type logger interface{ Errorf(format string, args ...any) }
+
+func logLeak(l logger) { l.Errorf("leaked") }
+
+func TestLogsOnly(t *testing.T) { // want `no-assert: TestLogsOnly calls no t.Error`
+	var l logger
+	logLeak(l)
+}

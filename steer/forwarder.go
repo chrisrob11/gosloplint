@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/build/constraint"
 	"go/types"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,6 +13,7 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/chrisrob11/gosloplint/internal/camel"
+	"github.com/chrisrob11/gosloplint/internal/header"
 )
 
 const (
@@ -75,8 +77,10 @@ func newForwarder(c *checker) *forwarder {
 // non-generated files.
 func (fw *forwarder) run() {
 	c := fw.c
+	forked := header.Forked(c.pass.Pkg.Path(), c.pass.Files)
 	for _, f := range c.pass.Files {
-		if ast.IsGenerated(f) || strings.HasSuffix(c.pass.Fset.Position(f.Pos()).Filename, "_test.go") {
+		name := c.pass.Fset.Position(f.Pos()).Filename
+		if ast.IsGenerated(f) || strings.HasSuffix(name, "_test.go") || forked || header.FromGo(f, name) {
 			continue
 		}
 		for _, d := range f.Decls {
@@ -85,7 +89,7 @@ func (fw *forwarder) run() {
 				continue
 			}
 			g, ok := fw.forwarding(fd)
-			if !ok || fw.kept(g) {
+			if !ok || fw.kept(g) || explained(f, fd) {
 				continue
 			}
 			wrapper := funcName(fd)
@@ -337,4 +341,13 @@ func constrained(f *ast.File) bool {
 		}
 	}
 	return false
+}
+
+// explained reports whether fd's body holds a comment: one saying why a
+// second name forwards to the first, as Go's testenv says HasGoRun and
+// HasGoBuild are "for now" the same, so two capabilities keep two names.
+func explained(f *ast.File, fd *ast.FuncDecl) bool {
+	return fd.Body != nil && slices.ContainsFunc(f.Comments, func(cg *ast.CommentGroup) bool {
+		return fd.Body.Lbrace < cg.Pos() && cg.End() < fd.Body.Rbrace
+	})
 }

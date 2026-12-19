@@ -114,7 +114,37 @@ const (
 	fakeMsg = FakeLatency + ": time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: " +
 		"when the delay is the scenario, run the test inside synctest.Test, where the sleep is instant and exact, " +
 		"or make the delay a field only the tests that need it set; when the fake only has to hold, block on %s"
+	holdMsg = FakeLatency + ": this handler sleeps against a client's timeout: when the client is meant to give up, read the body " +
+		"(io.Copy(io.Discard, r.Body); the server sees a hang-up only after that) and block on r.Context().Done(), which returns " +
+		"as soon as the client hangs up; when the client is meant to outlast the sleep, keep the reply and shorten the timeout " +
+		"both are set from; synctest cannot help either, as it does not advance time past a goroutine blocked on a real socket"
 )
+
+// testOfTimeout reports whether the test function the sleep sits in is
+// named for a timeout or a deadline (TestSendWebhookTimeout): its handler
+// sleeps so the client gives up.
+func testOfTimeout(stack []ast.Node) bool {
+	top := topFunc(stack)
+	if top == nil || top.Recv != nil || !strings.HasPrefix(top.Name.Name, "Test") {
+		return false
+	}
+	name := strings.ToLower(top.Name.Name)
+	return strings.Contains(name, "timeout") || strings.Contains(name, "deadline")
+}
+
+// outlastsTimeout reports whether the sleep's duration names a timeout
+// (remoteScopesTimeout + 500*time.Millisecond, client.Timeout*2): a
+// handler made to outlast the client's deadline.
+func outlastsTimeout(call *ast.CallExpr) bool {
+	found := false
+	ast.Inspect(call.Args[0], func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && strings.Contains(strings.ToLower(id.Name), "timeout") {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
 
 func run(pass *analysis.Pass) (any, error) {
 	for _, file := range pass.Files {
@@ -156,9 +186,17 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		return
 	}
 	if fake, ok := fakeOf(info, stack); ok {
-		if !delayIsAField(pass, stack, call) {
+		switch {
+		case delayIsAField(pass, stack, call):
+		case strings.Contains(fake, "r.Context()") && (outlastsTimeout(call) || testOfTimeout(stack)):
+			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: holdMsg})
+		default:
 			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: fmt.Sprintf(fakeMsg, fake)})
 		}
+		return
+	}
+	if namesDeadline(call) {
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: scenarioMsg})
 		return
 	}
 	if startedGoroutine(stack, call.Pos()) {
@@ -168,8 +206,18 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 	if remoteOnly(info, stack) {
 		return
 	}
-	if clockTick(info, stack, call) {
+	switch {
+	case burnsDeadline(info, stack, call):
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: scenarioMsg})
+		return
+	case betweenStartAndStop(stack):
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Wait, Message: startStopMsg})
+		return
+	case clockTick(info, stack, call):
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Timestamp, Message: tickMsg})
+		return
+	case !inGoroutine(stack) && letsSecondTick(pass, stack[0].(*ast.File), stack, call):
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Timestamp, Message: secondMsg})
 		return
 	}
 	pass.Report(analysis.Diagnostic{Pos: call.Pos(), Message: waitMsg})
@@ -513,15 +561,15 @@ func startedGoroutine(stack []ast.Node, sleep token.Pos) bool {
 	if fn == nil {
 		return false
 	}
-	found := false
+	lastGo := token.NoPos
 	ast.Inspect(fn, func(n ast.Node) bool {
 		if g, ok := n.(*ast.GoStmt); ok && g.Pos() < sleep {
-			found = true
+			lastGo = g.Pos()
 		}
 		_, lit := n.(*ast.FuncLit)
-		return !found && (!lit || n == fn)
+		return !lit || n == fn
 	})
-	return found
+	return lastGo.IsValid() && !joined(fn, lastGo, sleep)
 }
 
 func imports(file *ast.File, path string) bool {
@@ -769,7 +817,7 @@ func isClockRead(info *types.Info, call *ast.CallExpr) bool {
 // http.ResponseWriter. It returns what the fake should block on instead.
 func fakeOf(info *types.Info, stack []ast.Node) (string, bool) {
 	const (
-		handler = "r.Context().Done() or a channel the test closes"
+		handler = "a channel the test closes, or r.Context().Done() once the body is read"
 		method  = "a channel the test closes (or ctx.Done() when it is given a context)"
 	)
 	for i := len(stack) - 1; i >= 0; i-- {
@@ -777,6 +825,9 @@ func fakeOf(info *types.Info, stack []ast.Node) (string, bool) {
 		case *ast.FuncLit:
 			if takesHTTP(info, n.Type) {
 				return handler, true
+			}
+			if fakeHandler(info, stack, i, n) {
+				return "ctx.Done() or a channel the test closes", true
 			}
 		case *ast.FuncDecl:
 			if takesHTTP(info, n.Type) {

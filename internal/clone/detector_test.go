@@ -54,6 +54,31 @@ func TestClonesAcrossFilesNameGenericReceivers(t *testing.T) {
 	}
 }
 
+// TestARunIsTheSizeOfItsCopy: three closures of one list share a body. Each
+// later one pairs with the first, but only the runs of one pair of blocks
+// widen a clone, so its range is one closure's, the size of its copy, not
+// every closure's after the first (picoclaw's "lines 74-563 duplicate
+// lines 47-62").
+func TestARunIsTheSizeOfItsCopy(t *testing.T) {
+	fset := token.NewFileSet()
+	d := clone.NewDetector(fset, clone.Config{MinNodes: 40})
+	closure := "\t\tfunc(in input) int {" + strings.ReplaceAll(body, "\n}\n", "\n\t\t},\n")
+	src := "package p\n\nfunc migrations() []func(input) int {\n\treturn []func(input) int{\n" +
+		closure + closure + closure + "\t}\n}\n"
+	d.Add(parse(t, fset, "m.go", src))
+	got := d.Clones()
+	if len(got) != 1 {
+		t.Fatalf("clones = %+v, want one", got)
+	}
+	c := got[0]
+	if a, b := c.A.End-c.A.Start, c.B.End-c.B.Start; a != b {
+		t.Errorf("clone %d-%d of %d-%d: the later run is %d lines, its copy %d", c.B.Start, c.B.End, c.A.Start, c.A.End, b, a)
+	}
+	if msg := c.Message("m.go", ""); !strings.HasPrefix(msg, "lines 18-26 and 30-38 duplicate lines 6-14 of m.go (migrations)") {
+		t.Errorf("Message = %q, want the third closure named as one more copy", msg)
+	}
+}
+
 // TestEachCopyIsReportedOnce: four copies make three clones, each against
 // the earliest copy, or the earliest of its own group when one is set.
 func TestEachCopyIsReportedOnce(t *testing.T) {

@@ -165,6 +165,57 @@ func (f *file) namedForItsTests() bool {
 	return slices.ContainsFunc(f.names(), func(n string) bool { return covers(norm(f.stem), n, false) })
 }
 
+// typeCount is how many types the file declares.
+func (f *file) typeCount() int {
+	n := 0
+	for _, d := range f.ast.Decls {
+		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.TYPE {
+			n += len(g.Specs)
+		}
+	}
+	return n
+}
+
+// concernName is a name for the concern of a file named for none: its
+// first type's, in snake case, else the word its functions' names share,
+// two or more of them, longest first; "" if neither.
+func (f *file) concernName() string {
+	count := map[string]int{}
+	for _, d := range f.ast.Decls {
+		switch d := d.(type) {
+		case *ast.GenDecl:
+			if d.Tok == token.TYPE && len(d.Specs) > 0 {
+				return snake(d.Specs[0].(*ast.TypeSpec).Name.Name)
+			}
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				for _, w := range lowerWords(d.Name.Name) {
+					count[w]++
+				}
+			}
+		}
+	}
+	best := ""
+	for w, n := range count {
+		if n >= 2 && len(w) > 3 && !slices.Contains(genericWords, w) &&
+			(len(w) > len(best) || len(w) == len(best) && w < best) {
+			best = w
+		}
+	}
+	return best
+}
+
+// genericWords say what a function does, not what it does it to: no
+// concern to name a file for.
+var genericWords = []string{"get", "set", "new", "make", "build", "parse", "format", "load", "save", "with", "from", "into",
+	"read", "write", "check", "must", "string", "value", "values", "helper", "util", "utils", "list", "find", "create",
+	"update", "delete", "handle", "process", "convert", "ensure", "init"}
+
+// snake is name in lower snake case: DockItem is dock_item.
+func snake(name string) string {
+	return strings.Join(lowerWords(name), "_")
+}
+
 // declaresType reports whether the file has a top-level type declaration.
 func (f *file) declaresType() bool {
 	return slices.ContainsFunc(f.ast.Decls, func(d ast.Decl) bool {

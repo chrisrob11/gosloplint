@@ -97,3 +97,14 @@ func Tagged() int { return tagged() }
 func Probe(n int) int { return probe(n) } // want `twin-wrapper: Probe only calls probe`
 
 func probe(n int) int { return n }
+
+// HasGoBuild reports whether the system can build programs.
+func HasGoBuild() bool { return true }
+
+// HasGoRun reports whether the system can run programs with "go run". From
+// Go's testenv: two capabilities, the same for now, keep two names, and the
+// body says so.
+func HasGoRun() bool {
+	// For now, having go run and having go build are the same.
+	return HasGoBuild()
+}

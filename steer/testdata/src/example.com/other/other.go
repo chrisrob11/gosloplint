@@ -27,3 +27,6 @@ func NewLeaf() *Leaf { return &Leaf{} }
 
 // Sealed has an unexported method, so only this package implements it.
 type Sealed interface{ sealed() }
+
+// DoArithmetic combines two values of any numeric type.
+func DoArithmetic(a, b any, op rune) (any, error) { return nil, nil }

@@ -60,16 +60,29 @@ from its code or its tests, when that importer is a package of another
 scanned module. The package is versioned and released with a module that
 does not use it, so every change to it is a release of one module for the
 sake of another. Fold it into its importer, or move it below the importer
-as `internal/`. When only the importer's tests import it, the finding says
-so and asks for it to move into those `_test.go` files instead, since
-folding it into the importer would put test code in its build. The finding
-is reported at the package clause of the file holding the package doc
-comment (else of its first file).
+as `internal/`. With `-same-module`, when only the importer's tests import
+it, the finding says so and asks for it to move into those `_test.go`
+files instead, since folding it into the importer would put test code in
+its build. The finding is reported at the package clause of the file
+holding the package doc comment (else of its first file).
+
+Importers are counted across every build: a file the current platform
+leaves out (`routes_linux.go` on macOS, a file behind a build tag) still
+imports what it imports.
 
 Not reported:
 
 - a package with no importer, or two or more: an import from another
   package's test counts, since moving the package would break that test;
+- a package of another module that only tests import here: it is that
+  module's public API, tested here for its users (etcd's
+  `client/v3/naming/resolver`), and moving it into a test deletes it;
+- a package documented for users who import it: it has its own README,
+  LICENSE or Example tests, or its module's README names it, by import path,
+  in backquotes or in a call (`termconfig.Load`). A README that does not name
+  it says nothing about it;
+- the root package of a module released on its own (see
+  `tinymodule` below), whose users are outside the repository;
 - a package whose only importer is a consumer's: it is an entry point of
   the library, which the app uses;
 - a package whose doc says code outside the repository uses it ("shared
@@ -102,8 +115,9 @@ A scanned module of one package, or of several with fewer than
 module was scanned too. It is tagged, released and required on its own
 while it could be a package of a neighbouring module; the finding names
 one: the module whose directory holds it, else the one sharing the longest
-directory prefix with it, the largest on a tie. It is reported at the
-`module` line of its `go.mod`.
+directory prefix with it, the largest on a tie, and says that neighbour
+already requires every module it requires when it requires any. It is
+reported at the `module` line of its `go.mod`.
 
 Not reported:
 
@@ -123,10 +137,12 @@ Not reported:
   `third_party/clipboard` for `github.com/atotto/clipboard`. Its
   dependencies import it by the upstream path, so folding it into a module
   of the repository would break every one of them;
-- a library released on its own: two or more other scanned modules require
-  it directly, its directory has its own README and LICENSE, and its path
-  is not under the owner of the module it would join (a vanity path, as
-  `tuios.dev/cellstr` beside `github.com/acme/tuios`);
+- a library released on its own: its directory has its own LICENSE or
+  Example tests, or its path is not under the owner of the module it would
+  join (a vanity path, as `tuios.dev/cellstr` beside
+  `github.com/acme/tuios`). Its users are outside the repository, and
+  folding it in would change its import path for them. A README alone does
+  not show that;
 - a module whose directory holds another scanned module: that is where its
   nested modules would go, not the one to move;
 - a module scanned alone, with no neighbour to join.

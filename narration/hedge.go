@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/types"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -135,6 +136,12 @@ func hedgeFix(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup, text, phra
 			"if an interface or a callback type fixes the signature, say which instead", true
 	case lower == "for simplicity" && !cornerCut.MatchString(sentence):
 		return "", false
+	case lower == "simplified version" && wrapperDoc(f, cg):
+		return "", false
+	case lower == "not yet implemented" && skipsBelow(pass, f, cg):
+		return "", false
+	case lower == "not yet implemented" && strings.Contains(text, "TODO") && floating(f, cg) && implemented(f):
+		return "is a TODO the code below already answers: delete it, or name what is still missing", true
 	case lower == "not yet implemented" || lower == "placeholder implementation":
 		if name, ok := stubOf(pass, f, cg); ok {
 			return "hedges, and " + name + " reports success: a stub must fail until it is written, so no caller takes it for done: " +
@@ -142,6 +149,78 @@ func hedgeFix(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup, text, phra
 		}
 	}
 	return "hedges: write the code the comment promises, or say what it does and why it stops there", true
+}
+
+// wrapperDoc reports whether cg documents a function whose body is one
+// call, returned or not: "a simplified version of DownloadFile" describes
+// a wrapper that fills in DownloadFile's options, no corner cut.
+func wrapperDoc(f *ast.File, cg *ast.CommentGroup) bool {
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Doc != cg || fn.Body == nil || len(fn.Body.List) != 1 {
+			continue
+		}
+		switch s := fn.Body.List[0].(type) {
+		case *ast.ReturnStmt:
+			if len(s.Results) == 1 {
+				_, call := s.Results[0].(*ast.CallExpr)
+				return call
+			}
+		case *ast.ExprStmt:
+			_, call := s.X.(*ast.CallExpr)
+			return call
+		}
+	}
+	return false
+}
+
+// skipsBelow reports whether a call within the three lines below cg skips
+// the test (t.Skip, or a helper named for skipping): the comment says why
+// the test is skipped, a fact about the product, not a hedge.
+func skipsBelow(pass *analysis.Pass, f *ast.File, cg *ast.CommentGroup) bool {
+	end := pass.Fset.Position(cg.End()).Line
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || found {
+			return !found
+		}
+		line := pass.Fset.Position(call.Pos()).Line
+		if line <= end || line > end+3 {
+			return true
+		}
+		name := ""
+		switch fun := ast.Unparen(call.Fun).(type) {
+		case *ast.Ident:
+			name = fun.Name
+		case *ast.SelectorExpr:
+			name = fun.Sel.Name
+		}
+		found = strings.Contains(strings.ToLower(name), "skip")
+		return !found
+	})
+	return found
+}
+
+// floating reports whether cg is in no declaration: a note at the top of a
+// file, about the file.
+func floating(f *ast.File, cg *ast.CommentGroup) bool {
+	for _, d := range f.Decls {
+		if start := declStart(d); start <= cg.Pos() && cg.End() <= d.End() {
+			return false
+		}
+	}
+	return true
+}
+
+// implemented reports whether f declares a function with a body of two
+// statements or more: code that answers a file-level "not yet
+// implemented".
+func implemented(f *ast.File) bool {
+	return slices.ContainsFunc(f.Decls, func(d ast.Decl) bool {
+		fn, ok := d.(*ast.FuncDecl)
+		return ok && fn.Body != nil && len(fn.Body.List) >= 2
+	})
 }
 
 // stubOf returns the name of the function cg documents or sits in when

@@ -147,6 +147,14 @@ func length(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
 		if n <= limit {
 			continue
 		}
+		if code := deadCode(cg); code > 0 && (kind == KindFile || kind == KindInline) {
+			if s.enabled(DeadCode) {
+				pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: DeadCode, Message: fmt.Sprintf(
+					"%s: comment is %d lines, %d of them commented-out Go code: delete the code (git keeps it), or restore it if it "+
+						"should run; keep only a line saying why, if one is needed", DeadCode, n, code)})
+			}
+			continue
+		}
 		inBody := kind == KindInline && slices.ContainsFunc(bodies, func(b *ast.BlockStmt) bool { return b.Lbrace < cg.Pos() && cg.End() <= b.Rbrace })
 		check, label := Length, string(kind)
 		switch {

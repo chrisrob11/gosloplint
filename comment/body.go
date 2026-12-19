@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"regexp"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/chrisrob11/gosloplint/internal/camel"
 )
 
 // stmtList is one list of statements in a function body: a block's, or a
@@ -121,7 +124,7 @@ func owners(f *ast.File) map[token.Pos]owner {
 
 // pastStory matches the words of a comment that recounts how the code came
 // to be: "the previous code", "it used to", "this fixes the bug".
-var pastStory = regexp.MustCompile(`(?i)\b(?:the (?:previous|old|original|earlier|former) (?:code|implementation|version|approach|behaviou?r|logic)|` +
+var pastStory = regexp.MustCompile(`(?i)\b(?:the (?:previous|old|original|earlier|former) (?:code|implementation|approach|behaviou?r|logic)|` +
 	`previously,? (?:we|it|this|the code)|(?:we|it|this|the code) used to|(?:this|it) (?:fixes|fixed) (?:a|the) (?:bug|regression)|` +
 	`before (?:this|the) (?:fix|change))\b`)
 
@@ -170,11 +173,11 @@ func bodyFix(fset *token.FileSet, f *ast.File, lists []stmtList, owned map[token
 	case top && o.decl != nil && o.decl.Recv == nil && o.decl.Name.Name == "main":
 		return fix{BodyDoc, "it opens main: a command's documentation belongs in its package doc, or in the doc of the file it is about; " +
 			"move it there and keep main for code"}, true
-	case top && o.decl != nil && (o.decl.Doc == nil || next[len(next)-1] == l.list[len(l.list)-1]):
+	case top && o.decl != nil && (o.decl.Doc == nil || next[len(next)-1] == l.list[len(l.list)-1]) && !aboutFirst(cg, next):
 		return fix{BodyDoc, fmt.Sprintf("it opens %s and explains the whole function: move what a caller needs into %[1]s's doc comment, "+
 			"and cut what narrates the lines below", o.decl.Name.Name)}, true
 	}
-	if rest := withoutDefers(next); guard(next[0]) || len(rest) == 1 && !loop(rest[0]) && nestedStmts(rest[0]) <= 2 {
+	if rest := withoutResult(withoutDefers(next)); guard(next[0]) || len(rest) == 1 && !loop(rest[0]) && nestedStmts(rest[0]) <= 2 {
 		return fix{BodyWhy, "it sits above one statement, where there is nothing to extract: trim it to the why of that statement, " +
 			"the constraint or invariant it keeps, and cut what narrates it"}, true
 	}
@@ -184,6 +187,98 @@ func bodyFix(fset *token.FileSet, f *ast.File, lists []stmtList, owned map[token
 	}
 	return fix{Body, "a long explanation above several statements says the code wants a name; " + extract +
 		", and cut what narrates the next lines"}, true
+}
+
+// aboutFirst reports whether cg, opening a function, is the why of its
+// first lines rather than the function's doc: the first statement branches
+// on a name the comment uses (the dynamic upstream it explains), or the
+// comment orders two reads (first, before, after) whose names, two or more,
+// it uses. Moved into the doc it would lose the lines it is about.
+func aboutFirst(cg *ast.CommentGroup, next []ast.Stmt) bool {
+	text := strings.ToLower(cg.Text())
+	used := map[string]bool{}
+	for _, w := range commentWord.FindAllString(text, -1) {
+		w = strings.TrimSuffix(w, "'s")
+		used[w], used[strings.TrimSuffix(w, "s")] = true, true
+	}
+	var cond ast.Node
+	switch s := next[0].(type) {
+	case *ast.IfStmt:
+		cond = s.Cond
+	case *ast.SwitchStmt:
+		cond = s.Tag
+	}
+	if cond != nil && len(namesOf(cond, used)) > 0 {
+		return true
+	}
+	if !orderWord.MatchString(text) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, s := range next[:min(2, len(next))] {
+		for w := range namesOf(s, used) {
+			seen[w] = true
+		}
+	}
+	return len(seen) >= 2
+}
+
+// namesOf is the words of four letters or longer of the names n uses that
+// are in used.
+func namesOf(n ast.Node, used map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	if n == nil {
+		return out
+	}
+	ast.Inspect(n, func(x ast.Node) bool {
+		if id, ok := x.(*ast.Ident); ok {
+			for _, w := range camel.Words(id.Name) {
+				if w = strings.ToLower(w); len(w) >= 4 && used[w] {
+					out[w] = true
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// commentWord matches a word of a comment, with its possessive.
+var commentWord = regexp.MustCompile(`[a-z]+(?:'s)?`)
+
+// orderWord matches a comment saying in what order statements run.
+var orderWord = regexp.MustCompile(`\b(?:first|before|after|order)\b`)
+
+// withoutResult drops from stmts, an assignment and a return, the return
+// when it uses what the assignment set (err = send(...); return
+// sendOutcome(err), err): the comment above them is the why of one
+// statement, with nothing to extract.
+func withoutResult(stmts []ast.Stmt) []ast.Stmt {
+	if len(stmts) != 2 {
+		return stmts
+	}
+	as, ok := stmts[0].(*ast.AssignStmt)
+	ret, ok2 := stmts[1].(*ast.ReturnStmt)
+	if !ok || !ok2 {
+		return stmts
+	}
+	set := map[string]bool{}
+	for _, l := range as.Lhs {
+		if id, ok := l.(*ast.Ident); ok {
+			set[id.Name] = true
+		}
+	}
+	uses := false
+	ast.Inspect(ret, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && set[id.Name] {
+			uses = true
+		}
+		return !uses
+	})
+	if uses {
+		return stmts[:1]
+	}
+	return stmts
 }
 
 // nestedStmts counts the statements s holds, blocks aside: a guard
@@ -296,16 +391,20 @@ func narrates(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
 				continue
 			}
 			if len(run) >= minRun {
-				reportRun(pass, s, run, test)
+				reportRun(pass, s, run, test, l)
 			}
 			run = nil
 		}
 	}
 }
 
-// reportRun reports a run of step comments, under NarratesTest when test
-// holds it and its first step is numbered.
-func reportRun(pass *analysis.Pass, s Settings, run []*ast.CommentGroup, test bool) {
+// reportRun reports a run of step comments of l, under NarratesTest when
+// test holds it and its first step is numbered. Subtests fit only steps
+// that each stand alone and end in an assertion of their own: steps that
+// read what an earlier one made, or change the test's environment
+// (t.Setenv, t.Cleanup, t.Chdir, undone when a subtest ends), are one
+// sequence, and splitting them would break what the later steps prove.
+func reportRun(pass *analysis.Pass, s Settings, run []*ast.CommentGroup, test bool, l stmtList) {
 	first := strings.TrimSpace(strings.TrimPrefix(run[0].List[0].Text, "//"))
 	check, msg := Narrates, "%s: %d comments in a row narrate each step (%q, ...): the code already says what each step does; "+
 		"delete them, keep a comment only where it says why (a constraint, an invariant, an order that matters), "+
@@ -313,10 +412,84 @@ func reportRun(pass *analysis.Pass, s Settings, run []*ast.CommentGroup, test bo
 	if test && numbered.MatchString(first) {
 		check, msg = NarratesTest, "%s: %d numbered steps in a row (%q, ...) each state a rule the test checks: "+
 			"make each step a t.Run subtest named for its rule, so a failure names the rule that broke, and drop the numbers"
+		if !standAlone(pass, steps(run, l)) {
+			msg = "%s: %d numbered steps in a row (%q, ...) build on each other, so they are one sequence, not subtests: " +
+				"drop the numbers, and where the order matters say why in place of a number"
+		}
 	}
 	if s.enabled(check) {
 		pass.Report(analysis.Diagnostic{Pos: run[0].Pos(), Category: check, Message: fmt.Sprintf(msg, check, len(run), first)})
 	}
+}
+
+// steps splits l's statements after each comment of run into that step's
+// statements: those up to the next step's comment, or the end of l.
+func steps(run []*ast.CommentGroup, l stmtList) [][]ast.Stmt {
+	out := make([][]ast.Stmt, len(run))
+	for i, cg := range run {
+		end := l.close
+		if i+1 < len(run) {
+			end = run[i+1].Pos()
+		}
+		for _, st := range l.list {
+			if st.Pos() > cg.End() && st.Pos() < end {
+				out[i] = append(out[i], st)
+			}
+		}
+	}
+	return out
+}
+
+// standAlone reports whether each step asserts on its own (t.Fatal,
+// t.Error, assert., require.), reads nothing an earlier step declared, and
+// changes no test environment (t.Setenv, t.Cleanup, t.Chdir).
+func standAlone(pass *analysis.Pass, steps [][]ast.Stmt) bool {
+	declared := map[types.Object]bool{}
+	for _, step := range steps {
+		asserts, ok := false, true
+		assigned := map[*ast.Ident]bool{}
+		for _, st := range step {
+			ast.Inspect(st, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					if x.Tok == token.ASSIGN {
+						for _, lhs := range x.Lhs {
+							if id, isID := lhs.(*ast.Ident); isID {
+								assigned[id] = true
+							}
+						}
+					}
+				case *ast.SelectorExpr:
+					switch name := x.Sel.Name; {
+					case name == "Setenv" || name == "Cleanup" || name == "Chdir":
+						ok = false
+					case strings.HasPrefix(name, "Fatal") || strings.HasPrefix(name, "Error") || strings.HasPrefix(name, "Fail"):
+						asserts = true
+					}
+					if id, isID := x.X.(*ast.Ident); isID && (id.Name == "assert" || id.Name == "require") {
+						asserts = true
+					}
+				case *ast.Ident:
+					if obj := pass.TypesInfo.Uses[x]; obj != nil && declared[obj] && !assigned[x] {
+						ok = false
+					}
+				}
+				return ok
+			})
+		}
+		if !ok || !asserts {
+			return false
+		}
+		for _, st := range step {
+			ast.Inspect(st, func(n ast.Node) bool {
+				if id, isID := n.(*ast.Ident); isID && pass.TypesInfo.Defs[id] != nil {
+					declared[pass.TypesInfo.Defs[id]] = true
+				}
+				return true
+			})
+		}
+	}
+	return true
 }
 
 // trailing reports whether cg is a line comment after a statement of l.

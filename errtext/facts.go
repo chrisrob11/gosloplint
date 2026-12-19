@@ -29,6 +29,13 @@ type Messages struct {
 	// outside the standard library: a package of the same module that
 	// matches it is matching its own module's wording.
 	Built []string
+	// Local is set for a package of a main module or of one replaced by a
+	// directory: a module of the same repository, whose wording is as
+	// much its own as its module's.
+	Local bool
+	// Carriers are the exported error types and sentinels that carry a
+	// text no sentinel's message is.
+	Carriers []Carrier
 }
 
 // Builder marks a function that builds an error from its first parameter,
@@ -153,7 +160,10 @@ func words(s string) int { return len(strings.Fields(s)) }
 // exportMessages exports the fact of pass's package, given its sentinels
 // and the texts it builds, unless it has nothing to say.
 func exportMessages(pass *analysis.Pass, sentinels []Sentinel, built []string) {
-	m := &Messages{Module: modulePath(pass)}
+	m := &Messages{Module: modulePath(pass), Local: localModule(pass)}
+	if !stdPackage(pass.Pkg) {
+		m.Carriers = carriers(pass.Fset, pass.Files, pass.TypesInfo, pass.Pkg, true)
+	}
 	for _, s := range sentinels {
 		if s.Exported {
 			m.Sentinels = append(m.Sentinels, Named{s.Name, s.Message})
@@ -162,9 +172,16 @@ func exportMessages(pass *analysis.Pass, sentinels []Sentinel, built []string) {
 	if first, _, _ := strings.Cut(pass.Pkg.Path(), "/"); m.Module != "" || strings.Contains(first, ".") {
 		m.Built = built
 	}
-	if len(m.Sentinels) > 0 || len(m.Built) > 0 {
+	if len(m.Sentinels) > 0 || len(m.Built) > 0 || len(m.Carriers) > 0 {
 		pass.ExportPackageFact(m)
 	}
+}
+
+// localModule reports whether pass's package is of a main module or of
+// one replaced by a directory, as a repository's other modules are.
+func localModule(pass *analysis.Pass) bool {
+	m := pass.Module
+	return m != nil && (m.Main || m.Replace != nil && m.Replace.Version == "")
 }
 
 // modulePath is the path of pass's module: "" in the standard library, or

@@ -19,7 +19,7 @@ func parse(key string, args []int, l *limits) int {
 		}
 		l.low = v
 	case "high":
-		if len(args) < 2 { // want `lines 22-47 duplicate lines 8-19 of a.go \(parse\)`
+		if len(args) < 2 { // want `lines 22-33 and 36-47 duplicate lines 8-19 of a.go \(parse\)`
 			return -1
 		}
 		v := args[0]*10 + args[1]
