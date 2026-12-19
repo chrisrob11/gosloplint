@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -661,7 +662,7 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 			if q == nil || q.mod == m && !sameModule || r.docIgnores(p, oneImporterCheck) {
 				continue
 			}
-			if len(importers) != 1 || r.consumerHeld.of(m.path) || q.mod != m && (len(code) == 0 || published(m, q.mod)) || ownDocs(p) {
+			if len(importers) != 1 || r.consumerHeld.of(m.path) || q.mod != m && (len(code) == 0 || p.path == m.path && released(m, q.mod)) || documented(p) {
 				continue
 			}
 			out = append(out, layoutFinding{owner: p.path, check: oneImporterCheck, msg: oneImporterMessage(p, q, len(code) == 0), pos: p.clause})
@@ -687,19 +688,47 @@ func oneImporterMessage(p, q *layoutPackage, testOnly bool) string {
 		p.path, q.path, q.mod.path, fix, p.mod.path)
 }
 
-// published reports whether module m is released for users outside the
-// repository, so the importers a scan here sees are not all of them: it
-// has its own LICENSE or README, Example tests at its root, or a path of
-// another owner than the module it would join (a vanity path,
-// tuios.dev/acp beside github.com/acme/tuios).
-func published(m, target *layoutModule) bool {
-	return pathRoot(m.path) != pathRoot(target.path) || hasFile(m.dir, "readme") || hasFile(m.dir, "license") || hasExamples(m.dir)
+// released reports whether module m is released for users outside the
+// repository, so joining target would change its import path for them: it
+// has its own LICENSE, Example tests at its root, or a path of another
+// owner than target (a vanity path, tuios.dev/acp beside
+// github.com/acme/tuios). A README alone is no sign of that: modules only
+// their repository uses have one too.
+func released(m, target *layoutModule) bool {
+	return pathRoot(m.path) != pathRoot(target.path) || hasFile(m.dir, "license") || hasExamples(m.dir)
 }
 
-// ownDocs reports whether package p has its own README or LICENSE, or
-// Example tests: documentation written for users who import it.
-func ownDocs(p *layoutPackage) bool {
-	return p.dir != "" && p.dir != p.mod.dir && (hasFile(p.dir, "readme") || hasFile(p.dir, "license") || hasExamples(p.dir))
+// documented reports whether package p is documented for users who import
+// it: it has its own README, LICENSE or Example tests, or its module's
+// README names it. What its module holds beside it says nothing about p.
+func documented(p *layoutPackage) bool {
+	if p.dir == "" || p.dir == p.mod.dir {
+		return false
+	}
+	return hasFile(p.dir, "readme") || hasFile(p.dir, "license") || hasExamples(p.dir) || readmeNames(p)
+}
+
+// readmeNames reports whether the README of p's module names p: by its
+// import path, as `termconfig` in backquotes, or by an identifier of it,
+// termconfig.Load. The bare word is not enough: proxy and client are
+// English too.
+func readmeNames(p *layoutPackage) bool {
+	entries, err := os.ReadDir(p.mod.dir)
+	if err != nil {
+		return false
+	}
+	name, path := regexp.QuoteMeta(p.name), regexp.QuoteMeta(p.path)
+	names := regexp.MustCompile("`" + name + "`|\\b" + name + `\.[A-Z]|` + path + `(?:[^\w/.-]|$)`)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(strings.ToLower(e.Name()), "readme") {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(p.mod.dir, e.Name()))
+		if err == nil && names.Match(src) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasExamples reports whether a _test.go file of dir declares an Example
@@ -800,7 +829,7 @@ func (r *layoutRun) tinyModules(mods []*layoutModule, match layoutMatcher, minLi
 				importable = importable || p.name != "main" && !isInternal(p.path)
 			}
 		}
-		if !importable || pkgs > 1 && lines >= minLines || isolates(m, target, scanned) || encloses(m, scanned) || r.enclosesSkipped(m) || published(m, target) {
+		if !importable || pkgs > 1 && lines >= minLines || isolates(m, target, scanned) || encloses(m, scanned) || r.enclosesSkipped(m) || released(m, target) {
 			continue
 		}
 		pos := m.pos(m.file.Module.Syntax)

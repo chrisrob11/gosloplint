@@ -77,13 +77,12 @@ Not reported:
 - a package of another module that only tests import here: it is that
   module's public API, tested here for its users (etcd's
   `client/v3/naming/resolver`), and moving it into a test deletes it;
-- a package of a module released for users outside the repository: one
-  with its own LICENSE or README, Example tests at its root, or a path of
-  another owner than its importer's module (a vanity path,
-  `tuios.dev/acp` beside `github.com/acme/tuios`). The scan sees only the
-  repository's importers, not the users';
-- a package with its own README or LICENSE, or Example tests: documentation
-  written for users who import it;
+- a package documented for users who import it: it has its own README,
+  LICENSE or Example tests, or its module's README names it, by import path,
+  in backquotes or in a call (`termconfig.Load`). A README that does not name
+  it says nothing about it;
+- the root package of a module released on its own (see
+  `tinymodule` below), whose users are outside the repository;
 - a package whose only importer is a consumer's: it is an entry point of
   the library, which the app uses;
 - a package whose doc says code outside the repository uses it ("shared
@@ -139,10 +138,11 @@ Not reported:
   dependencies import it by the upstream path, so folding it into a module
   of the repository would break every one of them;
 - a library released on its own: its directory has its own LICENSE or
-  README, or Example tests, or its path is not under the owner of the
-  module it would join (a vanity path, as `tuios.dev/cellstr` beside
+  Example tests, or its path is not under the owner of the module it would
+  join (a vanity path, as `tuios.dev/cellstr` beside
   `github.com/acme/tuios`). Its users are outside the repository, and
-  folding it in would change its import path for them;
+  folding it in would change its import path for them. A README alone does
+  not show that;
 - a module whose directory holds another scanned module: that is where its
   nested modules would go, not the one to move;
 - a module scanned alone, with no neighbour to join.

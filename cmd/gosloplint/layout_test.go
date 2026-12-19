@@ -279,25 +279,49 @@ func TestLayoutCountsEveryBuild(t *testing.T) {
 	}
 }
 
-// TestLayoutLeavesPublishedCodeAlone: a module with its own README or
-// LICENSE, and a package with Example tests, are written for users the
-// scan does not see, so their importers here are not all of them.
-func TestLayoutLeavesPublishedCodeAlone(t *testing.T) {
-	layoutTree(t)
-	write(t, "verify/example_test.go", "package verify_test\n\nfunc ExampleX() {}\n")
-	if code, out, _ := layoutCmd("-min-lines", "30", "./verify"); code != 0 || out != "" {
-		t.Errorf("verify, with an Example = %d, %q, want nothing", code, out)
+// TestLayoutLeavesDocumentedPackagesAlone: a package with Example tests, or
+// one its module's README names, is written for users the scan does not see.
+// A README or LICENSE that does not name it says nothing about it.
+func TestLayoutLeavesDocumentedPackagesAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, content, want string
+	}{
+		{"example", "verify/example_test.go", "package verify_test\n\nfunc ExampleX() {}\n", ""},
+		{"readme in backquotes", "README.md", "The `verify` package checks tokens.\n", ""},
+		{"readme usage", "README.md", "\tverify.Token(s)\n", ""},
+		{"readme import path", "README.md", "import \"github.com/acme/kit/verify\"\n", ""},
+		{"readme bare word", "README.md", "# kit\n\nRun the tests to verify. See github.com/acme/kit/verify/more.\n", oneVerify},
+		{"license", "LICENSE", "MIT\n", oneVerify},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layoutTree(t)
+			write(t, "app/main.go", "package main\n")
+			write(t, tc.path, tc.content)
+			if _, out, _ := layoutCmd("-min-lines", "30", "./verify"); out != tc.want {
+				t.Errorf("verify = %q, want %q", out, tc.want)
+			}
+		})
 	}
-	if err := os.Remove("verify/example_test.go"); err != nil {
-		t.Fatal(err)
-	}
-	write(t, "LICENSE", "MIT\n")
-	if code, out, _ := layoutCmd("-min-lines", "30", "./verify"); code != 0 || out != "" {
-		t.Errorf("verify, of a module with a LICENSE = %d, %q, want nothing", code, out)
-	}
-	write(t, "tiny/README.md", "# tiny\n")
-	if code, out, _ := layoutCmd("-min-lines", "30", "./tiny"); code != 0 || out != "" {
-		t.Errorf("tiny, with a README = %d, %q, want nothing", code, out)
+}
+
+// TestLayoutLeavesReleasedModulesAlone: a module with its own LICENSE or
+// Example tests is released for users outside the repository. One with
+// only a README is not shown to be.
+func TestLayoutLeavesReleasedModulesAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, content, want string
+	}{
+		{"license", "tiny/LICENSE", "MIT\n", ""},
+		{"example", "tiny/example_test.go", "package tiny_test\n\nfunc ExampleF() {}\n", ""},
+		{"readme", "tiny/README.md", "# tiny\n", tinyTiny},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layoutTree(t)
+			write(t, tc.path, tc.content)
+			if _, out, _ := layoutCmd("-min-lines", "30", "./tiny"); out != tc.want {
+				t.Errorf("tiny = %q, want %q", out, tc.want)
+			}
+		})
 	}
 }
 
@@ -514,12 +538,12 @@ func appTree(t *testing.T) {
 // by its upstream path, so folding it in would break its dependencies;
 // rule and suitetest are used outside the repository; ui/tea would add
 // github.com/ext/tea to ui, the module it is told to join; cellstr is a
-// library released on its own; plain is a package of acme.dev/ui, a vanity
-// path published apart from github.com/acme/app. Nothing is reported.
+// library released on its own. Only plain is reported.
 func TestLayoutLeavesAloneWhatHasAReasonToStandApart(t *testing.T) {
 	appTree(t)
-	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 0 || out != "" {
-		t.Errorf("layout in app = %d, %q (stderr %q), want nothing", code, out, errOut)
+	want := "ui/plain/plain.go:2:1: oneimporter: acme.dev/ui/plain is imported only by github.com/acme/app, of module github.com/acme/app: fold it into that package, or move it below it as internal/, so module acme.dev/ui stops releasing a package only another module uses\n"
+	if code, out, errOut := layoutCmd("-min-lines", "30"); code != 1 || out != want {
+		t.Errorf("layout in app = %d, %q (stderr %q), want only plain:\n%s", code, out, errOut, want)
 	}
 	write(t, "ui/go.mod", "module acme.dev/ui\n\ngo 1.22\n\nrequire (\n\tacme.dev/cellstr v0.0.0\n\tgithub.com/ext/tea v1.0.0\n)\n\nreplace acme.dev/cellstr => ../cellstr\n\nreplace github.com/ext/tea => ../_tea\n")
 	if code, out, _ := layoutCmd("-min-lines", "30", "./ui/tea"); code != 1 || !strings.Contains(out, "tinymodule: module acme.dev/ui/tea is one package of 5 lines: make it a package of module acme.dev/ui,") {
