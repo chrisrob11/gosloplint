@@ -158,3 +158,14 @@ func init() { logrus.SetPrinter(gormLogger{}) }
 var _, _, _, _ = saveCredential, newBackend, (*backend).start, (*backend).report
 var _, _, _, _ = (*backend).ready, (*backend).count, (*backend).version, scopeOf
 var _, _, _ = fetchCatalog, installSkill, doors
+
+// The bare return hands back the error. From artex's DeleteFinding.
+func (b *backend) drop(name string) (n int64, err error) {
+	err = query(context.Background(), name) // want `background: .* add ctx as the first parameter of drop, pass it here`
+	return
+}
+
+func (b *backend) dropAll() error {
+	_, err := b.drop("all")
+	return err
+}

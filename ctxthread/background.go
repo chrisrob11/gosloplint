@@ -53,6 +53,13 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 			"First have every caller, tests included, pass one (context.TODO() where none is at hand), then delete the fallback: " +
 			"deleted while a caller still passes nil, it becomes a panic"
 	}
+	if x, ok := m.defaultContext(ctxType); ok {
+		return "", ""
+	} else if x != "" {
+		return BackgroundNilFallback, m.name + " stands in for a nil " + x + ": the context package says never to pass a nil Context. " +
+			"First have every caller, tests included, pass one (context.TODO() where none is at hand), then return " + x + " alone: " +
+			"while a caller still passes nil, that hands on a nil context"
+	}
 	if fillsField(pass, stack, st.fieldReported) || fillsField(pass, stack, st.placeholders) || bridged(pass, stack) {
 		return "", ""
 	}
@@ -257,6 +264,14 @@ func (m *maker) fromCaller(decl *ast.FuncDecl) (check, msg string) {
 	if obj != nil {
 		f = obj.Name()
 	}
+	if decl != nil && m.soleResult(decl) {
+		msg = m.name + " creates a context from nothing, and " + f + " hands it out: delete " + f + ", and have each caller pass the context it has " +
+			"(t.Context() in a test), taking ctx as its first parameter where it has none"
+		if exportedAPI(m.pass, decl) {
+			msg += "; if code outside this module calls " + f + ", mark it Deprecated: instead"
+		}
+		return Background, msg + m.unless("ctx", mustFinish)
+	}
 	take := "add ctx as the first parameter of " + f
 	if decl != nil && exportedAPI(m.pass, decl) {
 		take += " (if code outside this module calls " + f + ", add a variant that takes ctx instead and mark " + f + " Deprecated:)"
@@ -333,10 +348,31 @@ func (m *maker) has(since string) bool { return goHas(m.pass, m.call.Pos(), sinc
 // the reason why, and what else that work needs.
 func (m *maker) detached(ctx, why string) string {
 	out := "context.WithoutCancel(" + ctx + ")"
-	if ends := []string{whyFailed, whyEnded, whyDeferred, whyUndo, whyShutdown}; (m.late || slices.Contains(ends, why)) && !bounded(m.pass, m.stack) {
+	if ends := []string{whyFailed, whyEnded, whyDeferred, whyUndo, whyShutdown}; (m.late || slices.Contains(ends, why)) && !bounded(m.pass, m.stack) && !m.handsOn() {
 		out += " under a context.WithTimeout"
 	}
 	return out + ", which keeps its values and trace but not its cancellation"
+}
+
+// handsOn reports whether the function around the call returns a context: one
+// bounded there would come back cancelled by the function's own defer, or
+// its cancel would be lost.
+func (m *maker) handsOn() bool {
+	ft := funcType(m.stack[innermostFunc(m.stack)])
+	if ft.Results == nil {
+		return false
+	}
+	ctx := m.pass.TypesInfo.TypeOf(m.call)
+	return slices.ContainsFunc(ft.Results.List, func(f *ast.Field) bool { return types.Identical(m.pass.TypesInfo.TypeOf(f.Type), ctx) })
+}
+
+// soleResult reports whether decl does nothing but return the call.
+func (m *maker) soleResult(decl *ast.FuncDecl) bool {
+	if len(decl.Body.List) != 1 {
+		return false
+	}
+	ret, ok := decl.Body.List[0].(*ast.ReturnStmt)
+	return ok && len(ret.Results) == 1 && ast.Unparen(ret.Results[0]) == m.call
 }
 
 // When to pass the detached context and not ctx, for unless.

@@ -39,8 +39,8 @@ Reported, each under the check (the finding's category, the word after
     gin reuses `c` for the next request;
   - `background-nil-fallback` where a context parameter is nil: in the
     body of `if ctx == nil`, in the else of `if ctx != nil`, or a default
-    the next `if ctx != nil { v = ... }` replaces. Passing `ctx` there would
-    pass nil;
+    the next `if ctx != nil { v = ... }` replaces, or the `return` after
+    `if ctx != nil { return ctx }`. Passing `ctx` there would pass nil;
   - `background-wrapper` for a function `F` whose body only calls
     `FContext` (or `FCtx`, `FWithContext`) with it, unless `F`'s doc has a
     `Deprecated:` paragraph;
@@ -62,7 +62,7 @@ Reported, each under the check (the finding's category, the word after
     caller runs the function deferred, or once a context has ended (in a
     `case <-ctx.Done()`), which the message names. `ctx` itself is offered
     only where the function returns the error of every call the context
-    goes to. Otherwise a cancel would pass for an answer (a false, an empty
+    goes to (a bare `return` of a named result counts). Otherwise a cancel would pass for an answer (a false, an empty
     list, a cached failure), so the message offers
     `context.WithoutCancel(ctx)` and says to return that error first. Where
     a file this build leaves out (`_windows.go`, a build tag) declares or
@@ -78,7 +78,11 @@ Reported, each under the check (the finding's category, the word after
     starts the function with `go`, it says to pass the context of the server
     or component that ends the goroutine, never a request's own. Where
     nothing in the package calls it, it says to delete it if nothing else in
-    the module does. A context and its cancel func that a function sets in
+    the module does. A function that only returns `context.Background()`
+    is to go, each caller passing the context it has. In a function that
+    returns a context, the message never offers `context.WithTimeout`: the
+    `defer cancel()` that goes with it would end the context it hands back.
+    A context and its cancel func that a function sets in
     package-level variables get the message of `background-global`;
 - each use of a package-level variable initialised by one of them:
   `background-global`;
@@ -213,6 +217,10 @@ library write:
   whose other arguments are nil, constants or empty literals: installing a
   default with nothing configured, which has nothing for a caller to
   cancel;
+- the last `return` of a function returning a context that its type keeps or
+  it derives, for when there is none (`if d.root != nil { return d.root };
+  return context.Background()`): the type's own unset state, which no
+  parameter would set;
 - a struct field whose context is the type's product (a method returns a
   `context.Context`, as a lease's `Context()` is cancelled when the lease is
   lost); a fluent builder (a method returns its receiver, as

@@ -34,6 +34,56 @@ func nilGuarded(pass *analysis.Pass, stack []ast.Node, ctxType types.Type) (ast.
 	return defaultReplaced(pass, stack, ctxType)
 }
 
+// defaultContext reports whether the call is the default of a function that
+// returns a context it keeps or derives (if d.rootCtx != nil { return
+// d.rootCtx }; return context.Background()): the type's own unset state. A
+// ctx parameter would be no fix, as the function is there to supply one.
+// Where the other context it returns is its parameter, x is that one.
+func (m *maker) defaultContext(ctxType types.Type) (x string, ok bool) {
+	if len(m.stack) < 2 || !m.handsOn() {
+		return "", false
+	}
+	if _, isRet := m.stack[len(m.stack)-2].(*ast.ReturnStmt); !isRet {
+		return "", false
+	}
+	fn := m.stack[innermostFunc(m.stack)]
+	tested := map[string]bool{}
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return n == fn
+		case *ast.IfStmt:
+			for _, op := range []token.Token{token.EQL, token.NEQ} {
+				if e, is := nilTest(m.pass, n.Cond, op, ctxType); is {
+					tested[types.ExprString(e)] = true
+				}
+			}
+		case *ast.ReturnStmt:
+			for _, r := range n.Results {
+				if r = ast.Unparen(r); r == ast.Expr(m.call) || !implements(m.pass.TypesInfo.TypeOf(r), ctxType) || m.pass.TypesInfo.Types[r].IsNil() {
+					continue
+				}
+				if isParam(m.pass, m.stack, r) {
+					x = types.ExprString(r)
+				} else if call, isCall := r.(*ast.CallExpr); !isCall || !m.makesOne(call) {
+					ok = true
+				}
+			}
+		}
+		return true
+	})
+	if ok || !tested[x] {
+		x = ""
+	}
+	return x, ok
+}
+
+// makesOne reports whether call is context.Background or context.TODO.
+func (m *maker) makesOne(call *ast.CallExpr) bool {
+	fn, ok := typeutil.Callee(m.pass.TypesInfo, call).(*types.Func)
+	return ok && (fn.FullName() == "context.Background" || fn.FullName() == "context.TODO")
+}
+
 // holderGuarded reports whether the call atop stack stands in where what
 // holds the context, a *cobra.Command or an *http.Request, is nil: in the
 // body of if cmd == nil, or a default the next statement replaces (if cmd

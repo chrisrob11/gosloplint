@@ -215,7 +215,9 @@ func returnsAfter(pass *analysis.Pass, around ast.Node, assign *ast.AssignStmt, 
 	found := false
 	ast.Inspect(next, func(n ast.Node) bool {
 		if ret, ok := n.(*ast.ReturnStmt); ok {
-			found = found || slices.ContainsFunc(ret.Results, func(r ast.Expr) bool { return mentions(pass, r, err) })
+			v, isVar := err.(*types.Var) // a bare return hands back a named result
+			found = found || len(ret.Results) == 0 && isVar && v.Kind() == types.ResultVar ||
+				slices.ContainsFunc(ret.Results, func(r ast.Expr) bool { return mentions(pass, r, err) })
 		}
 		_, lit := n.(*ast.FuncLit)
 		return !found && !lit
