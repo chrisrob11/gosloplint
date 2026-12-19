@@ -25,8 +25,8 @@ func docFix(pass *analysis.Pass, d docs, cg *ast.CommentGroup) string {
 		return "it is attached to no declaration; make what matters the doc comment of the declaration it explains, or the package doc, " +
 			"move reference detail (a format, how another program behaves) to a doc page and link it, and cut the rest"
 	case k == KindInline:
-		return "cut what restates the lines beside it and keep only what the code cannot say, " +
-			"or move the explanation to the doc comment of the declaration it sits in"
+		return "cut what restates the lines beside it and keep what a reader changing them must know; put what is about one line on " +
+			"that line, and move sources and detail to the doc comment of the declaration it sits in, or to a doc page it links"
 	case k == KindField:
 		return fieldFix(d, cg)
 	case k == KindPackage:

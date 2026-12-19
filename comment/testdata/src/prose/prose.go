@@ -90,6 +90,14 @@ var timelines = []int{
 	// Chunk 1 (mmapped)                     [--------------] (5 samples)
 	// Output Graphically                        [-------]  (8 samples)
 	1,
+	// Has the cases of
+	// 1.  |---|        (partial overlap)
+	//        |---|
+	// 2.       |---|   (no gap but no overlap as well)
+	//     |---|
+	// 3.  |---|        (complete overlap)
+	//     |---|
+	2,
 }
 
 type drift struct {

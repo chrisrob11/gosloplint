@@ -157,6 +157,13 @@ func length(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
 				"%s: comment in a function body is %s, limit %d: %s, or exempt the block with %s <reason>", b.check, n, limit, b.fix, Escape)})
 			continue
 		}
+		if b := (body{pass, f, lists, owned}); kind == KindValue && slices.ContainsFunc(bodies, func(b *ast.BlockStmt) bool { return b.Lbrace < cg.Pos() && cg.End() <= b.Rbrace }) {
+			if s.enabled(BodyWhy) {
+				pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: BodyWhy, Message: fmt.Sprintf(
+					"%s: comment in a function body is %s, limit %d: %s, or exempt the block with %s <reason>", BodyWhy, n, limit, b.aboveLocal(cg), Escape)})
+			}
+			continue
+		}
 		check, label := Length, string(kind)
 		switch {
 		case kind == KindField:

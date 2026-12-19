@@ -144,7 +144,7 @@ const C = 1
 // Rows is a table whose rows are not a function body, so a long comment
 // between them is inline.
 var Rows = []int{
-	// line 1 // want `inline: inline comment is 4 lines, limit 3: cut what restates the lines beside it and keep only what the code cannot say, or move the explanation to the doc comment of the declaration it sits in, or exempt`
+	// line 1 // want `inline: inline comment is 4 lines, limit 3: cut what restates the lines beside it and keep what a reader changing them must know; put what is about one line on that line, and move sources and detail to the doc comment of the declaration it sits in, or to a doc page it links, or exempt`
 	// line 2
 	// line 3
 	// line 4

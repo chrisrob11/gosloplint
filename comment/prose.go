@@ -47,7 +47,7 @@ func sizeOf(fset *token.FileSet, cg *ast.CommentGroup, limit int) size {
 	asides, item := 0, false
 	for i, l := range lines {
 		blank := strings.TrimSpace(l) == ""
-		if listItem.MatchString(l) {
+		if listItem.MatchString(l) && !drawn.MatchString(l) {
 			if items > 1 {
 				asides++
 			}
@@ -62,7 +62,8 @@ func sizeOf(fset *token.FileSet, cg *ast.CommentGroup, limit int) size {
 			shown = append(shown, l)
 		}
 	}
-	if prose := len(lines) - len(shown); prose <= limit/2 && !slices.ContainsFunc(shown, indentedProse.MatchString) && !parsesAsGo(shown) {
+	says := func(l string) bool { return indentedProse.MatchString(l) && !drawn.MatchString(l) }
+	if prose := len(lines) - len(shown); prose <= limit/2 && !slices.ContainsFunc(shown, says) && !parsesAsGo(shown) {
 		limit = maxAside
 	}
 	return size{len(lines), len(lines) - min(asides, limit)}
@@ -77,9 +78,10 @@ func aside(l string, item bool) bool {
 }
 
 // drawn matches a labelled line of a drawing: one with a bar of four dashes
-// or more (Chunk 1: [-------]) or a box character in it, or a scale, three
-// numbers or more set apart by runs of spaces (ts  0   10   20).
-var drawn = regexp.MustCompile(`[-=]{4,}|[\x{2500}-\x{257F}]|(?:\s{2,}\d+){3}`)
+// or more (Chunk 1: [-------]), a closed one of any length (|---|) or a box
+// character in it, or a scale, three numbers or more set apart by runs of
+// spaces (ts  0   10   20).
+var drawn = regexp.MustCompile(`[-=]{4,}|\|[-=]+\||[\x{2500}-\x{257F}]|(?:\s{2,}\d+){3}`)
 
 // indentedProse matches a sentence set as code is, six plain words in a row:
 // the meaning of a value in a list laid out by hand, not a line of a syntax.

@@ -71,8 +71,9 @@ Checks:
   checks below too.
 
 - `body-doc`: a long block opening a declared function's body that
-  explains the whole function: the function has no doc comment, or the
-  block sits above every statement of the body. It belongs in the
+  explains the whole function: it sits above every statement of the body, or
+  the function has no doc comment and the block reads as one, opening with the
+  function's name or saying "this function". It belongs in the
   function's doc comment. One opening `main` is the command's
   documentation, which belongs in the package doc. Not `body-doc`: a block
   that is the why of the first lines rather than of the function, where
@@ -97,12 +98,15 @@ Checks:
   when it names what the lines past the blank line do: more of it than of
   what the setup does, or what it opens with, where they read two values of
   the setup. It is trimmed to
-  its why, and where the lines open with a call of a function of the module,
-  the message names that function's doc for what is true of every call. A
+  its why, and where the lines open with a call of a function of the module
+  that the comment speaks of (by its name, or half of the words in it), the
+  message names that function's doc for what is true of every call. A
   block of seven lines or more is about more than the lines below it: the
-  message names the constant they use, whose doc is the place for why it has
-  its value, or the function, whose doc is the place for a method it follows
-  from start to end.
+  message names the number constant they use, if the comment speaks of it,
+  whose doc is the place for why it has its value, or the function, whose doc
+  is the place for a method it follows from start to end. So is a comment
+  over the `length` limit on a local `var`: it is about the lines that use
+  the variable, not about a value.
 
 - `body-history`: a long block in a body that recounts history: "the
   previous code", "the old implementation", "it used to", "this fixes the
@@ -374,9 +378,10 @@ type server struct {
 
 ### `inline`
 
-Cut what restates the lines beside it and keep only what the code cannot
-say, or move the explanation to the doc comment of the declaration it sits
-in.
+Cut what restates the lines beside it and keep what a reader changing them
+must know. Put what is about one line on that line, as in a table whose rows
+differ. Move sources and detail to the doc comment of the declaration the
+comment sits in, or to a doc page that comment links.
 
 ```go
 // Before
@@ -397,7 +402,8 @@ var limits = map[string]int{"free": 10, "paid": 1000}
 ### `body`
 
 Move the lines the message names into a function whose name and doc comment
-carry the explanation, and cut whatever narrates what the lines do. The
+carry the explanation, and cut whatever narrates what the lines do. Where the
+lines read well in place, trim the comment to its why instead. The
 message lists the variables the lines share with the rest: those the new
 function takes, and those it gives back. `&x` in the list is a variable
 whose address the lines take: pass a pointer to it. When the lines return an

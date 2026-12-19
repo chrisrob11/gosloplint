@@ -213,12 +213,23 @@ func (b body) opening(cg *ast.CommentGroup, l stmtList, next []ast.Stmt) (fix, b
 	case o.decl.Recv == nil && o.decl.Name.Name == "main":
 		return fix{BodyDoc, "it opens main: a command's documentation belongs in its package doc, or in the doc of the file it is about; " +
 			"move it there and keep main for code"}, true
-	case (o.decl.Doc == nil || next[len(next)-1] == l.list[len(l.list)-1]) && !aboutFirst(cg, next) && !b.aboutLines(cg, o.decl, next):
+	case (next[len(next)-1] == l.list[len(l.list)-1] || o.decl.Doc == nil && docOf(cg, o.decl)) && !aboutFirst(cg, next) && !b.aboutLines(cg, o.decl, next):
 		return fix{BodyDoc, fmt.Sprintf("it opens %s and explains the whole function: move what a caller needs into %[1]s's doc comment, "+
 			"and cut what narrates the lines below", o.decl.Name.Name)}, true
 	}
 	return fix{}, false
 }
+
+// docOf reports whether cg, opening fn, reads as fn's doc though fn goes on
+// past the lines under it: it opens with fn's name, as a doc comment does, or
+// says "this function".
+func docOf(cg *ast.CommentGroup, fn *ast.FuncDecl) bool {
+	text := cg.Text()
+	return strings.HasPrefix(text, fn.Name.Name+" ") || ofThis.MatchString(text)
+}
+
+// ofThis matches a comment speaking of the function it sits in.
+var ofThis = regexp.MustCompile(`(?i)\bthis (?:func(?:tion)?|method|helper|handler|command|test|benchmark)\b`)
 
 // above is the fix for a comment above next, the statements of l it
 // explains: to move them into a function when they can go as they stand
@@ -255,7 +266,7 @@ func (b body) above(cg *ast.CommentGroup, l stmtList, next []ast.Stmt) fix {
 			return further
 		}
 		return fix{Body, "a long explanation above a block of code says the block wants a name: " + e.String() +
-			", whose name and doc comment carry the why, and cut what narrates the lines"}
+			", whose name and doc comment carry the why; or, where the block reads well in place, trim the comment to its why, and cut what narrates the lines"}
 	}
 	msg := "it sits above lines too few, or too tied to the code around them, to be a function: trim it to their why, " +
 		"the constraint or invariant they keep, and cut what narrates them"

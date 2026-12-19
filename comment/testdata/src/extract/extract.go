@@ -21,7 +21,7 @@ func (s *store) Sweep(keep map[string]bool, limit int) (int, error) {
 	s.mu.Lock()
 	s.mu.Unlock()
 
-	// The slow deletion happens after all retires, outside the lock, so // want `body: comment in a function body is 4 lines, limit 3: a long explanation above a block of code says the block wants a name: move lines 28-39 into a method of \*store taking keep, freed, limit and returning freed, an error, and return here when that error is not nil, whose name and doc comment carry the why, and cut what narrates the lines, or exempt`
+	// The slow deletion happens after all retires, outside the lock, so // want `body: comment in a function body is 4 lines, limit 3: a long explanation above a block of code says the block wants a name: move lines 28-39 into a method of \*store taking keep, freed, limit and returning freed, an error, and return here when that error is not nil, whose name and doc comment carry the why; or, where the block reads well in place, trim the comment to its why, and cut what narrates the lines, or exempt`
 	// hits never wait on it. A crash before it finishes leaves debris for
 	// the sweeper, as does a removal failure here: those bytes are not
 	// counted freed.
