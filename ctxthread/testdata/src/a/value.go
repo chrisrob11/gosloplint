@@ -3,6 +3,8 @@ package a
 import (
 	"context"
 	"net/http"
+
+	"a/ctxkeys"
 )
 
 type userKey struct{}
@@ -35,9 +37,32 @@ func isAdmin(r *http.Request) bool {
 
 // A read in business code spreads the key and its type assertion.
 func audit(ctx context.Context, log func(string)) {
+	log("audit")
 	if u, ok := ctx.Value(userKey{}).(*User); ok { // want `value-outside-accessor: ctx.Value\(userKey\{\}\) outside an accessor spreads the key and its type assertion: add a small func beside the key's declaration`
 		log(u.Name)
 	}
+}
+
+type reporterKey struct{}
+
+// Not reported: the whole body reads the key and calls what it holds, so
+// the function is the accessor.
+func reportResult(ctx context.Context, tool string, err error) {
+	if report, ok := ctx.Value(reporterKey{}).(func(string, error)); ok {
+		report(tool, err)
+	}
+}
+
+type proxyKey struct{}
+
+// Not reported: the read sits in a small function literal bound to a
+// name, the accessor the code around it calls.
+func proxyFor(r *http.Request) string {
+	fromCtx := func(ctx context.Context) string {
+		u, _ := ctx.Value(proxyKey{}).(string)
+		return u
+	}
+	return fromCtx(r.Context())
 }
 
 // Middleware setting the value inline instead of through the setter.
@@ -67,16 +92,17 @@ func tenant(ctx context.Context) string {
 }
 
 // TraceKey is exported, so any package can bypass the setter and accessor.
-type TraceKey struct{}
+// It is reported once, at its declaration, not at each accessor and setter.
+type TraceKey struct{} // want `exported-key: TraceKey is an exported context key type, so any package can read or overwrite the value its accessor and setter guard: unexport the key type and keep the accessor and setter as the only way in`
 
 // WithTrace stores a trace id.
 func WithTrace(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, TraceKey{}, id) // want `exported-key: context.WithValue\(\.\.\., TraceKey\{\}, \.\.\.\) is written through a setter, but the key type TraceKey is exported`
+	return context.WithValue(ctx, TraceKey{}, id)
 }
 
 // TraceFrom returns the trace id.
 func TraceFrom(ctx context.Context) string {
-	id, _ := ctx.Value(TraceKey{}).(string) // want `exported-key: ctx.Value\(TraceKey\{\}\) is read through an accessor`
+	id, _ := ctx.Value(TraceKey{}).(string)
 	return id
 }
 
@@ -87,12 +113,31 @@ func serverOf(r *http.Request) *http.Server {
 	return s
 }
 
-// Outside one, the accessor belongs in this package.
+// Outside one, the accessor for another module's key belongs in this
+// package.
 func logServer(r *http.Request, log func(string)) {
+	log("serving")
 	if s, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok { // want `value-outside-accessor: r.Context\(\).Value\(http.ServerContextKey\) outside an accessor .* add a small func in this package`
 		log(s.Addr)
 	}
 }
+
+// A key another package of this module declares, read across packages:
+// the accessor belongs beside it, for all of them to share.
+func replacer(ctx context.Context, log func(string)) {
+	log("replacing")
+	if s, ok := ctx.Value(ctxkeys.ReplacerKey).(string); ok { // want `value-outside-accessor: ctx.Value\(ctxkeys.ReplacerKey\) outside an accessor .* add a small func beside the key's declaration, in package ctxkeys, so every package that reads it calls one`
+		log(s)
+	}
+}
+
+// Not reported: another module's key set as its owner documents, as an
+// SDK's auth key is.
+func signed(ctx context.Context) context.Context {
+	return transport(context.WithValue(ctx, http.LocalAddrContextKey, "creds"))
+}
+
+func transport(ctx context.Context) context.Context { return ctx }
 
 // A key typed any is forwarded from the caller, as a context wrapper's
 // WithValue does: its caller's key decides. Not reported.
@@ -103,3 +148,4 @@ func with(ctx context.Context, key, val any) context.Context {
 var _, _, _, _ = withUser, isAdmin, audit, authenticate
 var _, _, _, _ = withTenant, tenant, serverOf, logServer
 var _ = with
+var _, _, _, _ = reportResult, proxyFor, signed, replacer

@@ -5,7 +5,7 @@ package keys
 import "context"
 
 // CtxKey is the type of this package's context keys.
-type CtxKey string
+type CtxKey string // want `exported-key: CtxKey is an exported context key type`
 
 // ReplacerCtxKey is a key of the package's own type: not reported.
 const ReplacerCtxKey CtxKey = "replacer"
@@ -27,7 +27,7 @@ func MatcherName(ctx context.Context) string {
 
 // Replacer reads the replacer.
 func Replacer(ctx context.Context) string {
-	r, _ := ctx.Value(ReplacerCtxKey).(string) // want `exported-key: ctx.Value\(ReplacerCtxKey\) is read through an accessor`
+	r, _ := ctx.Value(ReplacerCtxKey).(string)
 	return r
 }
 

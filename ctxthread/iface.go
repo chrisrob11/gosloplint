@@ -8,10 +8,12 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
-// satisfiesInterface reports whether decl is a method that an interface
-// from an imported package requires of its type (driver.Conn's Prepare
-// beside PrepareContext): the method cannot be deleted, and the context it
-// makes is the one the interface leaves no room to pass.
+// satisfiesInterface reports whether decl is a method that an exported
+// interface, of an imported package or of this one, requires of its type
+// (driver.Conn's Prepare beside PrepareContext, a Transformer's Transform
+// beside TransformWithContext): the method cannot be deleted without
+// breaking the interface's users, and the context it makes is the one the
+// interface leaves no room to pass.
 func satisfiesInterface(pass *analysis.Pass, decl *ast.FuncDecl) bool {
 	if decl.Recv == nil {
 		return false
@@ -20,7 +22,8 @@ func satisfiesInterface(pass *analysis.Pass, decl *ast.FuncDecl) bool {
 	if named == nil {
 		return false
 	}
-	return implementsForeign(pass, named, func(iface *types.Interface) bool {
+	pkgs := append(slices.Clone(pass.Pkg.Imports()), pass.Pkg)
+	return implementsIn(pkgs, named, func(iface *types.Interface) bool {
 		for m := range iface.Methods() {
 			if m.Name() == decl.Name.Name {
 				return true
@@ -34,8 +37,15 @@ func satisfiesInterface(pass *analysis.Pass, decl *ast.FuncDecl) bool {
 // non-empty interface declared in a package this one imports for which
 // accept holds.
 func implementsForeign(pass *analysis.Pass, named *types.Named, accept func(*types.Interface) bool) bool {
+	return implementsIn(pass.Pkg.Imports(), named, accept)
+}
+
+// implementsIn reports whether named, or a pointer to it, implements a
+// non-empty exported interface declared in one of pkgs for which accept
+// holds.
+func implementsIn(pkgs []*types.Package, named *types.Named, accept func(*types.Interface) bool) bool {
 	ptr := types.NewPointer(named)
-	for _, imp := range pass.Pkg.Imports() {
+	for _, imp := range pkgs {
 		if imp.Path() == "context" {
 			// A struct embedding a Context implements it; that is
 			// storing one, not an interface that leaves no room.

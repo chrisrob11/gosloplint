@@ -114,3 +114,9 @@ func Count(xs []int) int {
 func Retryable(err error) bool {
 	return err.Error() == "connection reset by peer"
 }
+
+// NewStore gives the store a context made from nothing, which every call
+// then runs under.
+func NewStore() *Store {
+	return &Store{ctx: context.TODO()}
+}
