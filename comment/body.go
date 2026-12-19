@@ -249,15 +249,33 @@ var commentWord = regexp.MustCompile(`[a-z]+(?:'s)?`)
 // orderWord matches a comment saying in what order statements run.
 var orderWord = regexp.MustCompile(`\b(?:first|before|after|order)\b`)
 
-// withoutResult drops from stmts a last return of what the statement
-// before it made (return sendOutcome(err), err): the comment above a call
-// and the return of its result is the why of one statement, with nothing
-// to extract.
+// withoutResult drops from stmts, an assignment and a return, the return
+// when it uses what the assignment set (err = send(...); return
+// sendOutcome(err), err): the comment above them is the why of one
+// statement, with nothing to extract.
 func withoutResult(stmts []ast.Stmt) []ast.Stmt {
 	if len(stmts) != 2 {
 		return stmts
 	}
-	if _, ok := stmts[1].(*ast.ReturnStmt); ok {
+	as, ok := stmts[0].(*ast.AssignStmt)
+	ret, ok2 := stmts[1].(*ast.ReturnStmt)
+	if !ok || !ok2 {
+		return stmts
+	}
+	set := map[string]bool{}
+	for _, l := range as.Lhs {
+		if id, ok := l.(*ast.Ident); ok {
+			set[id.Name] = true
+		}
+	}
+	uses := false
+	ast.Inspect(ret, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && set[id.Name] {
+			uses = true
+		}
+		return !uses
+	})
+	if uses {
 		return stmts[:1]
 	}
 	return stmts

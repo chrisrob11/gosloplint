@@ -119,6 +119,18 @@ const (
 		"help here, as it does not advance time past a goroutine blocked on a real socket"
 )
 
+// testOfTimeout reports whether the test function the sleep sits in is
+// named for a timeout or a deadline (TestSendWebhookTimeout): its handler
+// sleeps so the client gives up.
+func testOfTimeout(stack []ast.Node) bool {
+	top := topFunc(stack)
+	if top == nil || top.Recv != nil || !strings.HasPrefix(top.Name.Name, "Test") {
+		return false
+	}
+	name := strings.ToLower(top.Name.Name)
+	return strings.Contains(name, "timeout") || strings.Contains(name, "deadline")
+}
+
 // outlastsTimeout reports whether the sleep's duration names a timeout
 // (remoteScopesTimeout + 500*time.Millisecond, client.Timeout*2): a
 // handler made to outlast the client's deadline.
@@ -175,7 +187,7 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 	if fake, ok := fakeOf(info, stack); ok {
 		switch {
 		case delayIsAField(pass, stack, call):
-		case strings.HasPrefix(fake, "r.Context()") && outlastsTimeout(call):
+		case strings.HasPrefix(fake, "r.Context()") && (outlastsTimeout(call) || testOfTimeout(stack)):
 			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: holdMsg})
 		default:
 			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: fmt.Sprintf(fakeMsg, fake)})

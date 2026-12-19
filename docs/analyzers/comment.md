@@ -63,8 +63,8 @@ Checks:
 - `body-why`: a long block with nothing below it to extract: inside a
   composite literal (a test table, a struct value) or another expression;
   opening a `t.Run` subtest, whose name already says what it checks; or
-  above one statement, a call with its `defer`, a statement and the
-  `return` after it (`err = send(...)`, `return outcome(err), err`), or a
+  above one statement, a call with its `defer`, an assignment and the
+  `return` of what it set (`err = send(...)`, `return outcome(err), err`), or a
   guard (an `if` with
   no `else` whose body ends in a `return` or a branch). It is trimmed to
   its why.

@@ -21,3 +21,14 @@ func TestFetchTimesOut(t *testing.T) {
 		t.Fatal("no timeout")
 	}
 }
+
+// From pinchtab: the test is named for the timeout the handler outlasts.
+func TestSendWebhookTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(100 * time.Millisecond) // want `fake-latency: this handler sleeps past a timeout so the client gives up first`
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	c := &http.Client{Timeout: 10 * time.Millisecond}
+	_, _ = c.Get(srv.URL)
+}

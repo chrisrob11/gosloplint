@@ -269,7 +269,9 @@ field of the fake that only the tests needing it set. Blocking on the
 request's context would hang such a test, since nothing cancels it. When
 the fake only has to hold until the caller gives up or the test lets it go,
 block instead. A handler whose sleep names a timeout
-(`time.Sleep(fetchTimeout + 500*time.Millisecond)`) is told this first:
+(`time.Sleep(fetchTimeout + 500*time.Millisecond)`), or that sits in a
+test named for a timeout or a deadline (`TestSendWebhookTimeout`), is told
+this first:
 it sleeps so the client gives up, so block on `r.Context().Done()`, which
 returns once the client hangs up; `synctest` does not help there, as it
 cannot advance time past a goroutine blocked on a real socket.
