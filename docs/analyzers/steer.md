@@ -42,12 +42,14 @@ Reported:
   keys are a struct's fields. A map with an `apiVersion` key and a
   constant `kind` is a Kubernetes object: the fix named is the kind's
   typed struct from `k8s.io/api`. Not reported when the map is what an API
-  takes: the package's exported API holds that map type (an exported
-  field such as `Event.Payload map[string]any`, a parameter of another
-  exported function such as `LogFeed(kind string, payload
+  takes: the builder is exported, no code of its package outside the tests
+  calls it, and the package's exported API holds that map type (an
+  exported field such as `Event.Payload map[string]any`, a parameter of
+  another exported function such as `LogFeed(kind string, payload
   map[string]any)`); a call, directly or through the local it is assigned
-  to, passes it where that map type is the parameter (a synthetic node fed
-  back into a walker of generic maps); or it reaches a TOML or YAML
+  to, passes it where that map type is the parameter, or puts it in place
+  of a parameter of that type (`node = merged`, in a walker of generic
+  maps); or it reaches a TOML or YAML
   encoder, where json tags mean nothing and a struct's field names become
   the keys.
 - `returns-any-pairs`: a `[]any` of constant string keys and values,

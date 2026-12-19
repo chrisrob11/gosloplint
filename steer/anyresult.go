@@ -137,7 +137,7 @@ func (c *checker) anyShape(rc resultCtx, res ast.Expr, v anyValue) {
 		return
 	}
 	t := c.pass.TypesInfo.TypeOf(res)
-	dictated := c.apiTakes(t, rc.obj)
+	dictated := c.apiTakes(t, rc.obj) || c.replacesParam(rc.obj)
 	c.callFlows(rc.obj, func(to types.Type, elem bool) {
 		dictated = dictated || !elem && types.Identical(to, t)
 	})

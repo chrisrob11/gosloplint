@@ -466,6 +466,36 @@ func (c *checker) resultArgs(obj types.Object, fn func(to types.Type, via *ast.C
 	}
 }
 
+// replacesParam reports whether a local holding obj's result is assigned
+// to a parameter (node = merged, where node is what a walker of generic
+// maps was given): the parameter's type is the one the result must have.
+func (c *checker) replacesParam(obj types.Object) bool {
+	info := c.pass.TypesInfo
+	locals := c.resultLocals(obj)
+	for _, f := range c.pass.Files {
+		for n := range ast.Preorder(f) {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok || as.Tok != token.ASSIGN || len(as.Lhs) != len(as.Rhs) {
+				continue
+			}
+			for i, r := range as.Rhs {
+				from, ok := ast.Unparen(r).(*ast.Ident)
+				if !ok || !locals[info.Uses[from]] {
+					continue
+				}
+				to, ok := as.Lhs[i].(*ast.Ident)
+				if !ok {
+					continue
+				}
+				if v, ok := info.Uses[to].(*types.Var); ok && v.Kind() == types.ParamVar {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // nonJSONEncoder reports whether call encodes its argument in a format
 // other than JSON: its package's path names toml or yaml, or an argument
 // names the format (metadecoders.TOML). A struct's json tags mean nothing
@@ -491,13 +521,34 @@ func nonJSONEncoder(info *types.Info, call *ast.CallExpr) bool {
 	return false
 }
 
+// called reports whether the package's own code calls obj. A test calling
+// a builder shows nothing about where its map goes.
+func (c *checker) called(obj types.Object) bool {
+	for _, f := range c.pass.Files {
+		if c.testFile(f) {
+			continue
+		}
+		for n := range ast.Preorder(f) {
+			if call, ok := n.(*ast.CallExpr); ok && calls(c.pass.TypesInfo, call, obj) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // apiTakes reports whether the package's exported API holds values of type
 // t: an exported field of an exported struct (Event.Payload
 // map[string]any), or a parameter of another exported function
-// (LogFeed(kind string, payload map[string]any)). A builder of t is then
-// one of the payloads that API was made for, and its callers elsewhere
-// pass it there.
+// (LogFeed(kind string, payload map[string]any)). It is asked only for an
+// exported self the package never calls: its callers are elsewhere, and
+// pass what it builds to that API. Where the package calls self, or self is
+// unexported, the calls show where the map goes (see callFlows and
+// resultArgs), and an API it never reaches says nothing about it.
 func (c *checker) apiTakes(t types.Type, self types.Object) bool {
+	if self == nil || !self.Exported() || c.called(self) {
+		return false
+	}
 	scope := c.pass.Pkg.Scope()
 	for _, name := range scope.Names() {
 		switch obj := scope.Lookup(name).(type) {
