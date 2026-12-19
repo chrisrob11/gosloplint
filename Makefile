@@ -69,13 +69,14 @@ ci: fmt-check lint slop-check cover-check build
 
 # plugin-e2e builds golangci-lint with the plugin compiled in (bin/custom-gcl,
 # from example/.custom-gcl.yml) and checks its findings on example/ against
-# example/want.txt. It needs the network to clone golangci-lint, so it is a
+# example/want.txt, both sorted: findings at one position come in no fixed
+# order. It needs the network to clone golangci-lint, so it is a
 # separate CI job rather than part of ci.
 plugin-e2e:
 	cd example && $(GOLANGCI_LINT) custom
 	@cd example && { ../bin/custom-gcl run --output.text.print-issued-lines=false --show-stats=false ./... > ../bin/plugin-e2e.txt; status=$$?; \
 	  if [ $$status -ne 1 ]; then cat ../bin/plugin-e2e.txt; echo "custom-gcl exited $$status, want 1 (issues found)"; exit 1; fi; }
-	@diff -u example/want.txt bin/plugin-e2e.txt && cat bin/plugin-e2e.txt && echo "plugin-e2e: findings match example/want.txt"
+	@sort -o bin/plugin-e2e.txt bin/plugin-e2e.txt && sort example/want.txt | diff -u - bin/plugin-e2e.txt && cat bin/plugin-e2e.txt && echo "plugin-e2e: findings match example/want.txt"
 
 # release-check validates .goreleaser.yaml without building or publishing.
 release-check:
