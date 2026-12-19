@@ -11,8 +11,9 @@
 //	          once its own type's files pass LongLines,
 //	          <type>_<concern>.go is allowed too
 //	testname  a _test.go file named for no source file of its directory
-//	          and nothing it or the package under test declares, which
-//	          uses a declaration of the package's source files
+//	          and nothing it or the package under test declares, whose
+//	          name's words its tests' names do not hold, and which uses a
+//	          declaration of the package's source files
 //	typefile  a type with methods declared in a file not named for it
 //	filename  a non-test file named for nothing it declares
 //	grabbag   a file named util, helpers, common, misc, types, base, impl,
@@ -25,8 +26,9 @@
 //	          of more than TinyLines lines' bytes, a platform family's
 //	          portable base, a command's own file, a file with its own
 //	          test, one of a <prefix>_*.go family of one declaration each
-//	          or of a package kept a file per item, and a file of related
-//	          constants
+//	          or of a package kept a file per item, a file of related
+//	          constants, a fake, a file a //go:embed line names, and one
+//	          whose comment says why it is a file
 //	long      a non-test file over LongLines
 //
 // A file is named for a declaration when its name, lower-cased with its
@@ -37,6 +39,9 @@
 // is errors.go holding errors. Generated files (header.Generated), doc.go
 // and the packages of a fork of the standard library (header.Forked),
 // which keep upstream's layout, are exempt from every rule.
+//
+// No file name is offered to two files of a package (see offers), and none
+// is told to fold into a file that is itself told to go.
 //
 // Each rule reads one package pass: its files, and, for testname, the names
 // of the non-test .go files in its directory (read from the directory, so

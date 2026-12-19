@@ -25,11 +25,11 @@ type home struct {
 // result is false when f has no one home: several files use it, or only
 // other packages do.
 func (p *pkg) homeOf(f *file, stem string) (home, bool) {
-	if p.manyBuilds(f) {
+	if p.manyBuilds(f) || p.embedded(f.name) {
 		return home{}, false
 	}
 	fits := func(g *file) bool {
-		return g != f && !g.test && !g.exempt() && !g.platform() && f.lines+g.lines <= p.s.longLines()
+		return g != f && !g.test && !g.exempt() && !g.platform() && !p.embedded(g.name) && f.lines+g.lines <= p.s.longLines()
 	}
 	if typ, g := p.methodsOnly(f); g != nil {
 		return home{g, "the file that declares " + typ}, fits(g)
@@ -132,15 +132,12 @@ func (p *pkg) testHome(f *file) string {
 	behaviour := "or name it for the behaviour its tests share, in words their names use (retry_test.go for TestRetryAfterReset)"
 	switch {
 	case len(srcs) == 1:
-		for _, name := range []string{srcs[0] + "_test.go", srcs[0] + "_internal_test.go"} {
-			if strings.Contains(name, "_internal") && strings.HasSuffix(f.ast.Name.Name, "_test") {
-				break
-			}
-			if p.free(name) {
+		for _, name := range p.testFileNames(f, srcs[0]) {
+			if p.free(name) && p.offers.take(f, name) {
 				return "its tests use " + srcs[0] + ".go alone: rename it " + name + ", " + behaviour
 			}
 			if i := slices.IndexFunc(p.files, func(g *file) bool { return g.name == name }); i >= 0 &&
-				p.files[i].ast.Name.Name == f.ast.Name.Name && !p.files[i].platform() && !f.platform() {
+				p.files[i].ast.Name.Name == f.ast.Name.Name && !p.files[i].platform() && !f.platform() && p.offers.take(f, name) {
 				return "its tests use " + srcs[0] + ".go alone: fold them into " + name + ", " + behaviour
 			}
 		}
@@ -151,6 +148,19 @@ func (p *pkg) testHome(f *file) string {
 	}
 	return "name it for the file whose code it tests (foo_test.go, foo_internal_test.go), " + behaviour +
 		", or move each test to the test file of the source it is about"
+}
+
+// testFileNames are the names a test file of source src may take, in the
+// order to try them. An external test file beside the package's own test
+// files takes src_external_test.go alone: theirs are offered src_test.go.
+func (p *pkg) testFileNames(f *file, src string) []string {
+	switch {
+	case p.sharesDir(f):
+		return []string{src + "_external_test.go"}
+	case strings.HasSuffix(f.ast.Name.Name, "_test"):
+		return []string{src + "_test.go"}
+	}
+	return []string{src + "_test.go", src + "_internal_test.go"}
 }
 
 // maxSources is the most source files a message names.
@@ -213,17 +223,26 @@ func (p *pkg) testOnly(f *file) bool {
 // splitFix says where each function of f, a file of several concerns, goes,
 // naming up to four that one other file uses.
 func (p *pkg) splitFix(f *file) string {
-	var moves []string
+	var moves, full []string
 	for _, d := range f.ast.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok || fd.Recv != nil || len(moves) == maxSources {
 			continue
 		}
-		if g := p.callerFile(fd, f); g != "" {
-			moves = append(moves, fd.Name.Name+" to "+g)
+		g := p.callerFile(fd, f)
+		switch {
+		case g == nil:
+		case g.lines+f.lines > p.s.longLines():
+			full = append(full, g.name)
+		default:
+			moves = append(moves, fd.Name.Name+" to "+g.name)
 		}
 	}
-	if len(moves) == 0 {
+	switch {
+	case len(full) > 0 && len(moves) == 0:
+		return "split it by what its functions work on, a new file named for each; " + strings.Join(slices.Compact(full), ", ") +
+			", which uses them, has no room for them under " + strconv.Itoa(p.s.longLines()) + " lines"
+	case len(moves) == 0:
 		return "split it by what its functions work on, a file named for each, or rename it for that if it is one thing"
 	}
 	return "move each function only one file uses into that file (" + strings.Join(moves, ", ") +
@@ -233,11 +252,11 @@ func (p *pkg) splitFix(f *file) string {
 // grabBagFix says what to do with f, a non-test file with a grab-bag name.
 func (p *pkg) grabBagFix(f *file) string {
 	if p.testOnly(f) {
-		if name := f.stem + "_test.go"; p.free(name) {
+		if name := f.stem + "_test.go"; p.free(name) && p.offers.take(f, name) {
 			return "only the package's tests use it: rename it " + name + ", so that it is not built into the package"
 		}
 	}
-	if h, ok := p.homeOf(f, p.concernStem(f)); ok {
+	if h, ok := p.homeOf(f, p.concernStem(f)); ok && p.offers.take(f, h.f.name) {
 		return "fold it into " + h.f.name + ", " + h.why
 	}
 	if name := p.freeName(f, p.concernName(f)); name != "" {
@@ -333,7 +352,11 @@ func (p *pkg) tinyFix(f *file) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return "fold it into " + h.f.name + " (" + strconv.Itoa(h.f.lines) + " lines), " + h.why, true
+	note, ok := p.offers.fold(f, h.f, p.s.longLines())
+	if !ok {
+		return "its code belongs in " + h.f.name + ", " + h.why + ", but " + note + ": make that move first, then run this check again", true
+	}
+	return "fold it into " + h.f.name + " (" + strconv.Itoa(h.f.lines) + " lines), " + h.why + note, true
 }
 
 // emptyFix says what to do with f, a file that declares nothing. Renamed to
@@ -342,7 +365,7 @@ func (p *pkg) emptyFix(f *file) string {
 	switch {
 	case f.ast.Doc == nil:
 		return "it holds no code and no package doc: delete it, after moving any comment worth keeping to the code it is about"
-	case p.free("doc.go"):
+	case p.free("doc.go") && p.offers.take(f, "doc.go"):
 		return "it holds only the package doc: rename it doc.go"
 	}
 	return "it holds only a package doc, and the package has a doc.go: merge what it adds into doc.go and delete it"

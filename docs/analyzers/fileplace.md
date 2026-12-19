@@ -95,7 +95,14 @@ a stem spelling a run of the words of a name the test file itself
 declares, a test file named for the behaviour its tests exercise as
 `net/http`'s are (`retries_test.go` holding `TestResponseRetryHeader`,
 `acceptance_test.go` holding `TestAcceptanceReply`,
-`slot_commit_boundary_test.go` holding `slotCommitBoundaryConn`);
+`slot_commit_boundary_test.go` holding `slotCommitBoundaryConn`); a stem
+whose words are in the tests' names in any order, its kind (`_bench`,
+`_fuzz`) aside (`schema_trusted_bots_test.go` holding
+`TestSandboxMCPTrustedBotsSchema`), all but one of them when it has three
+or more; one with a word that is in the name of each of several tests
+(`claimer_contract_test.go` holding `TestClaimerTakesOpenRow` and its
+like); one whose first word is a prefix three test files share
+(`schema_*_test.go`) and half of whose other words are in the tests' names;
 the package's general test file, `<pkg>_test.go`, or one named for the
 directory, alone or with one of those suffixes, a plural's `s` aside
 (`sitematrix_integration_test.go` in package `sitesmatrix`); `<pkg>_<x>_test.go` only
@@ -181,7 +188,14 @@ type or a first word (`action_paths.go` holding the paths a setup step
 uses); one of three files or more that end in the same two parts
 (`accent_picker_input.go` beside `path_picker_input.go`); the file
 holding a command's `main`; `testing.go`, the
-seam other packages' tests use; a file holding only a `//go:generate` line
+seam other packages' tests use, and a file whose name ends in `_testing`,
+`_fake`, `_mock` or `_stub` (`wsl_fake.go`), kept apart from the code it
+stands in for; a file that a `//go:embed` line of the package names, whose
+text the program reads (and no file is told to fold into one); a file
+whose own comment says why it is one ("kept in a separate file so tests can
+replace it", "lives outside rowSource's files"); one method of a type kept
+a file per method (`dcs.go` holding `Terminal.handleDcs` beside `esc.go`
+and `osc.go`); a file holding only a `//go:generate` line
 or a `+kubebuilder` marker; a file embedding a file of its own name
 (`loader.go` for `loader.mjs`); and a file with no one home: two files or
 more use it, only other packages do, its type is in a generated file (a
@@ -253,6 +267,12 @@ of `foo_test`. When they use a few, move each test to the test file of the
 source it is about. When the tests share a behaviour rather than a file, name
 the file for that, in words the tests' names use.
 
+No name is offered to two files of a package: where several test files use
+one source, the first is offered `foo_test.go`, the next
+`foo_internal_test.go`, and the rest are told to take the name of their
+behaviour. A file of `foo_test` beside test files of `foo` is offered
+`foo_external_test.go`.
+
 ```text
 Before: extra_coverage_test.go, holding tests of parse.go
 After:  parse_test.go (or parse_internal_test.go)
@@ -269,7 +289,10 @@ its name says it is a part of (`label_command.go` for
 `label_command_parser.go`); the one file that uses it; the one file it is
 built on. It is never a generated file, a platform's or another package's. A
 file holding only the package doc becomes `doc.go`, or is merged into the one
-there is; one holding no code and no doc is deleted.
+there is; one holding no code and no doc is deleted. When several small
+files go into one, each message after the first names the file to fold before
+it; when the file named is itself to go, or would pass `long-lines`, the
+message says which move to make first.
 
 ```text
 Before: twice.go, 12 lines, one helper used by render.go
@@ -290,8 +313,9 @@ Do what the message says, which follows from who uses the file:
 - it has one home, as under `tiny`: fold it there (`escalate_impl.go` into
   `escalate.go`);
 - it is about one thing: rename it for that thing;
-- otherwise split it: a function one file uses goes into that file, and the
-  rest into files named for what they work on.
+- otherwise split it: a function one file uses goes into that file, unless
+  that takes it past `long-lines`, and the rest into files named for what
+  they work on.
 
 ```text
 Before: util.go, holding parseSort (used by query.go) and retryDelay (used by client.go)
