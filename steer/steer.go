@@ -3,23 +3,29 @@
 //
 //   - returns-any: a result of type any or interface{}, or a container of
 //     it, when what the function returns shows a better type: one concrete
-//     type, or its own any parameter unchanged (a type parameter). An
-//     interface method returning any is reported by its type alone, with a
-//     type parameter on the interface as the fix when two or more of the
-//     package's types implement it.
+//     type, or its own any parameter unchanged (a type parameter); nil only
+//     beside false: the value type. An interface method's, by what the
+//     package's implementations return: one type, or one each (generic).
 //   - returns-any-nil: such a result that is nil or one concrete type: *T,
-//     nil for none. Not when every call's result lands in an any (a
-//     parameter, field or variable), where a nil *T would not be nil.
+//     nil for none, or the pointer parameter it dereferences. Not when some
+//     call's result lands as one value in an any (a parameter, field,
+//     variable or result, or a side of == against one), where a nil *T
+//     would not be nil.
 //   - returns-any-shape: such a result built as a map under constant keys,
-//     or a slice of such maps, outside test files: a struct with json tags.
+//     or a slice of such maps, outside test files: a struct with json tags,
+//     or a Kubernetes kind's typed struct. Not when a call hands it to a
+//     slot of its own map type.
 //   - returns-any-pairs: a []any of constant string keys and values, slog's
 //     arguments: []slog.Attr.
 //   - returns-interface: an unexported interface with one implementation,
 //     whose methods return another interface, and which no code asserts to.
-//   - returns-one-concrete: an interface result where every return statement
-//     returns the same concrete type, and none returns nil for none.
+//   - returns-one-concrete: an interface result, not the standard
+//     library's, where every return statement returns the same concrete
+//     type, and none returns nil for none.
 //   - sole-implementation: a New* function returning an interface its own
-//     package declares and only one of its package-level types implements.
+//     package declares and only one of its package-level types implements,
+//     unless the package's API takes it, or, importable, returns or holds
+//     it elsewhere.
 //   - typed-nil: a local variable declared with no value (var e *MyErr)
 //     returned as an interface on a path that may leave it nil.
 //   - unguarded-recursion: a self- or mutually recursive group of functions
@@ -32,7 +38,8 @@
 //   - alias: any other such forwarder: a function calling another of the
 //     package's functions, or a method another method of its receiver, of
 //     an identical signature, with its parameters unchanged and in order.
-//     An exported one calling an unexported one is fixed by a rename.
+//     An exported one calling an unexported one is fixed by a rename,
+//     unless the unexported one has more than two other callers.
 //
 // The forwarder checks skip test files, func init, functions used as
 // values, interface methods, linkname, noinline and Deprecated:

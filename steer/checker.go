@@ -58,25 +58,32 @@ type checker struct {
 	// funcVars are the variables of func type used other than by a call,
 	// or whose call's results are returned; nil until read.
 	funcVars map[*types.Var]bool
-	// anySinks are the calls whose result lands in an any, conversions
-	// the concrete types converted to each package interface, assertions
-	// the types asserted to; each nil until read.
+	// anySinks are the calls whose result lands in an any, sqlArgs the
+	// arguments of database/sql, conversions the concrete types converted
+	// to each package interface, assertions the types asserted to; each
+	// nil until read.
 	anySinks    map[ast.Expr]bool
+	sqlArgs     map[ast.Expr]bool
 	conversions map[*types.Named][]types.Type
 	assertions  map[*types.Named]bool
 	// soles caches soleImpl's answer per interface.
 	soles map[*types.Named]types.Type
+	// decls are the package's function declarations; nil until read.
+	decls map[*types.Func]*ast.FuncDecl
 }
 
 // resultCtx is the function whose results the return checks read: its
 // label, type, body (nil for an interface method), its object (nil for a
-// literal), the interface declaring it when it is an interface method,
-// and its number of results.
+// literal), what its callers call (its object, or the variable a literal
+// is assigned to), its doc comment, the interface declaring it when it is
+// an interface method, and its number of results.
 type resultCtx struct {
 	site  string
 	ft    *ast.FuncType
 	body  *ast.BlockStmt
 	fn    *types.Func
+	obj   types.Object
+	doc   *ast.CommentGroup
 	owner *types.Named
 	n     int
 }
@@ -163,6 +170,15 @@ func (c *checker) results(ft *ast.FuncType, stack []ast.Node) {
 		}
 	}
 	rc := resultCtx{site: label(stack), ft: ft, body: body, fn: fn, n: ft.Results.NumFields()}
+	switch {
+	case decl != nil:
+		rc.doc = decl.Doc
+		if fn != nil {
+			rc.obj = fn
+		}
+	case body != nil:
+		rc.obj = c.litVar(stack)
+	}
 	if body == nil {
 		if !interfaceMethod(stack) {
 			return
@@ -193,7 +209,61 @@ func (c *checker) results(ft *ast.FuncType, stack []ast.Node) {
 	if decl != nil && c.soleImplementation(decl, iface) {
 		return
 	}
-	c.oneConcrete(rc.site, iface, decl, fn, body, ifacePos, rc.n)
+	c.oneConcrete(rc, iface, decl, ifacePos)
+}
+
+// litVar is the variable the func literal on top of stack (its type last)
+// is assigned to, or nil.
+func (c *checker) litVar(stack []ast.Node) types.Object {
+	if len(stack) < 3 {
+		return nil
+	}
+	lit, ok := stack[len(stack)-2].(*ast.FuncLit)
+	if !ok {
+		return nil
+	}
+	var lhs, rhs []ast.Expr
+	switch p := stack[len(stack)-3].(type) {
+	case *ast.AssignStmt:
+		lhs, rhs = p.Lhs, p.Rhs
+	case *ast.ValueSpec:
+		rhs = p.Values
+		for _, n := range p.Names {
+			lhs = append(lhs, n)
+		}
+	}
+	i := slices.Index(rhs, ast.Expr(lit))
+	if i < 0 || i >= len(lhs) {
+		return nil
+	}
+	id, ok := lhs[i].(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	if obj := c.pass.TypesInfo.Defs[id]; obj != nil {
+		return obj
+	}
+	return c.pass.TypesInfo.Uses[id]
+}
+
+// declOf is fn's declaration in the package, or nil.
+func (c *checker) declOf(fn *types.Func) *ast.FuncDecl {
+	if fn == nil {
+		return nil
+	}
+	if c.decls == nil {
+		c.decls = map[*types.Func]*ast.FuncDecl{}
+		for _, f := range c.pass.Files {
+			for _, d := range f.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok {
+					if obj, ok := c.pass.TypesInfo.Defs[fd.Name].(*types.Func); ok {
+						c.decls[obj] = fd
+					}
+				}
+			}
+		}
+	}
+	return c.decls[fn.Origin()]
 }
 
 // returnsNone reports whether a return statement of body hands back nil
@@ -250,14 +320,15 @@ func interfaceMethod(stack []ast.Node) bool {
 }
 
 // oneConcrete reports the interface result iface at pos when every return
-// statement of body returns one concrete type there. It leaves alone a
-// func type behind the interface (http.HandlerFunc adapting a func to
-// http.Handler); a function declared again in a file for another platform,
-// which returns another type there; and an exported function hiding an
-// unexported type behind an interface with other implementations, as
-// hash/crc32.New hides its digest behind hash.Hash32.
-func (c *checker) oneConcrete(site string, iface ast.Expr, d *ast.FuncDecl, fn *types.Func, body *ast.BlockStmt, pos, n int) {
-	t, ok := c.concreteReturns(body, pos, n)
+// statement of rc's body returns one concrete type there. It leaves alone
+// a func type behind it (http.HandlerFunc), a function declared again for
+// another platform, an exported function hiding an unexported type as
+// hash/crc32.New does, a standard library interface, a method an
+// interface the package sees names (WidthMethod for uv.Screen), a helper
+// returning what the interface's own method does ((tea.Model, tea.Cmd)),
+// and a constructor whose call fills a slice or map of the interface.
+func (c *checker) oneConcrete(rc resultCtx, iface ast.Expr, d *ast.FuncDecl, pos int) {
+	t, ok := c.concreteReturns(rc.body, pos, rc.n)
 	if !ok {
 		return
 	}
@@ -267,19 +338,58 @@ func (c *checker) oneConcrete(site string, iface ast.Expr, d *ast.FuncDecl, fn *
 	if d != nil && c.otherFiles().funcs[funcName(d)] {
 		return
 	}
-	named, _ := types.Unalias(c.pass.TypesInfo.TypeOf(iface)).(*types.Named)
+	it := c.pass.TypesInfo.TypeOf(iface)
+	named, _ := types.Unalias(it).(*types.Named)
+	fn := rc.fn
 	hidden := fn != nil && fn.Exported() && !exportedType(t)
-	if hidden && !c.hidesOne(named) {
+	switch {
+	case hidden && !c.hidesOne(named),
+		named != nil && named.Obj().Pkg() != c.pass.Pkg && standard(named.Obj().Pkg()),
+		d != nil && d.Recv != nil && fn != nil && c.namesMethod(fn),
+		fn != nil && updatesSelf(named, fn),
+		c.fedToCollection(rc.obj, it):
 		return
 	}
 	conc := types.TypeString(t, c.qualifier)
-	c.report(iface, OneConcrete, fmt.Sprintf(msgOneConcrete, site, types.ExprString(iface), conc, c.returnIt(t, hidden)))
+	c.report(iface, OneConcrete, fmt.Sprintf(msgOneConcrete, rc.site, types.ExprString(iface), conc, c.returnIt(t, hidden, named)))
+}
+
+// updatesSelf reports whether fn returns two or more results identical to
+// those of a method of named, an interface: (tea.Model, tea.Cmd) for
+// tea.Model's Update, whose implementations return such a helper's call.
+func updatesSelf(named *types.Named, fn *types.Func) bool {
+	if named == nil || fn.Signature().Results().Len() < 2 {
+		return false
+	}
+	it, ok := named.Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	for m := range it.Methods() {
+		if types.Identical(m.Signature().Results(), fn.Signature().Results()) {
+			return true
+		}
+	}
+	return false
+}
+
+// fedToCollection reports whether some call of obj is an element of a
+// slice, array or map of it.
+func (c *checker) fedToCollection(obj types.Object, it types.Type) bool {
+	fed := false
+	if obj != nil {
+		c.callFlows(obj, func(to types.Type, elem bool) {
+			fed = fed || elem && types.Identical(to, it)
+		})
+	}
+	return fed
 }
 
 // returnIt is the fix for returning t instead of an interface: return it,
 // or, from an exported function, export it first, as an exported function
-// returning an unexported type leaves callers unable to name it.
-func (c *checker) returnIt(t types.Type, export bool) string {
+// returning an unexported type leaves callers unable to name it. Where
+// the exported name is the interface's, iface, the type takes its place.
+func (c *checker) returnIt(t types.Type, export bool, iface *types.Named) string {
 	conc := types.TypeString(t, c.qualifier)
 	if !export {
 		return "return " + conc
@@ -295,10 +405,17 @@ func (c *checker) returnIt(t types.Type, export bool) string {
 	name := named.Obj().Name()
 	r, size := utf8.DecodeRuneInString(name)
 	exported := string(unicode.ToUpper(r)) + name[size:]
-	if c.pass.Pkg.Scope().Lookup(exported) != nil {
-		return fmt.Sprintf("export the unexported %s under a name of its own (%s is taken) and return it", name, exported)
+	scope := c.pass.Pkg.Scope()
+	taken := scope.Lookup(exported)
+	switch {
+	case taken == nil:
+		return fmt.Sprintf("export the unexported %s as %s and return %s%s", name, exported, ptr, exported)
+	case iface != nil && taken == iface.Obj():
+		return fmt.Sprintf("export the unexported %s as %s in place of the interface %s and return %s%s", name, exported, exported, ptr, exported)
+	case scope.Lookup("Default"+exported) == nil:
+		return fmt.Sprintf("export the unexported %s as Default%s (%s is taken) and return %sDefault%s", name, exported, exported, ptr, exported)
 	}
-	return fmt.Sprintf("export the unexported %s as %s and return %s%s", name, exported, ptr, exported)
+	return fmt.Sprintf("export the unexported %s under a name of its own (%s and Default%s are taken) and return it", name, exported, exported)
 }
 
 // hidesOne reports whether named is an interface of the package with one
@@ -718,9 +835,50 @@ func (c *checker) soleImplementation(d *ast.FuncDecl, iface ast.Expr) bool {
 	if !ok {
 		return false
 	}
+	if c.published(named, c.pass.TypesInfo.Defs[d.Name]) {
+		return true
+	}
 	s := types.TypeString(impl, c.qualifier)
-	c.report(iface, SoleImplementation, fmt.Sprintf(msgSoleImpl, d.Name.Name, named.Obj().Name(), s, c.returnIt(impl, !exportedType(impl))))
+	c.report(iface, SoleImplementation, fmt.Sprintf(msgSoleImpl, d.Name.Name, named.Obj().Name(), s, c.returnIt(impl, !exportedType(impl), named)))
 	return true
+}
+
+// published reports whether named, an interface of the package, is part
+// of its API beyond the constructor self: an exported function, method or
+// interface method of the package takes it (Scheduler.Schedule(j Job), so
+// NewJob adapts a func to it, as http.HandlerFunc does); or, in a package
+// other modules can import (no internal element, not main), another
+// exported function returns it or a field holds it (New and NewDefault
+// both returning Logger). Its importers program against the interface,
+// and returning the concrete type breaks them.
+func (c *checker) published(named *types.Named, self types.Object) bool {
+	p := c.pass.Pkg
+	importable := p.Name() != "main" && !slices.Contains(strings.Split(p.Path(), "/"), "internal")
+	holds := func(t *types.Tuple) bool {
+		for v := range t.Variables() {
+			if types.Identical(v.Type(), named) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, obj := range c.pass.TypesInfo.Defs {
+		if obj == nil || obj == self || c.inTestFile(obj) {
+			continue
+		}
+		switch o := obj.(type) {
+		case *types.Func:
+			sig := o.Signature()
+			if o.Exported() && (holds(sig.Params()) || importable && holds(sig.Results())) {
+				return true
+			}
+		case *types.Var:
+			if importable && o.IsField() && types.Identical(o.Type(), named) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // oneImplInterfaces reports, once at its name, each unexported interface

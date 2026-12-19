@@ -116,9 +116,9 @@ type config struct{}
 
 func (config) MarshalYAML() (any, error) { return map[string]any{"k": 1}, nil }
 
-// Source is the API: its implementations all return any because of it.
+// Source's one implementation returns an int: the interface can say so.
 type Source interface {
-	Next() any // want `returns-any: Source.Next returns any: every caller must type-assert`
+	Next() any // want `returns-any: Source.Next returns any, but every implementation here returns int: return int, so callers need no type assertion`
 }
 
 type ints struct{}
