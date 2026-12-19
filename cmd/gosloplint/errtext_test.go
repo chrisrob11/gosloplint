@@ -106,3 +106,19 @@ func TestErrtextErrors(t *testing.T) {
 		t.Errorf("-h = %d, stderr %q, want its usage", code, errOut)
 	}
 }
+
+// TestErrtextNamesTheSentinelToKeep: record imports storage and declares
+// storage's message again, so the one to keep is storage's, which record
+// can return with no new import. From prometheus's storage.ErrNotFound.
+func TestErrtextNamesTheSentinelToKeep(t *testing.T) {
+	t.Chdir(t.TempDir())
+	write(t, "go.mod", "module example.com/m\n\ngo 1.22\n")
+	write(t, "storage/storage.go", "package storage\n\nimport \"errors\"\n\nvar ErrNotFound = errors.New(\"series not found in storage\")\n")
+	write(t, "record/record.go", "package record\n\nimport (\n\t\"errors\"\n\n\t_ \"example.com/m/storage\"\n)\n\n"+
+		"var ErrNotFound = errors.New(\"series not found in storage\")\n")
+	want := `storage/storage.go:5:5: ErrNotFound has the message "series not found in storage" of example.com/m/record.ErrNotFound: errors.Is against one never matches the other; keep this one, whose package the other's already imports, and have the other package return or wrap it instead of declaring its own` + "\n" +
+		`record/record.go:9:5: ErrNotFound has the message "series not found in storage" of example.com/m/storage.ErrNotFound: errors.Is against one never matches the other; keep example.com/m/storage.ErrNotFound, whose package this one already imports, and return or wrap it here instead of declaring ErrNotFound` + "\n"
+	if code, out, errOut := errtextCmd("./..."); code != 1 || out != want {
+		t.Errorf("errtext ./... = %d, %q (stderr %q), want\n%s", code, out, errOut, want)
+	}
+}

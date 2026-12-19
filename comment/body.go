@@ -177,7 +177,7 @@ func bodyFix(fset *token.FileSet, f *ast.File, lists []stmtList, owned map[token
 		return fix{BodyDoc, fmt.Sprintf("it opens %s and explains the whole function: move what a caller needs into %[1]s's doc comment, "+
 			"and cut what narrates the lines below", o.decl.Name.Name)}, true
 	}
-	if rest := withoutDefers(next); guard(next[0]) || len(rest) == 1 && !loop(rest[0]) && nestedStmts(rest[0]) <= 2 {
+	if rest := withoutResult(withoutDefers(next)); guard(next[0]) || len(rest) == 1 && !loop(rest[0]) && nestedStmts(rest[0]) <= 2 {
 		return fix{BodyWhy, "it sits above one statement, where there is nothing to extract: trim it to the why of that statement, " +
 			"the constraint or invariant it keeps, and cut what narrates it"}, true
 	}
@@ -248,6 +248,20 @@ var commentWord = regexp.MustCompile(`[a-z]+(?:'s)?`)
 
 // orderWord matches a comment saying in what order statements run.
 var orderWord = regexp.MustCompile(`\b(?:first|before|after|order)\b`)
+
+// withoutResult drops from stmts a last return of what the statement
+// before it made (return sendOutcome(err), err): the comment above a call
+// and the return of its result is the why of one statement, with nothing
+// to extract.
+func withoutResult(stmts []ast.Stmt) []ast.Stmt {
+	if len(stmts) != 2 {
+		return stmts
+	}
+	if _, ok := stmts[1].(*ast.ReturnStmt); ok {
+		return stmts[:1]
+	}
+	return stmts
+}
 
 // nestedStmts counts the statements s holds, blocks aside: a guard
 // `if !ok { return }` holds one, `if err := f(); err != nil { return err }`

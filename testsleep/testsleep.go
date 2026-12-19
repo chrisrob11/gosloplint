@@ -114,7 +114,24 @@ const (
 	fakeMsg = FakeLatency + ": time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: " +
 		"when the delay is the scenario, run the test inside synctest.Test, where the sleep is instant and exact, " +
 		"or make the delay a field only the tests that need it set; when the fake only has to hold, block on %s"
+	holdMsg = FakeLatency + ": this handler sleeps past a timeout so the client gives up first: block on r.Context().Done() " +
+		"instead, which returns as soon as the client hangs up, so the test takes the timeout and no longer; synctest cannot " +
+		"help here, as it does not advance time past a goroutine blocked on a real socket"
 )
+
+// outlastsTimeout reports whether the sleep's duration names a timeout
+// (remoteScopesTimeout + 500*time.Millisecond, client.Timeout*2): a
+// handler made to outlast the client's deadline.
+func outlastsTimeout(call *ast.CallExpr) bool {
+	found := false
+	ast.Inspect(call.Args[0], func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && strings.Contains(strings.ToLower(id.Name), "timeout") {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
 
 func run(pass *analysis.Pass) (any, error) {
 	for _, file := range pass.Files {
@@ -156,9 +173,17 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		return
 	}
 	if fake, ok := fakeOf(info, stack); ok {
-		if !delayIsAField(pass, stack, call) {
+		switch {
+		case delayIsAField(pass, stack, call):
+		case strings.HasPrefix(fake, "r.Context()") && outlastsTimeout(call):
+			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: holdMsg})
+		default:
 			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: fmt.Sprintf(fakeMsg, fake)})
 		}
+		return
+	}
+	if namesDeadline(call) {
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: scenarioMsg})
 		return
 	}
 	if startedGoroutine(stack, call.Pos()) {
@@ -168,8 +193,18 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 	if remoteOnly(info, stack) {
 		return
 	}
-	if clockTick(info, stack, call) {
+	switch {
+	case deadlineBefore(info, stack, call.Pos()):
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: scenarioMsg})
+		return
+	case betweenStartAndStop(stack, call):
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Wait, Message: startStopMsg})
+		return
+	case clockTick(info, stack, call):
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Timestamp, Message: tickMsg})
+		return
+	case !inGoroutine(stack) && justOverASecond(info, call):
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Timestamp, Message: secondMsg})
 		return
 	}
 	pass.Report(analysis.Diagnostic{Pos: call.Pos(), Message: waitMsg})
@@ -513,15 +548,15 @@ func startedGoroutine(stack []ast.Node, sleep token.Pos) bool {
 	if fn == nil {
 		return false
 	}
-	found := false
+	lastGo := token.NoPos
 	ast.Inspect(fn, func(n ast.Node) bool {
 		if g, ok := n.(*ast.GoStmt); ok && g.Pos() < sleep {
-			found = true
+			lastGo = g.Pos()
 		}
 		_, lit := n.(*ast.FuncLit)
-		return !found && (!lit || n == fn)
+		return !lit || n == fn
 	})
-	return found
+	return lastGo.IsValid() && !joined(fn, lastGo, sleep)
 }
 
 func imports(file *ast.File, path string) bool {
@@ -777,6 +812,9 @@ func fakeOf(info *types.Info, stack []ast.Node) (string, bool) {
 		case *ast.FuncLit:
 			if takesHTTP(info, n.Type) {
 				return handler, true
+			}
+			if fakeHandler(info, stack, i, n) {
+				return "ctx.Done() or a channel the test closes", true
 			}
 		case *ast.FuncDecl:
 			if takesHTTP(info, n.Type) {

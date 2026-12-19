@@ -154,3 +154,26 @@ func refuseDowngrade(installed, wanted int) error {
 	installed = wanted
 	return nil
 }
+
+type mediaSend struct{ Kind, Title string }
+
+func sendMedia(m mediaSend) error { return nil }
+
+func outcome(err error) int { return 0 }
+
+// From multica: one call and the return of its result; the comment is the
+// why of that call, with nothing to extract.
+func deliver(kind, name string) (int, error) {
+	if kind == "" {
+		return 0, nil
+	}
+	// Video is the only kind with fields beyond the media id, and both are // want `body-why: comment in a function body is 4 lines, limit 3: it sits above one statement`
+	// required. The file's own name is what there is to say about it: the
+	// attachment row carries no caption and the agent's words are already
+	// in the message above.
+	err := sendMedia(mediaSend{
+		Kind:  kind,
+		Title: name,
+	})
+	return outcome(err), err
+}

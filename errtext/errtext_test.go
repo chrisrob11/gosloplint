@@ -2,6 +2,7 @@ package errtext_test
 
 import (
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,19 @@ import (
 
 func TestTextMatchesAreReported(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), errtext.Analyzer, "match", "bedrock", "awsclient")
+}
+
+// TestTextsAnErrorCarriesNameIt: an error type whose Error method spells
+// the text is matched with errors.As, a sentinel returned with it with
+// errors.Is, and a test for markup is no match of an error at all.
+func TestTextsAnErrorCarriesNameIt(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), errtext.Analyzer, "carried")
+}
+
+// TestAnotherModuleOfTheRepositoryBuildsItsText: a module replaced by a
+// directory is the repository's own, so its wording gets the builder fix.
+func TestAnotherModuleOfTheRepositoryBuildsItsText(t *testing.T) {
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "mod"), errtext.Analyzer, "./...")
 }
 
 func TestIdentityMatchesSearchesAndFormattersAreClean(t *testing.T) {

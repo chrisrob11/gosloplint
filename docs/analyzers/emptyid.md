@@ -167,7 +167,12 @@ the check. In a rate limiter (the function or its type is named for a
 limit, limiter, throttle, rate or bucket), do not flip the guard to
 `return false`: that locks out every request whose key is empty. Give the
 empty key one shared bucket instead, so those requests are limited
-together; the finding says so only for a limiter.
+together; the finding says so only for a limiter. A check given an
+`http.ResponseWriter` answers the client itself, so a bare `return false`
+would leave the request with no response: deny the empty value the way its
+other denials do, writing their status (the first `http.Status` of 400 or
+more in the function, `http.StatusForbidden` when none) before returning
+false.
 
 ```go
 // Before: a login with no key is never rate limited.

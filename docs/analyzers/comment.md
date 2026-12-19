@@ -63,7 +63,9 @@ Checks:
 - `body-why`: a long block with nothing below it to extract: inside a
   composite literal (a test table, a struct value) or another expression;
   opening a `t.Run` subtest, whose name already says what it checks; or
-  above one statement, a call with its `defer`, or a guard (an `if` with
+  above one statement, a call with its `defer`, a statement and the
+  `return` after it (`err = send(...)`, `return outcome(err), err`), or a
+  guard (an `if` with
   no `else` whose body ends in a `return` or a branch). It is trimmed to
   its why.
 
@@ -101,10 +103,18 @@ Checks:
   of its blocks over the `inline` limit, to move with the code they explain
   into a function whose doc comment carries the why.
 
+- `dead-code`: a comment over its limit that is mostly commented-out Go: a
+  run of three lines or more, half the comment or more, that parses as
+  statements, declarations or a composite literal's elements (`// {`,
+  `// 	name: "v=rand-steps",`), allowing up to three lines of prose before
+  or after it. It is code to delete, which git keeps, or to restore, not
+  prose to trim to its why, so it takes the place of the `length`,
+  `inline` or `body` finding the comment would get.
+
 Each finding carries its check as its category (`comment:length`,
 `comment:field`, `comment:inline`, `comment:body`, `comment:body-doc`,
 `comment:body-why`, `comment:body-history`, `comment:narrates`,
-`comment:narrates-test`, `comment:density`), which a baseline key and an
+`comment:narrates-test`, `comment:density`, `comment:dead-code`), which a baseline key and an
 ignore directive name. Before v0.12.0 field and inline findings were under
 `comment:length`, and before v0.13.0 the `body-*` and `narrates-test`
 findings were under `comment:body` and `comment:narrates`, so a baseline
@@ -127,7 +137,7 @@ Flags:
 
 - `-comment.disable` (default empty): comma-separated checks not to run,
   `length`, `field`, `inline`, `body`, `narrates`, `density`, `body-doc`,
-  `body-why`, `body-history` and `narrates-test`.
+  `body-why`, `body-history`, `narrates-test` and `dead-code`.
 - `-comment.package`, `-comment.file`, `-comment.type`, `-comment.func`,
   `-comment.field`, `-comment.value`, `-comment.inline` (default 0, meaning
   the limits above): the limit for each kind, in lines. `-comment.field` is
@@ -339,6 +349,24 @@ the reason the code is written as it is.
 
 // After
 // Read may return less than the entry, so copy exactly Size bytes.
+```
+
+### `dead-code`
+
+Delete the commented-out code: git keeps it, and the commit that drops it
+says where to find it. If it should run, restore it. Keep one line saying
+why a case is left out, if a reader needs it.
+
+```go
+// Before
+// We are not interested in float compression we're not changing it.
+// {
+// 	name: "v=rand-steps",
+// 	next: func(v float64, i int) float64 { return v + rFloats[i] - 50 },
+// },
+
+// After
+// Float compression is unchanged, so its cases are left out.
 ```
 
 ### `narrates`

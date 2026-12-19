@@ -30,10 +30,13 @@ const (
 	// NarratesTest is a run of numbered steps in a test, each stating a
 	// rule, to make subtests of. Disabling narrates disables it too.
 	NarratesTest = "narrates-test"
+	// DeadCode is a long comment that is mostly commented-out Go: code to
+	// delete, which git keeps, or to restore, not prose to trim.
+	DeadCode = "dead-code"
 )
 
 // Checks is every check.
-var Checks = []string{Length, Field, Inline, Body, Narrates, Density, BodyDoc, BodyWhy, BodyHistory, NarratesTest}
+var Checks = []string{Length, Field, Inline, Body, Narrates, Density, BodyDoc, BodyWhy, BodyHistory, NarratesTest, DeadCode}
 
 // parent is the check a case of it falls under.
 var parent = map[string]string{BodyDoc: Body, BodyWhy: Body, BodyHistory: Body, NarratesTest: Narrates}

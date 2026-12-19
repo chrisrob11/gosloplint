@@ -209,7 +209,7 @@ func TestBadSettings(t *testing.T) {
 		s    comment.Settings
 		want string
 	}{
-		{comment.Settings{Disable: []string{"lengths"}}, `disable[0]: unknown check "lengths" (known: length, field, inline, body, narrates, density, body-doc, body-why, body-history, narrates-test)`},
+		{comment.Settings{Disable: []string{"lengths"}}, `disable[0]: unknown check "lengths" (known: length, field, inline, body, narrates, density, body-doc, body-why, body-history, narrates-test, dead-code)`},
 		{comment.Settings{Limits: comment.Limits{Inline: -1}}, "limits.inline: -1 is negative"},
 		{comment.Settings{Density: 101}, "density: 101 is not a percentage from 1 to 100"},
 		{comment.Settings{Density: -1}, "density: -1 is not a percentage"},
@@ -268,4 +268,10 @@ type recorder []string
 
 func (r *recorder) Errorf(format string, args ...any) {
 	*r = append(*r, fmt.Sprintf(format, args...))
+}
+
+// TestCommentedOutCodeIsDeadCode: a long comment that is mostly Go is told
+// to go, git keeping it, not to be trimmed to its why.
+func TestCommentedOutCodeIsDeadCode(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), comment.Analyzer, "deadcode")
 }

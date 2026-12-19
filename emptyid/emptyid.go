@@ -205,6 +205,9 @@ func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
 		if fn.limiter() {
 			fix = fmt.Sprintf("check the empty %s like any other, so all calls with none share one bucket, "+
 				"or reject it where it is read so it never reaches %s", name, fn.name)
+		} else if status, ok := c.writesDenial(fn); ok {
+			fix = fmt.Sprintf("deny it as %s's other denials do, writing the response (%s) before it returns false, "+
+				"so the client hears why; or reject it where it is read so it never reaches %s", fn.name, status, fn.name)
 		}
 		msg = fmt.Sprintf("guard on empty %s exits silently by granting permission, so %s lets every call with no %s "+
 			"through unchecked: %s", name, fn.name, name, fix)
@@ -213,6 +216,38 @@ func (c *checker) report(pos token.Pos, check, name string, fn funcInfo) {
 			"the ID never learns the call did nothing: return an error, log it, or validate the ID at the caller and drop the guard", name, fn.name)
 	}
 	c.pass.Report(analysis.Diagnostic{Pos: pos, Category: check, Message: msg})
+}
+
+// writesDenial reports whether fn is given an http.ResponseWriter, and
+// the status its other denials write: the first http.Status constant of
+// 400 or more in its body, http.StatusForbidden when none. A denial that
+// returns false without writing leaves the client with no answer.
+func (c *checker) writesDenial(fn funcInfo) (string, bool) {
+	writer := false
+	for p := range fn.sig.Params().Variables() {
+		if n, ok := types.Unalias(p.Type()).(*types.Named); ok && n.Obj().Pkg() != nil &&
+			n.Obj().Pkg().Path() == "net/http" && n.Obj().Name() == "ResponseWriter" {
+			writer = true
+		}
+	}
+	if !writer || fn.body == nil {
+		return "", false
+	}
+	status := "http.StatusForbidden"
+	ast.Inspect(fn.body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok || status != "http.StatusForbidden" {
+			return status == "http.StatusForbidden"
+		}
+		k, ok := c.pass.TypesInfo.Uses[sel.Sel].(*types.Const)
+		if ok && k.Pkg() != nil && k.Pkg().Path() == "net/http" && strings.HasPrefix(k.Name(), "Status") {
+			if v, exact := constant.Int64Val(k.Val()); exact && v >= 400 {
+				status = "http." + k.Name()
+			}
+		}
+		return true
+	})
+	return status, true
 }
 
 // emptyGuard reports whether cond tests an identifier for emptiness, either

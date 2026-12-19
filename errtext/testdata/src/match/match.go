@@ -189,7 +189,7 @@ func expired(err error) bool {
 }
 
 func conflict(err error) bool {
-	return strings.HasPrefix(err.Error(), "write conflict on key") // want `package example.com/store builds this text`
+	return strings.HasPrefix(err.Error(), "write conflict on key") // want `store.ConflictError carries this text; match it with errors.As: var target \*store.ConflictError; errors.As\(err, &target\)`
 }
 
 var _ = store.Renew

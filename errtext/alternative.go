@@ -46,6 +46,8 @@ type env struct {
 	// module is the built texts of the other packages of its module, read
 	// from their facts when first needed.
 	module map[*types.Package][]string
+	// carriers are the carriers of the package and of its imports.
+	carriers []importedCarrier
 }
 
 // imported is an exported sentinel of an imported package.
@@ -64,11 +66,17 @@ func newEnv(pass *analysis.Pass) *env {
 		e.own[Normalize(s.Message)] = append(e.own[Normalize(s.Message)], s.Name)
 	}
 	exportMessages(pass, sentinels, e.built)
+	for _, c := range carriers(pass.Fset, pass.Files, pass.TypesInfo, false) {
+		e.carriers = append(e.carriers, importedCarrier{nil, c})
+	}
 	for _, p := range pass.Pkg.Imports() {
 		var m Messages
 		if pass.ImportPackageFact(p, &m) {
 			for _, s := range m.Sentinels {
 				e.imported = append(e.imported, imported{p, s})
+			}
+			for _, c := range m.Carriers {
+				e.carriers = append(e.carriers, importedCarrier{p, c})
 			}
 		}
 	}
@@ -149,8 +157,10 @@ func (e *env) carrier(text string) []string {
 }
 
 // builder names where the module builds text: "this package", or the one
-// other package of the module that does; "" when none or several do, as a
-// text several packages build says nothing of which error it is.
+// other package of the module, or of another module of the repository (a
+// main module, or one replaced by a directory), that does; "" when none or
+// several do, as a text several packages build says nothing of which error
+// it is.
 func (e *env) builder(text string) string {
 	text = fold(text)
 	has := func(built []string) bool {
@@ -163,7 +173,7 @@ func (e *env) builder(text string) string {
 		e.module = map[*types.Package][]string{}
 		mod := modulePath(e.pass)
 		for _, f := range e.pass.AllPackageFacts() {
-			if m, ok := f.Fact.(*Messages); ok && m.Module == mod && len(m.Built) > 0 && f.Package != e.pass.Pkg {
+			if m, ok := f.Fact.(*Messages); ok && (m.Module == mod || m.Local) && len(m.Built) > 0 && f.Package != e.pass.Pkg {
 				e.module[f.Package] = m.Built
 			}
 		}
