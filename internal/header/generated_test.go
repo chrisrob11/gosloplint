@@ -52,3 +52,19 @@ func TestForked(t *testing.T) {
 		}
 	}
 }
+
+func TestFromGo(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, src string
+		want            bool
+	}{
+		{"go authors header", "exec.go", "// Copyright 2011 The Go Authors. All rights reserved.\n\npackage template\n", true},
+		{"under go_templates", "tpl/internal/go_templates/texttemplate/hugo.go", "// Copyright 2024 The Hugo Authors.\n\npackage template\n", true},
+		{"credits borrowed code", "templatestore.go", "// Copyright 2025 The Hugo Authors.\n// Portions Copyright The Go Authors.\n\npackage tplimpl\n", false},
+		{"own file", "store.go", "// Copyright 2024 The Hugo Authors.\n\npackage tplimpl\n", false},
+	} {
+		if got := FromGo(parse(t, tc.src), tc.file); got != tc.want {
+			t.Errorf("%s: FromGo = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

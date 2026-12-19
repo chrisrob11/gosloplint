@@ -40,13 +40,12 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/chrisrob11/gosloplint/internal/header"
 	"github.com/chrisrob11/gosloplint/internal/listflag"
 	"github.com/chrisrob11/gosloplint/internal/reason"
 )
@@ -114,22 +113,11 @@ func run(pass *analysis.Pass, s Settings) {
 	}
 }
 
-// forked reports whether f forks the Go standard library: it sits under a
-// go_templates directory, or its header opens with the Go Authors'
-// copyright. It keeps upstream's comments, which are not the author's to
-// cut. A file of the project's own that credits borrowed code ("Portions
-// Copyright The Go Authors", "initially borrowed from the Go standard
-// library") is not a fork.
+// forked reports whether f is the Go standard library's code, whose
+// comments are upstream's, not the author's to cut.
 func forked(fset *token.FileSet, f *ast.File) bool {
-	name := filepath.ToSlash(fset.Position(f.Package).Filename)
-	if slices.Contains(strings.Split(name, "/"), "go_templates") {
-		return true
-	}
-	return len(f.Comments) > 0 && f.Comments[0].Pos() < f.Package && goAuthors.MatchString(f.Comments[0].Text())
+	return header.FromGo(f, fset.Position(f.Package).Filename)
 }
-
-// goAuthors matches a header opening with the Go Authors' copyright.
-var goAuthors = regexp.MustCompile(`^Copyright (?:\d{4}(?:-\d{4})? )?The Go Authors`)
 
 // length reports each block of f over its kind's limit, under the check
 // its fix belongs to; and, under length, each escape with no reason.

@@ -52,9 +52,7 @@ package narration
 import (
 	"go/ast"
 	"go/token"
-	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -111,17 +109,10 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 	return a
 }
 
-// forked reports whether f forks the Go standard library: it sits under a
-// go_templates directory, or its header opens with the Go Authors'
-// copyright. Its comments are upstream's, not its author's to change; a
-// file that credits borrowed code ("Portions Copyright The Go Authors") is
-// the project's own.
+// forked reports whether f is the Go standard library's code, whose
+// comments are upstream's, not its author's to change.
 func forked(fset *token.FileSet, f *ast.File) bool {
-	if slices.Contains(strings.Split(filepath.ToSlash(fset.Position(f.Package).Filename), "/"), "go_templates") {
-		return true
-	}
-	return len(f.Comments) > 0 && f.Comments[0].Pos() < f.Package && strings.HasPrefix(f.Comments[0].Text(), "Copyright") &&
-		strings.Contains(strings.SplitN(f.Comments[0].Text(), "\n", 2)[0], "The Go Authors")
+	return header.FromGo(f, fset.Position(f.Package).Filename)
 }
 
 // line is one line of a comment block's prose.

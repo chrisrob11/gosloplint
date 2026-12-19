@@ -2,7 +2,9 @@ package header
 
 import (
 	"go/ast"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -55,16 +57,18 @@ func Forked(pkgPath string, files []*ast.File) bool {
 	return 2*n >= len(files)
 }
 
-// goAuthors reports whether f carries the Go Authors' copyright above its
-// package clause.
-func goAuthors(f *ast.File) bool {
-	for _, cg := range f.Comments {
-		if cg.Pos() >= f.Package {
-			break
-		}
-		if strings.Contains(cg.Text(), "The Go Authors") {
-			return true
-		}
-	}
-	return false
+// FromGo reports whether f, at filename, is the Go standard library's code
+// kept in another module: it sits under a go_templates directory, as hugo's
+// fork does, or its header opens with the Go Authors' copyright. A file of
+// the project's own that credits borrowed code ("Portions Copyright The Go
+// Authors") is not.
+func FromGo(f *ast.File, filename string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(filename), "/"), "go_templates") || goAuthors(f)
 }
+
+// goAuthors reports whether f's header opens with the Go Authors' copyright.
+func goAuthors(f *ast.File) bool {
+	return len(f.Comments) > 0 && f.Comments[0].Pos() < f.Package && goAuthorsLine.MatchString(f.Comments[0].Text())
+}
+
+var goAuthorsLine = regexp.MustCompile(`^Copyright (?:\d{4}(?:-\d{4})? )?The Go Authors`)
