@@ -126,7 +126,7 @@ func TestExplainAnAnalyzer(t *testing.T) {
 	for _, want := range []string{
 		"testsleep: report time.Sleep in a test file\n" + Base + "docs/analyzers/testsleep.md#how-to-fix\n\n## How to fix\n",
 		"### `fake-latency`",
-		"\nChecks: fake-latency, poll, timestamp, wait. Run gosloplint explain testsleep:<check> for one.\n",
+		"\nChecks: fake-latency, poll, timestamp, wait, window. Run gosloplint explain testsleep:<check> for one.\n",
 		"\n## When an ignore is right\n",
 	} {
 		if !strings.Contains(out, want) {
