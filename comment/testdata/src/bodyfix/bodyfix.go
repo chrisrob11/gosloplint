@@ -111,7 +111,7 @@ func (u *upstream) fillHost()        { u.host = true }
 // From caddy: the comment opening an undocumented function explains only
 // the branch below it, so it is that branch's why, not the function's doc.
 func provision(u *upstream, dynamic bool) bool {
-	// create or get the host representation for this upstream; dynamic // want `body-why: comment in a function body is 4 lines, limit 3: it sits above lines too few, or too tied to the code around them, to be a function: trim it to their why, .*; what a caller of provision needs goes to its doc comment`
+	// create or get the host representation for this upstream; dynamic // want `body-why: comment in a function body is 4 lines, limit 3: it sits above one statement, where there is nothing to extract: trim it to the why of that statement`
 	// upstreams are tracked in a separate map with last-seen timestamps
 	// so their health state persists across requests without being
 	// reference-counted (and thus discarded between requests).

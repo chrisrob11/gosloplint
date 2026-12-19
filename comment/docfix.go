@@ -23,7 +23,7 @@ func docFix(pass *analysis.Pass, d docs, cg *ast.CommentGroup) string {
 			"and move the rest to the type's doc or to the members it is about"
 	case k == KindFile:
 		return "it is attached to no declaration; make what matters the doc comment of the declaration it explains, or the package doc, " +
-			"and cut the rest"
+			"move reference detail (a format, how another program behaves) to a doc page and link it, and cut the rest"
 	case k == KindInline:
 		return "cut what restates the lines beside it and keep only what the code cannot say, " +
 			"or move the explanation to the doc comment of the declaration it sits in"
@@ -33,10 +33,49 @@ func docFix(pass *analysis.Pass, d docs, cg *ast.CommentGroup) string {
 		return "keep what the package is for and where to start; move reference detail to a doc page and link it"
 	case k == KindType:
 		return typeFix(d.nodes[cg]) + ordered(cg)
-	case k == KindValue:
+	case k == KindValue && funcVar(pass, d.nodes[cg]) == nil:
 		return valueFix(d.nodes[cg]) + ordered(cg)
 	}
-	return funcFix(pass, d.nodes[cg]) + ordered(cg) + exampled(cg)
+	return funcFix(pass, d.nodes[cg], cg) + ordered(cg) + exampled(cg)
+}
+
+// funcVar is the name of the one variable n declares, when it holds a
+// function (var now = time.Now, a seam for tests), whose doc is a function's;
+// nil for any other value.
+func funcVar(pass *analysis.Pass, n ast.Node) *ast.Ident {
+	if g, ok := n.(*ast.GenDecl); ok && len(g.Specs) == 1 {
+		n = g.Specs[0]
+	}
+	vs, ok := n.(*ast.ValueSpec)
+	if !ok || len(vs.Names) != 1 {
+		return nil
+	}
+	obj := pass.TypesInfo.Defs[vs.Names[0]]
+	if obj == nil {
+		return nil
+	}
+	if _, ok := obj.Type().Underlying().(*types.Signature); !ok {
+		return nil
+	}
+	return vs.Names[0]
+}
+
+// errorName matches the name of an error value or an error type.
+var errorName = regexp.MustCompile(`\b(?:Err[A-Z]\w*|[A-Z]\w*Error)\b`)
+
+// contract is what to do with a doc that is all contract: no history to cut
+// and nothing to move. A list says each rule in a line of its own, and the
+// lines that open its items are not counted.
+func contract(cg *ast.CommentGroup) string {
+	errs := map[string]bool{}
+	for _, e := range errorName.FindAllString(cg.Text(), -1) {
+		errs[e] = true
+	}
+	out := "; if every line left is contract, make it a list, a line to a rule: the lines that open an item are not counted"
+	if len(errs) >= 3 {
+		out = "; what one error means goes to that error's doc, and a list here names them: the lines that open an item are not counted"
+	}
+	return out
 }
 
 // exampled is what to keep of a doc that shows how to call what it documents:
@@ -51,7 +90,7 @@ func exampled(cg *ast.CommentGroup) string {
 // funcFix is docFix for the doc of a function or an interface method: its
 // contract, in the terms its signature has. One that takes a testing type
 // has no contract but what it proves.
-func funcFix(pass *analysis.Pass, n ast.Node) string {
+func funcFix(pass *analysis.Pass, n ast.Node, cg *ast.CommentGroup) string {
 	var name *ast.Ident
 	method := false
 	switch n := n.(type) {
@@ -59,6 +98,8 @@ func funcFix(pass *analysis.Pass, n ast.Node) string {
 		name, method = n.Name, n.Recv != nil
 	case *ast.Field:
 		name, method = n.Names[0], true
+	default:
+		name = funcVar(pass, n)
 	}
 	var sig *types.Signature
 	if obj := pass.TypesInfo.Defs[name]; obj != nil {
@@ -92,7 +133,16 @@ func funcFix(pass *analysis.Pass, n ast.Node) string {
 	if method {
 		keep = append(keep, "whether it is safe for concurrent use")
 	}
-	return "trim it to the contract: " + strings.Join(keep, ", ") + "; " + cutFunc
+	return "trim it to the contract: " + strings.Join(keep, ", ") + "; " + cutFunc + contract(cg) + grouped(sig)
+}
+
+// grouped is where the docs of a long parameter list go.
+func grouped(sig *types.Signature) string {
+	const many = 6
+	if n := sig.Params().Len(); n >= many {
+		return fmt.Sprintf("; its %d parameters, where you can change every caller, fit a struct whose fields carry their own docs", n)
+	}
+	return ""
 }
 
 // cutFunc is what the doc of a function does not need.
@@ -113,15 +163,20 @@ func testFunc(name string) bool {
 // or a testing.TB.
 func takesTesting(sig *types.Signature) bool {
 	for v := range sig.Params().Variables() {
-		t := v.Type()
-		if p, ok := t.(*types.Pointer); ok {
-			t = p.Elem()
-		}
-		if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "testing" && n.Obj().Name() != "M" {
+		if testingType(v.Type()) {
 			return true
 		}
 	}
 	return false
+}
+
+// testingType reports whether t is a *testing.T, B or F, or a testing.TB.
+func testingType(t types.Type) bool {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := t.(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "testing" && n.Obj().Name() != "M"
 }
 
 // takesNil reports whether a parameter of sig may be nil: a pointer, a
@@ -156,6 +211,8 @@ func typeFix(n ast.Node) string {
 	case *ast.StructType:
 		return "say what a value of it is, the invariant its fields keep together and what its zero value does; " +
 			"move what is about one field to that field's doc" + cut
+	case *ast.FuncType:
+		return "say when a function of this type is called, what it is given and what it must return, and what a nil one means" + cut
 	case nil:
 		return "say what the types share, and move what is about one of them to that type's doc" + cut
 	}
@@ -202,23 +259,37 @@ func fieldFix(d docs, cg *ast.CommentGroup) string {
 			"say what to set, the default and what leaving it out means, and move how the controller acts on it to the code that does"
 	case bitwise.MatchString(text):
 		return "keep what each bit or value encodes, which only the field can say; move how it is computed or used to the code that does it"
-	case configDoc.MatchString(text), fd != nil && fd.Tag != nil && setByUser.MatchString(text):
+	case syntaxDoc.MatchString(text), tagged(fd) && configDoc.MatchString(text):
 		return "say what the field holds, its unit and what its zero value means; move user-facing configuration docs " +
-			"(syntax, examples, every accepted value) to the type's doc or a doc page and link it"
+			"(syntax, examples, every accepted value) to the type's doc or a doc page and link it" + generated(fd)
 	}
-	return "say what the field holds, its unit, what its zero value means and the rule a writer of it must keep; " +
-		"move how the code uses it to that code, and what it has in common with other fields to the type's doc"
+	return "say what the field holds, its unit, what its zero value means, and the rule a writer must keep or the case a reader gets wrong; " +
+		"move how the code uses it to that code, and what it has in common with other fields to the type's doc" + generated(fd)
 }
+
+// generated is what to do with the doc of a field a file or a request sets
+// where a program prints it: moved off the field, it is lost there.
+func generated(fd *ast.Field) string {
+	if !tagged(fd) {
+		return ""
+	}
+	return "; where a generator prints this comment as the field's reference (config docs, an API schema), keep on the field all that its " +
+		"user needs, and if that is over the limit, exempt it, naming the generator"
+}
+
+// tagged reports whether fd has a struct tag: a file, a request or a
+// database sets it by name.
+func tagged(fd *ast.Field) bool { return fd != nil && fd.Tag != nil }
 
 // bitwise matches the doc of a field that encodes: a bitmask, a packed value.
 var bitwise = regexp.MustCompile(`(?i)\bbit ?(?:mask|field|set|s)?\b|\bencod(?:es|ed|ing)\b|\bpacked\b`)
 
-// configDoc matches the doc of a field that teaches how to write its value.
-var configDoc = regexp.MustCompile(`(?i)\b(?:for example|examples?|e\.g|syntax|accept(?:s|ed)|valid values|supported values|yaml|toml)\b`)
+// syntaxDoc matches the doc of a field that teaches how to write its value.
+var syntaxDoc = regexp.MustCompile(`(?i)\b(?:syntax|accept(?:s|ed)|valid values|supported values|yaml|toml)\b`)
 
-// setByUser matches the doc of a field a user sets, once its tag says that a
+// configDoc matches the doc of a field a user sets, once its tag says that a
 // file holds it.
-var setByUser = regexp.MustCompile(`(?i)\b(?:defaults?|config(?:uration)?|format|flag)\b`)
+var configDoc = regexp.MustCompile(`(?i)\b(?:for example|examples?|e\.g|defaults?|config(?:uration)?|format|flag)\b`)
 
 // sharing are the names of the fields the doc of fd documents, when more
 // than one: those it names, of one field list or of the fields on the lines
@@ -265,6 +336,10 @@ func fused(pass *analysis.Pass, d docs, cg *ast.CommentGroup) string {
 	if own == "" || len(cg.List) < 2 {
 		return ""
 	}
+	if first, rest, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(cg.List[0].Text, "//")), " "); first != own &&
+		docVerb.MatchString(rest) && undocumented(pass, first) && !opensWith(cg, own) {
+		return fmt.Sprintf("it is the doc of %s, which has none: move it there, and give %s a doc of its own", first, own)
+	}
 	mine, theirs, other := 0, 0, ""
 	for i, c := range cg.List {
 		text := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
@@ -287,8 +362,20 @@ func fused(pass *analysis.Pass, d docs, cg *ast.CommentGroup) string {
 		"and keep here what starts at line %d, on %s", theirs, other, mine, own)
 }
 
+// opensWith reports whether a sentence of cg that opens a line opens with
+// name, as the doc of name does.
+func opensWith(cg *ast.CommentGroup, name string) bool {
+	for i, c := range cg.List {
+		word, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(c.Text, "//")), " ")
+		if word == name && (i == 0 || endsSentence(cg.List[i-1].Text)) {
+			return true
+		}
+	}
+	return false
+}
+
 // docVerb matches what follows the name a doc comment opens with.
-var docVerb = regexp.MustCompile(`^(?:is|are|was|has|[a-z]+s)\b`)
+var docVerb = regexp.MustCompile(`^(?:is|are|was|has|[a-z][a-z-]*s)\b`)
 
 // endsSentence reports whether a comment line closes a sentence or is blank.
 func endsSentence(text string) bool {

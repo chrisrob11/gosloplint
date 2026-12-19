@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // stepWord matches the opening of a comment that names a step: an ordinal
@@ -145,9 +146,11 @@ func steps(run []*ast.CommentGroup, l stmtList) [][]ast.Stmt {
 
 // dependence says why steps are one sequence, "" when each could be a
 // subtest: one reads a variable an earlier one declared, before setting it
-// itself; one changes the test's environment; or one asserts nothing.
+// itself, or one made before the steps that an earlier one may have changed
+// (see changes); one changes the test's environment; or one asserts nothing.
 func dependence(pass *analysis.Pass, steps [][]ast.Stmt) string {
 	declared := map[types.Object]bool{}
+	changed := map[types.Object]bool{}
 	for _, step := range steps {
 		if len(step) == 0 {
 			continue
@@ -162,9 +165,13 @@ func dependence(pass *analysis.Pass, steps [][]ast.Stmt) string {
 			return fmt.Sprintf("the one at line %d reads %s, which an earlier one made", at, r.reads)
 		case r.env != "":
 			return fmt.Sprintf("the one at line %d calls t.%s, which a subtest's end would undo", at, r.env)
+		case r.shares(step, changed) != "":
+			name := r.shares(step, changed)
+			return fmt.Sprintf("the one at line %d uses %s, which an earlier one may have changed", at, name)
 		case !r.asserts:
 			return fmt.Sprintf("the one at line %d checks nothing on its own", at)
 		}
+		r.changes(step, changed)
 		for _, st := range step {
 			ast.Inspect(st, func(n ast.Node) bool {
 				if id, ok := n.(*ast.Ident); ok && pass.TypesInfo.Defs[id] != nil {
@@ -220,6 +227,68 @@ func (r *stepReader) visit(n ast.Node) bool {
 		}
 	}
 	return true
+}
+
+// changes notes the variables step may change: those that share what they
+// hold, given to a call, or whose method is called, that returns nothing or
+// an error alone, as Apply(ctx, snapshot, patch) does.
+func (r *stepReader) changes(step []ast.Stmt, changed map[types.Object]bool) {
+	note := func(e ast.Expr) {
+		if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+			e = u.X
+		} else if t := r.pass.TypesInfo.TypeOf(e); t == nil || !carries(t) || types.IsInterface(t) || testingType(t) {
+			return
+		}
+		if v, ok := r.pass.TypesInfo.ObjectOf(root(e)).(*types.Var); ok {
+			changed[v] = true
+		}
+	}
+	for _, st := range step {
+		ast.Inspect(st, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || !r.acts(call) {
+				return true
+			}
+			for _, a := range call.Args {
+				note(a)
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && r.pass.TypesInfo.Selections[sel] != nil {
+				note(sel.X)
+			}
+			return true
+		})
+	}
+}
+
+// acts reports whether call returns nothing or an error alone, and is of no
+// assertion: it is made for what it does.
+func (r *stepReader) acts(call *ast.CallExpr) bool {
+	fn := typeutil.StaticCallee(r.pass.TypesInfo, call)
+	if fn == nil || asserting.MatchString(fn.Name()) || fn.Pkg() != nil && (fn.Pkg().Name() == "assert" || fn.Pkg().Name() == "require") {
+		return false
+	}
+	if takesTesting(fn.Signature()) || fn.Signature().Recv() != nil && testingType(fn.Signature().Recv().Type()) {
+		return false
+	}
+	res := fn.Signature().Results()
+	return res.Len() == 0 || res.Len() == 1 && types.Identical(res.At(0).Type(), errorType)
+}
+
+// shares is the name of a variable step uses that an earlier step changed,
+// and that step does not set anew; "" for none.
+func (r *stepReader) shares(step []ast.Stmt, changed map[types.Object]bool) string {
+	name := ""
+	for _, st := range step {
+		ast.Inspect(st, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && name == "" {
+				if obj := r.pass.TypesInfo.Uses[id]; obj != nil && changed[obj] && !r.set[obj] {
+					name = id.Name
+				}
+			}
+			return name == ""
+		})
+	}
+	return name
 }
 
 // trailing reports whether cg is a line comment after a statement of l.

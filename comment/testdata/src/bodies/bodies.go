@@ -67,7 +67,7 @@ func End() {
 // alone is too little for a function.
 func Remove(paths []string) (int, error) {
 	freed := 0
-	// The slow deletion happens after all retires, outside the lock, so // want `body-why: comment in a function body is 4 lines, limit 3: it sits above lines too few, or too tied to the code around them, to be a function: trim it to their why`
+	// The slow deletion happens after all retires, outside the lock, so // want `body-why: comment in a function body is 4 lines, limit 3: it sits above one statement, where there is nothing to extract: trim it to the why of that statement`
 	// hits never wait on it. A crash before it finishes leaves debris for
 	// the sweeper, as does a removal failure here: those bytes are not
 	// counted freed.
