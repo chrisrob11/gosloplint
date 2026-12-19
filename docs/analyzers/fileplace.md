@@ -268,6 +268,10 @@ in a `cluster_util.go` does, the message offers a name for it, the first
 type's or the word its functions share: rename the file (`peer.go`), and
 do not scatter it.
 
+The name is safe to take as it stands. A test file's keeps `_test.go`, so
+`go test` still runs it. No name is offered that a file of the directory
+already has, or that Go reads as a build constraint (`build_windows.go`).
+
 ```text
 Before: cluster_util.go, holding peerURLs and peerVersions
 After:  peer.go, the same code

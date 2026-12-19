@@ -239,6 +239,13 @@ func TestGrabBagNamesTheConcern(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{Disable: []string{"tiny"}}), "concern")
 }
 
+// TestGrabBagOffersNoNameThatBreaksTheBuild: a test file's new name keeps
+// _test.go, and no name is offered that a file already has or that Go reads
+// as a build constraint.
+func TestGrabBagOffersNoNameThatBreaksTheBuild(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), fileplace.New(fileplace.Settings{Disable: []string{"tiny", "testname"}}), "rename")
+}
+
 // TestARegistrationItsSiblingsShareIsNotTiny: an init.go registering a
 // namespace, beside sibling packages that each have one, keeps its file.
 func TestARegistrationItsSiblingsShareIsNotTiny(t *testing.T) {

@@ -1,9 +1,11 @@
 package fileplace
 
 import (
+	"errors"
 	"go/ast"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -798,12 +800,32 @@ func (p *pkg) grabBag() {
 			continue
 		}
 		msg := f.name + " has a grab-bag name: move each declaration into the file of the type it serves, then delete the file"
-		if name := f.concernName(); len(name) >= 3 && name != f.stem {
+		if name := p.freeName(f, f.concernName()); name != "" {
 			msg = f.name + " has a grab-bag name: if its declarations serve one concern, rename the file for it (" + name +
-				".go, say); otherwise move each declaration into the file of the type it serves, then delete the file"
+				", say); otherwise move each declaration into the file of the type it serves, then delete the file"
 		}
 		p.report(GrabBag, f, nil, msg)
 	}
+}
+
+// freeName is the file name that renames f for concern, or "" when the
+// rename would break something: a test keeps its _test.go, or go test stops
+// running it; a name the directory already has would overwrite that file;
+// and one ending in _test, a GOOS or a GOARCH would change which builds
+// hold the code.
+func (p *pkg) freeName(f *file, concern string) string {
+	if len(concern) < 3 || concern == f.stem || strings.HasSuffix(concern, "_test") || dropPlatform(concern) != concern {
+		return ""
+	}
+	name := concern + ".go"
+	if f.test {
+		name = concern + "_test.go"
+	}
+	dir := filepath.Dir(p.pass.Fset.Position(f.ast.Package).Filename)
+	if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return name
 }
 
 // namedConcern reports whether f, a non-test file, has a part besides its
