@@ -37,17 +37,29 @@ type arm struct {
 	body, clause, end token.Pos
 }
 
+// window is how many lines apart two markers may sit and still be read
+// together: markers hundreds of lines apart in one long function each
+// warn of their own hazard, and a reader sees one at a time.
+const window = 50
+
+// rowLines is the most lines a composite literal's element spans and still
+// counts as a row of a table: a longer one (a command literal holding a
+// thousand-line Run func) is code, and its markers count in its
+// declaration.
+const rowLines = 30
+
 // banner matches a marker line that states an API's stability, "NOTE:
 // This API is EXPERIMENTAL": a project convention, like Deprecated:, and
 // no warning a reader must weigh against the others.
 var banner = regexp.MustCompile(`(?i)\b(?:experimental|unstable)\b|\bsubject to change\b`)
 
-// warnsign reports each unit holding more than one warning marker, once,
-// at its second, naming every marker: the reader keeps the one whose
-// violation breaks something. A unit is the innermost of a declaration, a
-// spec, a field or method, a composite literal's element, else the block.
-// A block counts once, but a second marker in a paragraph counts again. A
-// stability banner is not counted, nor a note repeated on parallel arms.
+// warnsign reports each run of warning markers in one unit, each within
+// window lines of the one before, at its second marker, naming every
+// marker of the run. A unit is the innermost of a declaration, a spec, a
+// field or method, a short composite literal's element, else the block. A
+// block counts once, but a second marker in a paragraph counts again. Not
+// counted: a stability banner, a note repeated on parallel arms, and a
+// marker in a markdown table's row.
 func warnsign(pass *analysis.Pass, f *ast.File) {
 	marks := map[unit][]mark{}
 	var units []unit
@@ -55,13 +67,14 @@ func warnsign(pass *analysis.Pass, f *ast.File) {
 	for _, cg := range f.Comments {
 		u := rowOf(pass.Fset, rows, cg, unitOf(f, cg))
 		counted, inPara := false, 0
+		table := tableSep.MatchString(cg.Text())
 		for _, l := range prose(f, cg) {
 			if strings.TrimSpace(l.text) == "" {
 				inPara = 0
 				continue
 			}
 			m := marker(l.text)
-			if m == "" || banner.MatchString(l.text) {
+			if m == "" || banner.MatchString(l.text) || table && strings.Contains(l.text, "|") {
 				continue
 			}
 			if inPara++; counted && inPara == 1 {
@@ -78,21 +91,42 @@ func warnsign(pass *analysis.Pass, f *ast.File) {
 			marks[u] = append(marks[u], mk)
 		}
 	}
+	line := func(m mark) int { return pass.Fset.Position(m.pos).Line }
 	for _, u := range units {
-		ms := marks[u]
-		if len(ms) < 2 {
-			continue
+		for _, ms := range runs(marks[u], line) {
+			named := make([]string, len(ms))
+			for i, m := range ms {
+				named[i] = fmt.Sprintf("%q at line %d", m.text, line(m))
+			}
+			pass.Report(analysis.Diagnostic{Pos: ms[1].pos, Category: Warnsign,
+				Message: fmt.Sprintf("%s: %d warning markers in %s (%s): a marker on every comment marks none; keep one, on the comment "+
+					"whose violation breaks something (lost data, a deadlock, a leak), and make the others plain sentences that say what goes wrong",
+					Warnsign, len(ms), u.name, strings.Join(named, ", "))})
 		}
-		named := make([]string, len(ms))
-		for i, m := range ms {
-			named[i] = fmt.Sprintf("%q at line %d", m.text, pass.Fset.Position(m.pos).Line)
-		}
-		pass.Report(analysis.Diagnostic{Pos: ms[1].pos, Category: Warnsign,
-			Message: fmt.Sprintf("%s: %d warning markers in %s (%s): a marker on every comment marks none; keep one, on the comment "+
-				"whose violation breaks something (lost data, a deadlock, a leak), and make the others plain sentences that say what goes wrong",
-				Warnsign, len(ms), u.name, strings.Join(named, ", "))})
 	}
 }
+
+// runs splits ms, in source order, where two markers sit more than window
+// lines apart, and keeps the runs of two or more.
+func runs(ms []mark, line func(mark) int) [][]mark {
+	var out [][]mark
+	start := 0
+	for i := 1; i <= len(ms); i++ {
+		if i < len(ms) && line(ms[i])-line(ms[i-1]) <= window {
+			continue
+		}
+		if i-start >= 2 {
+			out = append(out, ms[start:i])
+		}
+		start = i
+	}
+	return out
+}
+
+// tableSep matches the line under a markdown table's header, "---|---" or
+// "| :--- | ---: |": a comment holding one is a table, and a pipe on a
+// line of it marks a cell.
+var tableSep = regexp.MustCompile(`(?m)^\s*\|?\s*:?-{3,}:?\s*\|`)
 
 // parallels reports whether m repeats o on another arm of the same switch:
 // one invariant stated on each arm it holds for, as "NOTE: always modify
@@ -152,6 +186,9 @@ func tableRows(fset *token.FileSet, f *ast.File) []unit {
 	ast.Inspect(f, func(n ast.Node) bool {
 		if lit, ok := n.(*ast.CompositeLit); ok {
 			for _, e := range lit.Elts {
+				if fset.Position(e.End()).Line-fset.Position(e.Pos()).Line > rowLines {
+					continue
+				}
 				out = append(out, unit{e.Pos(), e.End(), "a row at line " + strconv.Itoa(fset.Position(e.Pos()).Line)})
 			}
 		}

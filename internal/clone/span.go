@@ -16,11 +16,17 @@ type Span struct {
 	// more of one shape.
 	fn   token.Pos
 	list bool
-	// fd is the run's function declaration, stmts its statements, and at
-	// the index of the first in its block.
+	// fd is the run's function declaration, stmts its statements, at
+	// the index of the first in its block, and block that block's list.
 	fd    *ast.FuncDecl
 	stmts []ast.Stmt
 	at    int
+	block []ast.Stmt
+}
+
+// sameBlock reports whether s and t are runs of one statement list.
+func (s Span) sameBlock(t Span) bool {
+	return len(s.block) > 0 && len(t.block) > 0 && &s.block[0] == &t.block[0]
 }
 
 // lists reports whether s and t are lists of one function, such as the

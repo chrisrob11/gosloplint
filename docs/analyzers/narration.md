@@ -38,7 +38,8 @@ Checks:
   "Renamed from Pad in v0.144.0" tells a caller what to update, which is
   documentation, not narration.
 
-- `warnsign`: a second warning marker in one declaration. A marker is ⚠
+- `warnsign`: a second warning marker in one declaration, within 50 lines
+  of the one before it. A marker is ⚠
   anywhere on a line, or `WARNING:`, `IMPORTANT:`, `CRITICAL:`, `CAUTION:`,
   `NOTE:`, `NB:` (or `Warning:`, `Important:`, `Critical:`, `Caution:`,
   `Note:`, bold or not) opening one. One marker can say "a reader must not
@@ -57,15 +58,23 @@ Checks:
   `const ( ... )` or `var ( ... )`, with its doc and line comment (a comment
   between specs belongs to the group); one field of a struct type or one
   method of an interface type, with its doc and line comment, named
-  `Type.Field`; one element of a composite literal, a test table's row,
-  with the comments on its lines and the block directly above it. Each
+  `Type.Field`; one element of a composite literal of 30 lines or fewer,
+  a test table's row, with the comments on its lines and the block
+  directly above it (a longer element, such as a command literal holding a
+  long `Run` func, is code and counts in its declaration). Each
   documents a separate thing a reader looks up on its own, so a marker on
   each is not overuse. Otherwise a function body is one unit with its doc. A
   comment block outside every declaration is its own unit. One block counts
   once however many of its paragraphs open with a marker, as a long doc
   listing values with a note under some does; a second marker in the same
-  paragraph counts again. A single marker is never reported: `Note:` is
-  ordinary Go documentation.
+  paragraph counts again. Markers more than 50 lines apart are not read
+  together: in one long function each warns of its own hazard where it
+  applies, so a unit's markers are split into runs at such gaps and each
+  run of two or more is reported at its second marker. An icon in a row of
+  a markdown table (a line holding `|` in a comment with a `---|---` header
+  rule, as a type doc's table marking its debug-only rows with ⚠) is a table cell, not a
+  warning, and is not counted. A single marker is never reported: `Note:`
+  is ordinary Go documentation.
 
 - `restate`: a one-line doc comment that repeats its function's name:
   `// Name verbs ...`. The verb is the name's leading word in the third person

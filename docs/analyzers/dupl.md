@@ -42,8 +42,12 @@ file name, then line), naming the lines of the earlier one: `lines 31-48
 duplicate lines 8-25 of totals.go (Totals.Weekly)`. Each copy is reported
 once, against the earliest copy before it, so a run copied into twelve
 functions makes eleven findings, not one for every two of them. Each side's lines cover
-every run the pair shares, except that the two sides never overlap: within
-one function, a run that would widen one side into the other is left out.
+every run the pair shares in step: in the same two statement blocks, as
+far into each. A run of another block pairing with the same earlier copy
+(the third of three closures in one list, all copies of the first) is not
+in step, so it does not widen the first finding; the two sides stay the
+size of the copy. And the two sides never overlap: within one function, a
+run that would widen one side into the other is left out.
 
 How code is compared: each statement is reduced to the sequence of its
 syntax node kinds, keeping every operator, assignment and branch token, and

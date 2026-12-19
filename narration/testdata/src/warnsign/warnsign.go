@@ -172,6 +172,85 @@ func Append(h, fh bool, ph, hs, pf, fs []int) {
 	_, _, _, _ = ph, hs, pf, fs
 }
 
+// App is configured by placeholders. From caddy: the ⚠ icons mark rows of
+// a markdown table, one per debug-only placeholder, not warnings a reader
+// weighs against each other.
+//
+// Placeholder | Description
+// ------------|------------
+// `{http.request.body}` | the body (⚠ for debugging), which reading consumes
+// `{http.request.body_base64}` | the body, base64-encoded (⚠ for debugging)
+type App struct{}
+
+// Route has the same table, pipes at both ends.
+//
+// | Placeholder | Description |
+// | :--- | :--- |
+// | `{http.request.body}` | ⚠ the body, which reading consumes |
+// | `{http.request.tls.resumed}` | ⚠ debug only |
+type Route struct{}
+
+// Far warns twice, hundreds of lines apart in one long function. From
+// beads: each marker warns of its own hazard where it applies, read one at
+// a time.
+func Far(steps []func()) {
+	// WARNING: this opens the database at the resolved path, not the
+	// one in the current directory.
+	steps[0]()
+	steps[1]()
+	steps[2]()
+	steps[3]()
+	steps[4]()
+	steps[5]()
+	steps[6]()
+	steps[7]()
+	steps[8]()
+	steps[9]()
+	steps[10]()
+	steps[11]()
+	steps[12]()
+	steps[13]()
+	steps[14]()
+	steps[15]()
+	steps[16]()
+	steps[17]()
+	steps[18]()
+	steps[19]()
+	steps[20]()
+	steps[21]()
+	steps[22]()
+	steps[23]()
+	steps[24]()
+	steps[25]()
+	steps[26]()
+	steps[27]()
+	steps[28]()
+	steps[29]()
+	steps[30]()
+	steps[31]()
+	steps[32]()
+	steps[33]()
+	steps[34]()
+	steps[35]()
+	steps[36]()
+	steps[37]()
+	steps[38]()
+	steps[39]()
+	steps[40]()
+	steps[41]()
+	steps[42]()
+	steps[43]()
+	steps[44]()
+	steps[45]()
+	steps[46]()
+	steps[47]()
+	steps[48]()
+	steps[49]()
+	steps[50]()
+	// WARNING: this deletes the old data before the new is written.
+	steps[51]()
+}
+
 // Listen returns a listener. From caddy: a stability banner is a project
 // convention, not counted against the contract a caller must not miss.
 //

@@ -78,12 +78,12 @@ func (d *Detector) Add(f *ast.File) {
 }
 
 // Clones returns every clone among the files added, sorted by the later
-// occurrence's position. Each copy pairs once, with the copy earliest picks,
-// so N copies make N-1 clones. The pairs of one pair of declarations fold
-// into one clone, each side widened; within one declaration, a fold that
-// would make the sides overlap is left out, as it would name lines as
-// copies of themselves. A clone one function cannot share well is dropped
-// (see shareable).
+// occurrence's position, each copy paired once with the copy earliest
+// picks. The pairs of one pair of declarations fold into one clone, each
+// side widened by the runs of the same two blocks (the earlier by the
+// counterpart run, see counterpart); a run of another block is one more
+// copy (see Clone.more), never a widening. Sides never overlap, and a
+// clone one function cannot share well is dropped (see shareable).
 func (d *Detector) Clones() []Clone {
 	var pairs []Clone
 	for _, ws := range d.byHash {
@@ -108,18 +108,40 @@ func (d *Detector) Clones() []Clone {
 			out = append(out, c)
 			continue
 		}
+		if !c.A.sameBlock(out[k].A) || !c.B.sameBlock(out[k].B) {
+			out[k].addMore(c)
+			continue
+		}
 		if c.B.at-c.A.at == out[k].shift {
 			out[k].diff.add(d.fset, c.A, c.B)
+		} else if a, ok := d.counterpart(c.A, c.B.at-out[k].shift, len(c.B.stmts)); ok {
+			c.A = a
 		}
 		if a, b := out[k].A.widen(c.A), out[k].B.widen(c.B); !a.overlaps(b) {
 			out[k].A, out[k].B = a, b
 		}
 	}
 	out = slices.DeleteFunc(out, func(c Clone) bool { return !c.shareable() })
+	for i := range out {
+		out[i].settleMore()
+	}
 	slices.SortFunc(out, func(p, q Clone) int {
 		return cmp.Or(p.B.compare(q.B), p.A.compare(q.A))
 	})
 	return out
+}
+
+// counterpart is the run of n statements at index at of a's block, the
+// statements a run further into a list of one shape copies; false when the
+// block has no such run.
+func (d *Detector) counterpart(a Span, at, n int) (Span, bool) {
+	if at < 0 || at+n > len(a.block) || n == 0 {
+		return a, false
+	}
+	stmts := a.block[at : at+n]
+	a.Pos, a.at, a.stmts = stmts[0].Pos(), at, stmts
+	a.Start, a.End = d.fset.Position(stmts[0].Pos()).Line, d.fset.Position(stmts[n-1].End()).Line
+	return a, true
 }
 
 // earliest is the index in before, sorted by position, of the copy b is
@@ -181,7 +203,7 @@ func (d *Detector) windows(fd *ast.FuncDecl, decl string, list []ast.Stmt) {
 			span := Span{
 				File: start.Filename, Decl: decl, Pos: list[i].Pos(), Start: start.Line, End: d.fset.Position(list[j].End()).Line,
 				fn: fd.Pos(), list: j-i+1 >= minUniform && !slices.ContainsFunc(sums[i:j+1], func(s uint64) bool { return s != sums[i] }),
-				fd: fd, stmts: list[i : j+1], at: i,
+				fd: fd, stmts: list[i : j+1], at: i, block: list,
 			}
 			k := h.Sum64()
 			d.byHash[k] = append(d.byHash[k], span)
