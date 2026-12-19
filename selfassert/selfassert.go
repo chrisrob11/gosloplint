@@ -59,6 +59,19 @@ var Analyzer = &analysis.Analyzer{
 // fix is what every finding tells the author to do instead.
 const fix = "compare against the expected value, written out independently of the code under test"
 
+// noCode is the fix for two constants compared, which read nothing of the
+// code under test.
+const noCode = "neither side comes from the code under test, so there is no expected value to fix: call the code whose check this copies with that " +
+	"value and assert what it does, or delete the comparison"
+
+// fixFor is the fix for a comparison of x with itself.
+func fixFor(pass *analysis.Pass, x ast.Expr) string {
+	if pass.TypesInfo.Types[x].Value != nil {
+		return noCode
+	}
+	return fix
+}
+
 func run(pass *analysis.Pass) (any, error) {
 	for _, file := range pass.Files {
 		if !testapi.IsTestFile(pass.Fset, file) {
@@ -88,7 +101,7 @@ func checkAssert(pass *analysis.Pass, call *ast.CallExpr) {
 		return
 	}
 	if left := testapi.Render(pass.Fset, x); left != "" && left == testapi.Render(pass.Fset, y) && !varies(pass, x) {
-		pass.Reportf(call.Pos(), "%s compares %s to itself, so it passes whatever %s holds: %s", name, left, left, fix)
+		pass.Reportf(call.Pos(), "%s compares %s to itself, so it passes whatever %s holds: %s", name, left, left, fixFor(pass, x))
 	}
 }
 
@@ -100,7 +113,7 @@ func checkBinary(pass *analysis.Pass, bin *ast.BinaryExpr) {
 		return
 	}
 	if left := testapi.Render(pass.Fset, bin.X); left != "" && left == testapi.Render(pass.Fset, bin.Y) && !varies(pass, bin.X) {
-		pass.Reportf(bin.Pos(), "%s compares %s to itself, so it is %v whatever %s holds: %s", bin.Op, left, bin.Op == token.EQL, left, fix)
+		pass.Reportf(bin.Pos(), "%s compares %s to itself, so it is %v whatever %s holds: %s", bin.Op, left, bin.Op == token.EQL, left, fixFor(pass, bin.X))
 	}
 }
 

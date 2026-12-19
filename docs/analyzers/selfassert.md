@@ -78,6 +78,22 @@ got := familyOf("root", cfg)
 assert.Equal(t, "root/db/users", got["cq"])
 ```
 
+Two constants compared read nothing of the code under test, so there is no
+expected value to write: the test holds a copy of a check with a value
+filled in. Call the code that makes the check, or delete the comparison.
+
+```go
+// Before: a copy of setDataDir's guard, with "" for its value.
+if "" != "" && cfg.IsServerMode() {
+	t.Error("clearing data-dir should not be blocked")
+}
+
+// After
+if err := setDataDir(cfg, ""); err != nil {
+	t.Errorf("clearing data-dir: %v", err)
+}
+```
+
 When the check you meant is determinism or uniqueness, call the code under
 test on both sides; that is not reported.
 
