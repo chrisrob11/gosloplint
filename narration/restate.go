@@ -29,7 +29,7 @@ func restate(pass *analysis.Pass, f *ast.File) {
 			continue
 		}
 		text, ok := strings.CutPrefix(fn.Doc.List[0].Text, "// ")
-		if !ok || isDirective(fn.Doc.List[0].Text) || !restates(fn.Name.Name, text) {
+		if !ok || isDirective(fn.Doc.List[0].Text) || !restates(fn.Name.Name, text) || nothingToAdd(fn) {
 			continue
 		}
 		fix := "say what the name does not, or drop it"
@@ -43,6 +43,24 @@ func restate(pass *analysis.Pass, f *ast.File) {
 		pass.Report(analysis.Diagnostic{Pos: fn.Doc.Pos(), Category: Restate,
 			Message: Restate + `: the comment restates the name ` + fn.Name.Name + `: ` + fix})
 	}
+}
+
+// nothingToAdd reports whether fn is exported, takes and returns nothing and
+// is one statement: HideCursor hides the cursor. Go wants a doc on an
+// exported name, and the name is all there is to say.
+func nothingToAdd(fn *ast.FuncDecl) bool {
+	return fn.Name.IsExported() && fn.Type.Params.NumFields() == 0 && fn.Type.Results.NumFields() == 0 &&
+		fn.Body != nil && len(fn.Body.List) == 1 && simple(fn.Body.List[0])
+}
+
+// simple reports whether s is one call, assignment or the like, holding no
+// branch that could need saying.
+func simple(s ast.Stmt) bool {
+	switch s.(type) {
+	case *ast.ExprStmt, *ast.AssignStmt, *ast.IncDecStmt, *ast.SendStmt:
+		return true
+	}
+	return false
 }
 
 // testFunc reports whether name is that of a function go test runs.

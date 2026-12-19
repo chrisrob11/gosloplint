@@ -38,7 +38,7 @@ func history(pass *analysis.Pass, f *ast.File, phrases []*regexp.Regexp) {
 				if len(m) > 2 && m[2] >= 0 {
 					at = m[2]
 				}
-				if !versioned.MatchString(sentenceAt(match, at)) && !livesInState(match, m) {
+				if !versioned.MatchString(sentenceAt(match, at)) && !livesInState(match, m) && !parity(match, m) {
 					first = m
 					break
 				}
@@ -76,6 +76,17 @@ func livesInState(text string, m []int) bool {
 		rest = rest[:i]
 	}
 	return !codePlace.MatchString(rest)
+}
+
+// matching matches the words before an "original implementation" the code is
+// kept equal to.
+var matching = regexp.MustCompile(`(?i)\b(?:match(?:es|ing)?|mirrors?|mirroring|follow(?:s|ing)?|same as|like|parity with|equivalent to|port of|compatible with) the $`)
+
+// parity reports whether the match m of text names what the code is kept
+// equal to, "to match the original implementation" in a port: the reason it
+// is written so, not how it changed.
+func parity(text string, m []int) bool {
+	return strings.HasPrefix(strings.ToLower(text[m[0]:m[1]]), "original ") && matching.MatchString(text[:m[0]])
 }
 
 // joinProse joins the words of lines into one line, each line's words
@@ -127,6 +138,18 @@ func sentenceBounds(text string, at int) (int, int) {
 		}
 	}
 	return start, end
+}
+
+// sentenceAfter is the sentence after the one holding offset at, "" if none.
+func sentenceAfter(text string, at int) string {
+	_, end := sentenceBounds(text, at)
+	for end < len(text) && strings.ContainsRune(".!? ", rune(text[end])) {
+		end++
+	}
+	if end >= len(text) {
+		return ""
+	}
+	return sentenceAt(text, end)
 }
 
 // inBenchmark reports whether cg sits in a Benchmark function, where "the

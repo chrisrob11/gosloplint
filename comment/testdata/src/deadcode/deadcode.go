@@ -64,7 +64,7 @@ func repair() int {
 	total := 0
 	println("repair")
 
-	// The broken index used in this test was written by this script. // want `body: comment in a function body is 7 lines`
+	// The broken index used in this test was written by this script. // want `body-why: comment in a function body is 7 lines \(4 counted: blank lines, list openings, code and drawings are not\)`
 	//
 	// func main() {
 	// 	w := open("index")
@@ -75,12 +75,13 @@ func repair() int {
 	return total
 }
 
-// From larkcli: a list of the forms read is prose, though each line parses.
+// From larkcli: a list of the forms read is prose, though each line parses,
+// and a list is in no count.
 func forms() int {
 	total := 0
 	println("forms")
 
-	//   - "unknown flag: --tos" // want `body: comment in a function body is 4 lines`
+	//   - "unknown flag: --tos"
 	//   - "unknown flag: --bogus=val"
 	//   - "unknown shorthand flag: 'X' in -Xyz"
 	//   - "unknown shorthand flag: 'Y' (in -Xyz)"

@@ -2,7 +2,7 @@
 // is temporary, or guess at what it does.
 package hedge
 
-// Sign is a placeholder implementation. // want `hedge: "placeholder implementation" hedges: write the code the comment promises, or say what it does and why it stops there`
+// Sign is a placeholder implementation. // want `hedge: "placeholder implementation" hedges: say as plain fact what the code does, what it leaves out and what a caller meets there; the missing part is work of its own, not this fix`
 func Sign() {}
 
 // Walk keeps this simple

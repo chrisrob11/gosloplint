@@ -6,7 +6,7 @@ import "errors"
 
 // Sync narrates each step: every comment says what the next line does.
 func Sync(src, dst []int) int {
-	// Create the buffer // want `narrates: 4 comments in a row narrate each step \("Create the buffer // want .*", ...\): the code already says what each step does; delete them, keep a comment only where it says`
+	// Create the buffer // want `narrates: 4 comments in a row narrate each step \("Create the buffer // want .*", ...\): the code already says what each step does; delete them, keep a comment`
 	buf := make([]int, 0, len(src))
 	// Copy the source rows
 	buf = append(buf, src...)

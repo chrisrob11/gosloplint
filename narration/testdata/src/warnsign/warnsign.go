@@ -27,15 +27,15 @@ type T struct {
 	Limit int
 	// CAUTION: not safe for concurrent use.
 	mu int
-	// NOTE: zero is off.
+	// WARNING: zero is off.
 	//
-	// NOTE: one is on, in a paragraph of its own, so the block counts once.
+	// WARNING: one is on, in a paragraph of its own, so the block counts once.
 	Mode  int // ⚠ never two. // want `2 warning markers in T.Mode`
 	Inner struct {
 		// NOTE: the inner field is its own unit.
 		Deep int
-		// NOTE: and so is its sibling.
-		Deeper int // NOTE: but not its line comment. // want `2 warning markers in T.Inner.Deeper`
+		// WARNING: and so is its sibling.
+		Deeper int // ⚠ but not its line comment. // want `2 warning markers in T.Inner.Deeper`
 	}
 }
 
@@ -49,8 +49,8 @@ type Store interface {
 	// Caution: Put does not sync.
 	Put(int)
 	// Del removes a row.
-	// NOTE: Del is idempotent.
-	// NOTE: and slow. // want `2 warning markers in Store.Del`
+	// WARNING: Del is final.
+	// CAUTION: and slow. // want `2 warning markers in Store.Del`
 	Del()
 	// IMPORTANT: an embedded interface is a unit too.
 	fmt.Stringer
@@ -74,20 +74,20 @@ const (
 	a = 1
 	// NOTE: b follows a, its own unit.
 	b = 2
-	// NOTE: c is last.
-	c = 3 // NOTE: and marked twice. // want `2 warning markers in c `
+	// IMPORTANT: c is last.
+	c = 3 // ⚠ and marked twice. // want `2 warning markers in c `
 )
 
 // The group has a marker on its doc, apart from its specs.
 //
-// NOTE: these types are kept small.
+// WARNING: these types are kept small.
 type (
 	// U holds one marker.
 	//
 	// NOTE: U is a counter.
 	U int
 
-	// NOTE: a comment between specs belongs to the group. // want `2 warning markers in this type group`
+	// CAUTION: a comment between specs belongs to the group. // want `2 warning markers in this type group`
 
 	// V holds one too.
 	//
@@ -117,15 +117,24 @@ var cases = []struct{ in, want string }{
 	{"W{8}", "-{8}-"}, // NOTE: -[8] in text/template
 	// NOTE: a comment above a row belongs to that row.
 	{"X{9}", "-{9}-"},
-	// NOTE: a row may hold one note.
-	// NOTE: a second in the same paragraph counts. // want `2 warning markers in a row at line \d+`
+	// WARNING: a row may hold one warning.
+	// WARNING: a second in the same paragraph counts. // want `2 warning markers in a row at line \d+`
 	{"Y{1}", "-{1}-"},
 }
 
-// Notes has two notes in one paragraph: the second counts.
+// Notes has two plain notes, which drown no warning: ordinary Go prose.
 func Notes() {
 	// Note: id-token is left out; it has no read level.
-	// Note: projects is left out; it is an App-only scope. // want `2 warning markers in Notes`
+	// Note: projects is left out; it is an App-only scope.
+	_ = cases
+}
+
+// ManyNotes has three, and none of them warns of anything: no marker is
+// worth keeping.
+func ManyNotes() {
+	// NOTE: id-token is left out.
+	// NOTE: projects is left out. // want `3 warning markers in ManyNotes \(.*\): a marker on every comment marks none; drop the markers, keep as plain sentences those that say why, and cut those that recount a change`
+	// NOTE: the list was sorted.
 	_ = cases
 }
 
@@ -135,14 +144,14 @@ func None() {}
 
 var _, _, _ = a, b, c
 
-// Sling notes a detail first and warns of an ordering later. From
-// picoclaw: which to keep is the reader's call, on the comment whose
-// violation breaks something, so the finding picks none.
+// Sling warns of a detail first and of an ordering later. From picoclaw:
+// which to keep is the reader's call, on the comment whose violation breaks
+// something, so the finding picks none.
 func Sling(dead bool) bool {
-	// Note: a pinned bead counts as hooked.
+	// Warning: a pinned bead counts as hooked.
 	force := false
 	if dead {
-		// IMPORTANT: the stale-hook check must run before the idempotency // want `2 warning markers in Sling \("Note:" at line \d+, "IMPORTANT:" at line \d+\): .*keep one, on the comment whose violation breaks something`
+		// IMPORTANT: the stale-hook check must run before the idempotency // want `2 warning markers in Sling \("Warning:" at line \d+, "IMPORTANT:" at line \d+\): .*keep one, on the comment whose violation breaks something`
 		// check, so a dead agent with a matching target triggers a re-sling.
 		force = true
 	}
@@ -258,3 +267,11 @@ func Far(steps []func()) {
 // NOTE: close the returned listener twice, once to stop accepting and once
 // to free the packet conn.
 func Listen() {}
+
+// Patch notes a detail beside its one warning, which stands out still.
+//
+// WARNING: the caller must hold mu.
+func Patch() {
+	// Note: the row may be gone by now.
+	_ = cases
+}

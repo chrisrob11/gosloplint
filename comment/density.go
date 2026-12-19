@@ -59,10 +59,9 @@ func density(pass *analysis.Pass, ceiling, minLines, limit int) {
 }
 
 // densityFix says which comments in the bodies of fl's file to cut, which
-// to move and which to keep: one-line comments that narrate the next line
-// go; a block over limit lines moves, with the code it explains, into a
-// function whose doc comment carries it, as doc comments are in no count;
-// a short why stays. A comment after code on its line is in no count and
+// to trim and which to keep: one-line comments that narrate the next line
+// go; a block over limit lines is trimmed to its why, or moves with a block
+// of code into a function whose doc comment carries it; a short why stays. A comment after code on its line is in no count and
 // narrates nothing below: it is the why of its own line.
 func densityFix(fset *token.FileSet, fl fileLines, limit int) string {
 	f := fl.f
@@ -76,9 +75,9 @@ func densityFix(fset *token.FileSet, fl fileLines, limit int) string {
 		}
 		line := strconv.Itoa(fset.Position(cg.Pos()).Line)
 		switch {
-		case step(cg):
+		case step(cg) && !informs.MatchString(cg.Text()):
 			steps = append(steps, line)
-		case countedLines(fset, cg) > limit:
+		case sizeOf(fset, cg, limit).counted > limit:
 			long = append(long, line)
 		}
 	}
@@ -87,8 +86,8 @@ func densityFix(fset *token.FileSet, fl fileLines, limit int) string {
 		out = append(out, fmt.Sprintf("cut the %d comments that narrate the next line (%s)", len(steps), lines(steps)))
 	}
 	if len(long) > 0 {
-		out = append(out, fmt.Sprintf("move each of the %d blocks over %d lines (%s), with the code it explains, into a function "+
-			"whose doc comment carries the why, as doc comments are in no count", len(long), limit, lines(long)))
+		out = append(out, fmt.Sprintf("trim each of the %d blocks over %d lines (%s) to its why, or, where it explains a block of code that makes "+
+			"a function, move the two together, its doc comment carrying the why, as doc comments are in no count", len(long), limit, lines(long)))
 	}
 	out = append(out, "cut comments that restate the code or recount history, and keep short ones that say why "+
 		"(a constraint, an invariant, a security reason)")

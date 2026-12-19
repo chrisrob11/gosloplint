@@ -139,14 +139,16 @@ func (f *file) hasTests() bool {
 	})
 }
 
-// oneDecl reports whether the file declares one thing besides its imports:
-// one function, or one var or const.
+// oneDecl reports whether the file declares one thing besides its imports
+// and the init that registers it: one function, or one var or const.
 func (f *file) oneDecl() bool {
 	n := 0
 	for _, d := range f.ast.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
-			n++
+			if d.Recv != nil || d.Name.Name != "init" {
+				n++
+			}
 		case *ast.GenDecl:
 			if d.Tok != token.IMPORT {
 				n += len(d.Specs)
@@ -174,35 +176,6 @@ func (f *file) typeCount() int {
 		}
 	}
 	return n
-}
-
-// concernName is a name for the concern of a file named for none: its
-// first type's, in snake case, else the word its functions' names share,
-// two or more of them, longest first; "" if neither.
-func (f *file) concernName() string {
-	count := map[string]int{}
-	for _, d := range f.ast.Decls {
-		switch d := d.(type) {
-		case *ast.GenDecl:
-			if d.Tok == token.TYPE && len(d.Specs) > 0 {
-				return snake(d.Specs[0].(*ast.TypeSpec).Name.Name)
-			}
-		case *ast.FuncDecl:
-			if d.Recv == nil {
-				for _, w := range lowerWords(d.Name.Name) {
-					count[w]++
-				}
-			}
-		}
-	}
-	best := ""
-	for w, n := range count {
-		if n >= 2 && len(w) > 3 && !slices.Contains(genericWords, w) &&
-			(len(w) > len(best) || len(w) == len(best) && w < best) {
-			best = w
-		}
-	}
-	return best
 }
 
 // genericWords say what a function does, not what it does it to: no
