@@ -91,24 +91,88 @@ func propagated(pass *analysis.Pass, stack []ast.Node) bool {
 }
 
 // errorReturned reports whether the function around the call atop stack
-// returns the call's error: in a return statement, or after err != nil.
+// returns the call's error: in a return statement, after err != nil, or in a
+// field of a local it returns (r.Err = cmd.Run()).
 func errorReturned(pass *analysis.Pass, stack []ast.Node) bool {
+	if !yieldsError(pass, stack[len(stack)-1].(*ast.CallExpr)) {
+		return laterReturned(pass, stack)
+	}
 	n := len(stack)
-	call := stack[n-1].(*ast.CallExpr)
-	if n < 3 || !yieldsError(pass, call) {
+	if n < 3 {
 		return false
 	}
 	switch p := stack[n-2].(type) {
 	case *ast.ReturnStmt:
 		return true
 	case *ast.AssignStmt:
-		id, ok := p.Lhs[len(p.Lhs)-1].(*ast.Ident)
-		if !ok || len(p.Rhs) != 1 || id.Name == "_" {
+		if len(p.Rhs) != 1 {
 			return false
 		}
-		return returnsAfter(pass, stack[n-3], p, pass.TypesInfo.ObjectOf(id))
+		switch l := p.Lhs[len(p.Lhs)-1].(type) {
+		case *ast.Ident:
+			return l.Name != "_" && returnsAfter(pass, stack[n-3], p, pass.TypesInfo.ObjectOf(l))
+		case *ast.SelectorExpr:
+			id, ok := l.X.(*ast.Ident)
+			fn := innermostFunc(stack)
+			return ok && fn >= 0 && returnsVar(pass, stack[fn], pass.TypesInfo.ObjectOf(id))
+		}
 	}
 	return false
+}
+
+// laterReturned reports whether the error of the call atop stack comes from
+// what it returns, as a *sql.Row's does from Scan and an *exec.Cmd's from
+// Run, and the function returns it: in a call chained to it, or in each
+// call of a method of the local it is assigned to, Close aside.
+func laterReturned(pass *analysis.Pass, stack []ast.Node) bool {
+	n := len(stack)
+	if n >= 3 {
+		sel, ok := stack[n-2].(*ast.SelectorExpr)
+		outer, isCall := stack[n-3].(*ast.CallExpr)
+		if ok && isCall && outer.Fun == ast.Expr(sel) {
+			return errorReturned(pass, stack[:n-2])
+		}
+	}
+	v := assignedTo(pass, stack)
+	fn := innermostFunc(stack)
+	if v == nil || fn < 0 {
+		return false
+	}
+	returned, lost := 0, 0
+	at := slices.Clone(stack[:fn])
+	ast.Inspect(stack[fn], func(n ast.Node) bool {
+		if n == nil {
+			at = at[:len(at)-1]
+			return false
+		}
+		at = append(at, n)
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !yieldsError(pass, call) || calleeName(call) == "Close" {
+			return true
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok || !mentions(pass, sel.X, v) {
+			return true
+		}
+		if errorReturned(pass, at) {
+			returned++
+		} else {
+			lost++
+		}
+		return true
+	})
+	return returned > 0 && lost == 0
+}
+
+// returnsError reports whether the function around the node atop stack has
+// an error for its last result.
+func returnsError(pass *analysis.Pass, stack []ast.Node) bool {
+	fn := innermostFunc(stack)
+	if fn < 0 {
+		return false
+	}
+	res := funcType(stack[fn]).Results
+	return res != nil && isError(pass.TypesInfo.TypeOf(res.List[len(res.List)-1].Type))
 }
 
 // yieldsError reports whether the last result of call is an error.
@@ -128,15 +192,19 @@ func isError(t types.Type) bool {
 }
 
 // returnsAfter reports whether err, which assign sets, is returned by the
-// if statement assign opens, or by the next statement of its block.
+// if statement assign opens, or by the next statement of its block, past an
+// if that only logs it.
 func returnsAfter(pass *analysis.Pass, around ast.Node, assign *ast.AssignStmt, err types.Object) bool {
 	next := around
 	if block, ok := around.(*ast.BlockStmt); ok {
-		i := slices.Index(block.List, ast.Stmt(assign))
-		if i < 0 || i+1 == len(block.List) {
+		i := slices.Index(block.List, ast.Stmt(assign)) + 1
+		if i > 0 && i+1 < len(block.List) && logsOnly(pass, block.List[i], err) {
+			i++
+		}
+		if i == 0 || i == len(block.List) {
 			return false
 		}
-		next = block.List[i+1]
+		next = block.List[i]
 	}
 	if ifs, ok := next.(*ast.IfStmt); ok {
 		if !mentions(pass, ifs.Cond, err) {
@@ -153,6 +221,26 @@ func returnsAfter(pass *analysis.Pass, around ast.Node, assign *ast.AssignStmt, 
 		return !found && !lit
 	})
 	return found
+}
+
+// logsOnly reports whether s is an if testing err that neither leaves nor
+// sets err: what comes after it still sees err.
+func logsOnly(pass *analysis.Pass, s ast.Stmt, err types.Object) bool {
+	ifs, ok := s.(*ast.IfStmt)
+	if !ok || ifs.Else != nil || !mentions(pass, ifs.Cond, err) {
+		return false
+	}
+	only := true
+	ast.Inspect(ifs.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ReturnStmt, *ast.BranchStmt:
+			only = false
+		case *ast.AssignStmt:
+			only = only && !slices.ContainsFunc(x.Lhs, func(l ast.Expr) bool { return mentions(pass, l, err) })
+		}
+		return only
+	})
+	return only
 }
 
 // mentions reports whether n uses v.

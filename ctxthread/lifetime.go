@@ -77,8 +77,8 @@ func outlives(pass *analysis.Pass, stack []ast.Node) string {
 
 // handedOn reports whether the function literal at stack[i] is handed on
 // to run later rather than run in place: an argument of a call, the
-// function of a go statement, or assigned to a local the function then
-// passes as an argument.
+// function of a go statement, put in a field, a map or a composite literal,
+// or assigned to a local the function then passes as an argument.
 func handedOn(pass *analysis.Pass, stack []ast.Node, i int) bool {
 	if i < 1 {
 		return false
@@ -91,7 +91,15 @@ func handedOn(pass *analysis.Pass, stack []ast.Node, i int) bool {
 		}
 		_, isGo := stack[max(i-2, 0)].(*ast.GoStmt)
 		return p.Fun == lit && isGo
+	case *ast.KeyValueExpr, *ast.CompositeLit:
+		return true
 	case *ast.AssignStmt:
+		if j := slices.Index(p.Rhs, lit); j >= 0 && j < len(p.Lhs) {
+			switch p.Lhs[j].(type) {
+			case *ast.SelectorExpr, *ast.IndexExpr:
+				return true
+			}
+		}
 		return localDoes(pass, stack, i, p, passedOn)
 	}
 	return false

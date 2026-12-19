@@ -58,7 +58,7 @@ func bridgeConn(br *bufio.Reader) {
 	if err != nil {
 		return
 	}
-	_ = query(context.Background(), req.Host) // want `background: .* add ctx as the first parameter of bridgeConn, pass it here, and have each caller pass the one it has\. A goroutine runs bridgeConn and may outlive the code that starts it: pass it there the context of the server or component that ends it, or context.WithoutCancel\(ctx\), never a request's own$`
+	_ = query(context.Background(), req.Host) // want `background: .* add ctx as the first parameter of bridgeConn, have each caller pass the one it has, and use context.WithoutCancel\(ctx\) here, .* bridgeConn does not return the error of a cancelled call, so a cancel of ctx itself would pass for a real answer\. A goroutine runs bridgeConn: pass ctx itself only where it is the context of the server that ends that goroutine, never a request's$`
 }
 
 func acceptLoop(conns <-chan *bufio.Reader) {

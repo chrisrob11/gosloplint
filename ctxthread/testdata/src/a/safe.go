@@ -289,7 +289,7 @@ func requestContext(r *http.Request) context.Context {
 // A command waits for what it starts: a signal should cancel it.
 func benchmark(cmd *cobra.Command, args []string) error {
 	apply := func() error {
-		return query(context.Background(), "put") // want `background-cobra: context.Background inside a cobra command: use cmd.Context\(\), the context the root command was run with, so a signal cancels the work \(run the root with ExecuteContext and signal.NotifyContext\); for work that must finish even after the caller gives up \(saving state, undoing a step\), pass context.WithoutCancel\(cmd.Context\(\)\) instead\. That context is nil until`
+		return query(context.Background(), "put") // want `background-cobra: context.Background inside a cobra command: use cmd.Context\(\), the context the root command was run with\. Under a plain Execute that is context.Background, so nothing else changes; for work that must finish .*, pass context.WithoutCancel\(cmd.Context\(\)\) instead\. Run the root with signal.NotifyContext and ExecuteContext only once every long-running command stops when its context ends: NotifyContext keeps Ctrl-C from ending the process by itself\. That context is nil until`
 	}
 	return retry(apply)
 }

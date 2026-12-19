@@ -25,6 +25,8 @@ type maker struct {
 	name string
 	// why says why the work must not end with the caller's context, or is "".
 	why string
+	// late is whether a caller runs the work once its context may have ended.
+	late bool
 }
 
 // backgroundCase returns the check and message for call, a
@@ -51,7 +53,7 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 			"First have every caller, tests included, pass one (context.TODO() where none is at hand), then delete the fallback: " +
 			"deleted while a caller still passes nil, it becomes a panic"
 	}
-	if fieldReported(pass, stack, st.fieldReported) || bridged(pass, stack) {
+	if fillsField(pass, stack, st.fieldReported) || fillsField(pass, stack, st.placeholders) || bridged(pass, stack) {
 		return "", ""
 	}
 	if decl, ok := stack[fn].(*ast.FuncDecl); ok {
@@ -179,7 +181,7 @@ func (m *maker) inScope(ctx string) (check, msg string) {
 		return BackgroundInScope, msg + ", " + m.why + ": use " + m.detached(ctx, m.why) + ", so the work is not cut short when " + ctx + " ends"
 	case propagated(m.pass, m.stack):
 		return BackgroundInScope, msg + ": pass " + ctx + ", so that cancelling it stops the call and comes back as the error this function returns" +
-			m.unless(ctx) + m.pausing(ctx)
+			m.unless(ctx, mustFinish) + m.pausing(ctx)
 	}
 	keep := "use context.WithoutCancel(" + ctx + "), which keeps its values and trace and, like " + m.name + ", is never cancelled"
 	if !m.has("go1.21") {
@@ -191,14 +193,15 @@ func (m *maker) inScope(ctx string) (check, msg string) {
 
 // cobra is the case of a call in a cobra command, whose parameter is v.
 func (m *maker) cobra(v string) (check, msg string) {
-	const unrun = ". That context is nil until the root command is executed: a test that calls this function directly must pass a command " +
-		"it gave one with SetContext, never nil"
-	const root = ", the context the root command was run with, so a signal cancels the work (run the root with ExecuteContext and signal.NotifyContext)"
+	const unrun = ". That context is nil until the root command is executed: a test that calls this function directly must give its command one with SetContext"
+	const root = ", the context the root command was run with. Under a plain Execute that is context.Background, so nothing else changes"
+	const signals = ". Run the root with signal.NotifyContext and ExecuteContext only once every long-running command stops when its context ends: " +
+		"NotifyContext keeps Ctrl-C from ending the process by itself"
 	ctx := v + ".Context()"
 	switch m.why {
 	case "":
 	case whyCallback, whyReturned, whyKept:
-		return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + root + m.unless(ctx) + unrun
+		return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + root + m.unless(ctx, mustFinish) + signals + unrun
 	default:
 		if !m.has("go1.21") {
 			return "", ""
@@ -206,7 +209,7 @@ func (m *maker) cobra(v string) (check, msg string) {
 		return BackgroundCobra, m.name + " inside a cobra command, " + m.why + ": use " + m.detached(ctx, m.why) +
 			", so the work is not cut short when a signal cancels the command" + unrun
 	}
-	return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + root + m.pausing(ctx) + unrun
+	return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + root + m.pausing(ctx) + signals + unrun
 }
 
 // test is the case of a call in a test or a test helper, whose testing
@@ -258,22 +261,52 @@ func (m *maker) fromCaller(decl *ast.FuncDecl) (check, msg string) {
 	if decl != nil && exportedAPI(m.pass, decl) {
 		take += " (if code outside this module calls " + f + ", add a variant that takes ctx instead and mark " + f + " Deprecated:)"
 	}
-	if m.why != "" {
+	rest := m.ripple(f, obj) + m.unused(f, obj)
+	why := m.why
+	if fn, ok := obj.(*types.Func); ok && why == "" {
+		if by := m.st.late(m.pass, fn); by != "" {
+			m.late, why = true, "and "+by
+		}
+	}
+	if why != "" {
 		if !m.has("go1.21") {
 			return "", ""
 		}
-		return Background, m.name + " creates a context from nothing, " + m.why + ": " + take + " and use " + m.detached("ctx", m.why) +
-			". Do not use ctx itself here: the work would be cut short when the caller's context ends"
+		return Background, m.name + " creates a context from nothing, " + why + ": " + take + " and use " + m.detached("ctx", why) +
+			". Do not use ctx itself here: the work would be cut short when the caller's context ends" + rest
 	}
-	return Background, m.name + " creates a context from nothing, so no caller can cancel or bound this work: " + take +
-		", pass it here, and have each caller pass the one it has" + m.handing(f, obj) + m.pausing("ctx") + m.unused(f, obj)
+	msg = m.name + " creates a context from nothing, so no caller can cancel or bound this work: " + take + ", "
+	const each = "have each caller pass the one it has"
+	switch calls := consumers(m.pass, m.stack, map[types.Object]bool{}); {
+	case len(calls) == 0:
+		return Background, msg + "pass it here, and " + each + m.handing(f, obj, mustOutlive) + rest
+	case propagated(m.pass, m.stack), sleepingLoop(m.pass, m.stack) && returnsError(m.pass, m.stack):
+		return Background, msg + "pass it here, and " + each + m.handing(f, obj, mustFinish) + m.pausing("ctx") + rest
+	}
+	return Background, msg + each + ", and " + m.unreported(f, obj) + rest
+}
+
+// unreported is what to pass here when f, the function obj, does not return
+// the error of a call cut short: ctx itself would turn a caller's cancel
+// into a wrong answer, or lose a write with no sign.
+func (m *maker) unreported(f string, obj types.Object) string {
+	if !m.has("go1.21") {
+		return "pass it here once " + f + " returns the error of a cancelled call: now it does not, so a cancel would pass for a real answer. " +
+			"Until then keep " + m.name + " and say why in a comment"
+	}
+	out := "use context.WithoutCancel(ctx) here, which like " + m.name + " is never cancelled but keeps the caller's values and trace. " +
+		f + " does not return the error of a cancelled call, so a cancel of ctx itself would pass for a real answer"
+	if m.st.runs.gone[obj] {
+		return out + ". A goroutine runs " + f + ": pass ctx itself only where it is the context of the server that ends that goroutine, never a request's"
+	}
+	return out + ": to let callers stop this work, return that error first"
 }
 
 // handing says which context the callers of obj, the function f, are to
 // pass. One started with go may outlive its caller, so not that caller's own.
-func (m *maker) handing(f string, obj types.Object) string {
+func (m *maker) handing(f string, obj types.Object, when string) string {
 	if !m.st.runs.gone[obj] {
-		return m.unless("ctx")
+		return m.unless("ctx", when)
 	}
 	out := ". A goroutine runs " + f + " and may outlive the code that starts it: pass it there the context of the server or component that ends it"
 	if m.has("go1.21") {
@@ -300,22 +333,25 @@ func (m *maker) has(since string) bool { return goHas(m.pass, m.call.Pos(), sinc
 // the reason why, and what else that work needs.
 func (m *maker) detached(ctx, why string) string {
 	out := "context.WithoutCancel(" + ctx + ")"
-	switch why {
-	case whyFailed, whyEnded, whyDeferred, whyUndo, whyShutdown:
-		if !bounded(m.pass, m.stack) {
-			out += " under a context.WithTimeout"
-		}
+	if ends := []string{whyFailed, whyEnded, whyDeferred, whyUndo, whyShutdown}; (m.late || slices.Contains(ends, why)) && !bounded(m.pass, m.stack) {
+		out += " under a context.WithTimeout"
 	}
 	return out + ", which keeps its values and trace but not its cancellation"
 }
 
+// When to pass the detached context and not ctx, for unless.
+const (
+	mustFinish  = "for work that must finish even after the caller gives up or the server stops (saving state, applying a log entry, undoing a step)"
+	mustOutlive = "where what is given this context lives on after the caller's ends (a server, a cached client)"
+)
+
 // unless offers the detached context beside a message that says to pass
 // ctx.
-func (m *maker) unless(ctx string) string {
+func (m *maker) unless(ctx, when string) string {
 	if !m.has("go1.21") {
 		return ""
 	}
-	return "; for work that must finish even after the caller gives up (saving state, undoing a step), pass context.WithoutCancel(" + ctx + ") instead"
+	return "; " + when + ", pass context.WithoutCancel(" + ctx + ") instead"
 }
 
 // pausing is what a loop around the call needs once ctx can end: a
@@ -381,19 +417,18 @@ func isParam(pass *analysis.Pass, stack []ast.Node, x ast.Expr) bool {
 	return false
 }
 
-// fieldReported reports whether the call atop stack is the value a struct
-// literal or an assignment gives a field that struct-field already
-// reports: one finding, at the field, says it.
-func fieldReported(pass *analysis.Pass, stack []ast.Node, reported map[*types.Var]bool) bool {
+// fillsField reports whether the call atop stack is the value a struct
+// literal gives one of fields.
+func fillsField(pass *analysis.Pass, stack []ast.Node, fields map[*types.Var]bool) bool {
 	n := len(stack)
-	if n < 3 || len(reported) == 0 {
+	if n < 3 || len(fields) == 0 {
 		return false
 	}
 	call := stack[n-1].(ast.Expr)
 	parent := stack[n-2]
 	if kv, ok := parent.(*ast.KeyValueExpr); ok {
 		v, _ := pass.TypesInfo.Uses[kv.Key.(*ast.Ident)].(*types.Var)
-		return v != nil && reported[v]
+		return v != nil && fields[v]
 	}
 	if lit, ok := parent.(*ast.CompositeLit); ok {
 		st, ok := types.Unalias(pass.TypesInfo.TypeOf(lit)).Underlying().(*types.Struct)
@@ -402,7 +437,7 @@ func fieldReported(pass *analysis.Pass, stack []ast.Node, reported map[*types.Va
 		}
 		i := slices.Index(lit.Elts, call)
 		field, _ := fieldOf(pass, st, i, call)
-		return field != nil && reported[field]
+		return field != nil && fields[field]
 	}
 	return false
 }

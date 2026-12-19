@@ -12,7 +12,7 @@ func query(ctx context.Context, q string) error { return ctx.Err() }
 
 // Nothing in scope to thread: the plain case.
 func load(q string) error {
-	return query(context.Background(), q) // want `background: context.Background creates a context from nothing, so no caller can cancel or bound this work: add ctx as the first parameter of load, pass it here, and have each caller pass the one it has; for work that must finish even after the caller gives up \(saving state, undoing a step\), pass context.WithoutCancel\(ctx\) instead\. Nothing in this package calls load: if nothing else in the module does, delete it instead$`
+	return query(context.Background(), q) // want `background: context.Background creates a context from nothing, so no caller can cancel or bound this work: add ctx as the first parameter of load, pass it here, and have each caller pass the one it has; for work that must finish even after the caller gives up or the server stops \(saving state, applying a log entry, undoing a step\), pass context.WithoutCancel\(ctx\) instead\. Nothing in this package calls load: if nothing else in the module does, delete it instead$`
 }
 
 // The variable a call initialises is not in scope at the call.
@@ -106,7 +106,7 @@ func ListContext(ctx context.Context, q string) error { return query(ctx, q) }
 // A cobra command carries the context the root was run with.
 var root = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return query(context.Background(), args[0]) // want `background-cobra: context.Background inside a cobra command: use cmd.Context\(\), .*\. That context is nil until the root command is executed: a test that calls this function directly must pass a command it gave one with SetContext, never nil`
+		return query(context.Background(), args[0]) // want `background-cobra: context.Background inside a cobra command: use cmd.Context\(\), .*\. That context is nil until the root command is executed: a test that calls this function directly must give its command one with SetContext$`
 	},
 }
 

@@ -46,7 +46,9 @@ Reported, each under the check (the finding's category, the word after
     `Deprecated:` paragraph;
   - `background-cobra` in a function with a `*cobra.Command` parameter,
     pointing to `context.WithoutCancel(cmd.Context())` for deferred
-    cleanup and telemetry;
+    cleanup and telemetry. `cmd.Context()` alone changes nothing under a
+    plain `Execute`; the message ties the signal handling that would make
+    Ctrl-C cancel it to every long-running command watching its context;
   - `background-test` in a function with a `testing.TB`, `*testing.T`,
     `*testing.B` or `*testing.F` parameter (a helper in a testutil package).
     Below Go 1.24, which has no `t.Context()`, it names
@@ -56,9 +58,20 @@ Reported, each under the check (the finding's category, the word after
   - `background` otherwise. It says to take `ctx` as the first parameter
     only where the signature is free, and to derive
     `context.WithoutCancel(ctx)` from it where the work must not end with
-    the caller's context, as above (a goroutine, cleanup). Where an
+    the caller's context, as above (a goroutine, cleanup), or where a
+    caller runs the function deferred, or once a context has ended (in a
+    `case <-ctx.Done()`), which the message names. `ctx` itself is offered
+    only where the function returns the error of every call the context
+    goes to. Otherwise a cancel would pass for an answer (a false, an empty
+    list, a cached failure), so the message offers
+    `context.WithoutCancel(ctx)` and says to return that error first. Where
+    a file this build leaves out (`_windows.go`, a build tag) declares or
+    calls the function, or a type assertion tests for an interface that
+    lists it, the message names that file or interface: no compile error of
+    this build would. Where an
     interface of another module sets the method's signature
-    (`io.Writer`'s `Write`), the function is handed on as a func value
+    (`io.Writer`'s `Write`, or an unexported interface the type is passed
+    as), the function is handed on as a func value
     (not a test seam, `var probe = probeTCP`, whose type follows the
     function's), or every caller is such a function, it says to bound the
     call or to run it under a context its owner keeps. Where the package only
@@ -167,6 +180,8 @@ library write:
   the context is detached on purpose after;
 - the `context.Background()` that fills a field `struct-field` reports:
   one finding, at the field, says it;
+- a `context.Background()` a constructor puts in a field that a method
+  later sets from its own `ctx` (`Start(ctx)`): a placeholder until then;
 - `context.WithValue` with a key another module declares (an SDK's
   documented auth key): a setter around the one call adds nothing;
 - a key typed `any` or another interface: it was forwarded from a caller,
@@ -236,6 +251,56 @@ func runGitOutput(ctx context.Context, dir string, args ...string) (string, erro
 	return run(ctx, dir, args...)
 }
 ```
+
+Check first what the function does with the error of a cancelled call. If it
+returns it, pass `ctx`. If it turns it into an answer, a caller that gives up
+would get a wrong one, perhaps cached for everyone else. Take `ctx` for its
+values and trace only, or return the error and then pass `ctx`:
+
+```go
+// Before
+func (c *Client) Installed() bool {
+	_, err := run(context.Background(), "jj", "version")
+	return err == nil
+}
+
+// After: still never cancelled, as before, and now traced.
+func (c *Client) Installed(ctx context.Context) bool {
+	_, err := run(context.WithoutCancel(ctx), "jj", "version")
+	return err == nil
+}
+
+// After: or let callers stop it, and tell a cancel from a no.
+func (c *Client) Installed(ctx context.Context) (bool, error) {
+	_, err := run(ctx, "jj", "version")
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return err == nil, nil
+}
+```
+
+Work that runs once the context has ended needs a context that has not, with
+a limit of its own:
+
+```go
+// Before
+case <-ctx.Done():
+	s.flush() // uses context.Background()
+
+// After
+case <-ctx.Done():
+	s.flush(ctx)
+
+func (s *Server) flush(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	...
+}
+```
+
+When the message names a file this build leaves out, change it in the same
+edit and check it with that build: `GOOS=windows go vet ./...`.
 
 In a goroutine the work outlives the call, and in a request handler the
 caller's context ends as soon as the handler returns. Take `ctx` for its
@@ -458,13 +523,20 @@ func (d *DB) InsertLog(level, tag, text string) (int64, error) {
 
 ### `background-cobra`
 
-`cmd.Context()` is the context the root command was
-run with. Run the root with `ExecuteContext(signal.NotifyContext(...))` and
-Ctrl-C cancels every command's work; with a plain `Execute` it is
-`context.Background()` still, so make both changes. `cmd.Context()` is nil until the root
-command is executed, so a test that calls the function directly must pass a
-command it gave a context (`cmd := &cobra.Command{};
-cmd.SetContext(t.Context())`), never a nil command.
+`cmd.Context()` is the context the root command was run with. Under a plain
+`Execute` that is `context.Background()`, so using it changes nothing else
+and is safe on its own.
+
+To have Ctrl-C cancel it, run the root with `ExecuteContext` and the context
+of `signal.NotifyContext`. That is a separate change to the whole program:
+`NotifyContext` keeps Ctrl-C from ending the process by itself, so make it
+only once every long-running command stops when its context ends. One that
+does not could then only be killed.
+
+`cmd.Context()` is nil until the root command is executed, so a test that
+calls the function directly must pass a command it gave a context
+(`cmd := &cobra.Command{}; cmd.SetContext(t.Context())`), never a nil
+command.
 
 ```go
 // Before

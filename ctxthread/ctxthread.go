@@ -16,7 +16,10 @@
 //     Deprecated:), background-cobra inside a function with a
 //     *cobra.Command parameter, background-test inside one with a
 //     testing.TB, background-init in init, background-global in a
-//     package-level variable, and background otherwise;
+//     package-level variable, and background otherwise. ctx itself is
+//     offered only where the function returns the error of a cancelled call;
+//     elsewhere context.WithoutCancel(ctx), as a cancel would pass for an
+//     answer;
 //   - each use of a package-level variable initialised by one of them:
 //     background-global;
 //   - a named context.Context field of an exported type that the package
@@ -214,6 +217,8 @@ func run(pass *analysis.Pass, s *Settings) {
 		visiting: map[*types.Func]bool{},
 
 		fieldReported: map[*types.Var]bool{},
+		placeholders:  placeholders(pass, files),
+		handed:        handOvers(pass, files),
 	}
 	st.uses = functionUses(pass, files, st.runs)
 	st.sentinels = sentinels(pass, files, st.standins)
@@ -271,6 +276,16 @@ type state struct {
 	// fieldReported are the fields struct-field reports, so a Background
 	// that fills one is not reported again.
 	fieldReported map[*types.Var]bool
+	// placeholders are the fields a function such as Start sets from the
+	// context it is given.
+	placeholders map[*types.Var]bool
+	// handed are the package's types other modules take as an interface.
+	handed []handedOver
+	// ignored are the parsed files that the build constraints leave out,
+	// and asserted the interfaces the package asserts to or exports, each
+	// read when first asked for.
+	ignored  map[string]*ast.File
+	asserted []assertion
 }
 
 // sentinels returns the standins whose every use is an operand of == or

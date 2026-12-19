@@ -21,6 +21,9 @@ type callSite struct {
 	hasContext bool
 	// once is whether it runs once for the process (sync.OnceValue).
 	once bool
+	// late says that a call there runs once a context may have ended, or
+	// is "".
+	late string
 }
 
 // contextInterface returns context.Context, from the package's imports, or
@@ -48,7 +51,7 @@ func functionUses(pass *analysis.Pass, files []*ast.File, r *runs) map[*types.Fu
 	if ctxType == nil {
 		return out
 	}
-	called := map[*ast.Ident]bool{}
+	called, late := map[*ast.Ident]bool{}, lateCalls(pass, files)
 	scan := func(d ast.Decl) {
 		in, _ := d.(*ast.FuncDecl)
 		ast.Inspect(d, func(n ast.Node) bool {
@@ -85,7 +88,7 @@ func functionUses(pass *analysis.Pass, files []*ast.File, r *runs) map[*types.Fu
 					t := v.Type()
 					return implements(t, ctxType) || isRequest(t) || called[x] && (isCobraCommand(t) || isTestingTB(t))
 				}) != nil
-				site := callSite{in: in, hasContext: has, once: r.inOnce(x)}
+				site := callSite{in: in, hasContext: has, once: r.inOnce(x), late: late[x]}
 				if called[x] {
 					u.calls = append(u.calls, site)
 				} else {
@@ -112,7 +115,7 @@ func noRoom(pass *analysis.Pass, decl *ast.FuncDecl, st *state) string {
 	if !ok {
 		return ""
 	}
-	if i := requiredBy(pass, decl); i != "" {
+	if i := requiredBy(pass, decl, st); i != "" {
 		return "whose signature " + i + " sets"
 	}
 	u := st.uses[fn]
@@ -135,7 +138,7 @@ func noRoom(pass *analysis.Pass, decl *ast.FuncDecl, st *state) string {
 
 // requiredBy names the interface of another module that requires the
 // method decl of its type, as io.Writer does Write, or returns "".
-func requiredBy(pass *analysis.Pass, decl *ast.FuncDecl) string {
+func requiredBy(pass *analysis.Pass, decl *ast.FuncDecl, st *state) string {
 	if decl.Recv == nil {
 		return ""
 	}
@@ -145,6 +148,13 @@ func requiredBy(pass *analysis.Pass, decl *ast.FuncDecl) string {
 	}
 	foreign := slices.DeleteFunc(slices.Clone(pass.Pkg.Imports()), func(p *types.Package) bool { return modrel.Owns(pass, p) })
 	tn := implementsIn(foreign, named, func(iface *types.Interface) bool { return hasMethod(iface, decl.Name.Name) })
+	if tn == nil {
+		for _, h := range st.handed {
+			if h.named == named && hasMethod(h.iface.Underlying().(*types.Interface), decl.Name.Name) {
+				tn = h.iface.Obj()
+			}
+		}
+	}
 	if tn == nil {
 		return ""
 	}
