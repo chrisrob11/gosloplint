@@ -5,16 +5,16 @@ package slop
 // LegacyClient is reported by vocab only when "legacy client" is banned.
 type LegacyClient struct{}
 
-// byUser is reported by emptyid under the default suffixes.
-func byUser(userID string) error {
+// deleteByUser is reported by emptyid under the default suffixes.
+func deleteByUser(userID string) error {
 	if userID == "" {
 		return nil
 	}
 	return nil
 }
 
-// byTable is reported by emptyid only when "ref" is a suffix.
-func byTable(tableRef string) error {
+// deleteByTable is reported by emptyid only when "ref" is a suffix.
+func deleteByTable(tableRef string) error {
 	if tableRef == "" {
 		return nil
 	}
