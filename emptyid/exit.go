@@ -27,11 +27,13 @@ const (
 var Checks = []string{FailOpen, NoOp}
 
 // funcInfo is the declared function a guard sits in; its sig is nil for a
-// guard outside one, or inside a function literal.
+// guard outside one, or inside a function literal. recv names the type it
+// is a method of, if any.
 type funcInfo struct {
-	name string
-	doc  string
-	sig  *types.Signature
+	name, recv string
+	doc        string
+	sig        *types.Signature
+	body       *ast.BlockStmt
 }
 
 // enclosing returns the innermost function on stack. A function literal is
@@ -42,7 +44,10 @@ func (c *checker) enclosing(stack []ast.Node) funcInfo {
 	for i := len(stack) - 1; i >= 0; i-- {
 		switch f := stack[i].(type) {
 		case *ast.FuncDecl:
-			fn := funcInfo{name: f.Name.Name, doc: f.Doc.Text()}
+			fn := funcInfo{name: f.Name.Name, doc: f.Doc.Text(), body: f.Body}
+			if f.Recv != nil && len(f.Recv.List) == 1 {
+				fn.recv = recvName(f.Recv.List[0].Type)
+			}
 			if obj, ok := c.pass.TypesInfo.Defs[f.Name].(*types.Func); ok {
 				fn.sig = obj.Signature()
 			}
@@ -52,6 +57,21 @@ func (c *checker) enclosing(stack []ast.Node) funcInfo {
 		}
 	}
 	return funcInfo{}
+}
+
+// recvName is the name of a receiver's type: T of T, *T, T[K] and *T[K].
+func recvName(e ast.Expr) string {
+	switch t := ast.Unparen(e).(type) {
+	case *ast.StarExpr:
+		return recvName(t.X)
+	case *ast.IndexExpr:
+		return recvName(t.X)
+	case *ast.IndexListExpr:
+		return recvName(t.X)
+	case *ast.Ident:
+		return t.Name
+	}
+	return ""
 }
 
 // grants reports whether the function is a permission check: its name
@@ -84,7 +104,7 @@ var (
 
 // optional reports whether the function says an empty input is nothing to
 // do: its name starts Try or Maybe (a best-effort call), or its doc comment
-// says an empty value is a no-op or ignored.
+// says an empty value is a no-op, ignored or legitimate.
 func (fn funcInfo) optional() bool {
 	words := camel.Words(fn.name)
 	if len(words) > 0 && (strings.EqualFold(words[0], "try") || strings.EqualFold(words[0], "maybe")) {
@@ -94,7 +114,7 @@ func (fn funcInfo) optional() bool {
 	if !strings.Contains(doc, "empty") {
 		return false
 	}
-	for _, w := range []string{"no-op", "noop", "no op", "does nothing", "ignored", "nothing to do"} {
+	for _, w := range []string{"no-op", "noop", "no op", "does nothing", "ignored", "nothing to do", "legitimate"} {
 		if strings.Contains(doc, w) {
 			return true
 		}

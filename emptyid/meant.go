@@ -1,0 +1,215 @@
+package emptyid
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"slices"
+	"strings"
+
+	"github.com/chrisrob11/gosloplint/internal/camel"
+)
+
+// meantEmpty reports whether the guard st on name, of check, leaves on an
+// empty value the code means to accept (a default named beside it, a flag,
+// all inputs empty, a comment); for no-op, also in a function that drops by
+// design, enriches a result it has begun or records a parsed name as a map
+// key; for a nil error, in a removal that takes a missing target as done.
+// A fail-open guard is never meant: an empty ID granted access is reported.
+func (c *checker) meantEmpty(st *ast.IfStmt, name, check string, fn funcInfo) bool {
+	if check == FailOpen {
+		return false
+	}
+	if c.allEmpty(st.Cond) || c.orWithFlag(st.Cond) || c.orWithDefault(st.Cond, name) || c.commented(st) {
+		return true
+	}
+	switch check {
+	case NoOp:
+		return dropsWhenFull(fn.body) || c.enriches(st, fn.body) || c.recordsName(name, fn.body)
+	case nilError:
+		return fn.removes() && absentIsDone(fn.body)
+	}
+	return false
+}
+
+// allEmpty reports whether cond is two or more tests joined by &&, each of
+// them an emptiness test (x == "", len(x) == 0, x == nil): the call has
+// nothing to do only when all its inputs are empty, and the ID is one.
+func (c *checker) allEmpty(cond ast.Expr) bool {
+	ops := chain(cond, token.LAND)
+	return len(ops) > 1 && !slices.ContainsFunc(ops, func(e ast.Expr) bool { return !c.emptinessTest(e) })
+}
+
+// emptinessTest reports whether e is x == "", len(x) == 0 or x == nil.
+func (c *checker) emptinessTest(e ast.Expr) bool {
+	bin, ok := ast.Unparen(e).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.EQL {
+		return false
+	}
+	for _, pair := range [2][2]ast.Expr{{bin.X, bin.Y}, {bin.Y, bin.X}} {
+		if _, isLen := lenArg(c.pass, pair[0]); isEmptyString(c.pass, pair[1]) || isLen && isZero(c.pass, pair[1]) ||
+			c.pass.TypesInfo.Types[pair[1]].IsNil() {
+			return true
+		}
+	}
+	return false
+}
+
+// orWithFlag reports whether cond joins the empty test with || to a flag
+// read from a field or method, negated or not (!settings.PromoteScope,
+// !t.ready.Load()): the call is already a no-op when the feature is off or
+// the state not reached, and an empty value is one more case of the same.
+// A bare bool parameter (!ok) is not one: it may be anything.
+func (c *checker) orWithFlag(cond ast.Expr) bool {
+	return slices.ContainsFunc(chain(cond, token.LOR), func(e ast.Expr) bool {
+		if t := c.pass.TypesInfo.TypeOf(e); t == nil || !types.Identical(t.Underlying(), types.Typ[types.Bool]) {
+			return false
+		}
+		e = ast.Unparen(e)
+		if not, ok := e.(*ast.UnaryExpr); ok && not.Op == token.NOT {
+			e = ast.Unparen(not.X)
+		}
+		if call, ok := e.(*ast.CallExpr); ok && len(call.Args) == 0 {
+			e = call.Fun
+		}
+		_, ok := e.(*ast.SelectorExpr)
+		return ok
+	})
+}
+
+// orWithDefault reports whether cond joins the empty test with || to a
+// test of the same value against a non-empty constant (name == "" ||
+// name == "host", name == "" || name == PresetDefault): empty is one of the
+// defaults the guard names, not a dropped value.
+func (c *checker) orWithDefault(cond ast.Expr, name string) bool {
+	return slices.ContainsFunc(chain(cond, token.LOR), func(e ast.Expr) bool {
+		bin, ok := ast.Unparen(e).(*ast.BinaryExpr)
+		if !ok || bin.Op != token.EQL {
+			return false
+		}
+		for _, pair := range [2][2]ast.Expr{{bin.X, bin.Y}, {bin.Y, bin.X}} {
+			v := c.pass.TypesInfo.Types[pair[1]].Value
+			if n, ok := exprName(pair[0]); ok && n == name && v != nil && !isEmptyString(c.pass, pair[1]) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// chain is the operands of e joined by op, flattened.
+func chain(e ast.Expr, op token.Token) []ast.Expr {
+	bin, ok := ast.Unparen(e).(*ast.BinaryExpr)
+	if !ok || bin.Op != op {
+		return []ast.Expr{e}
+	}
+	return append(chain(bin.X, op), chain(bin.Y, op)...)
+}
+
+// commented reports whether a comment says what the empty value means: one
+// on its own line inside the guard's body ("// Root node."), or one right
+// above the guard
+// that speaks of the empty value ("an empty id means no assertion").
+func (c *checker) commented(st *ast.IfStmt) bool {
+	if c.file == nil {
+		return false
+	}
+	line := c.pass.Fset.Position(st.Pos()).Line
+	for _, g := range c.file.Comments {
+		if st.Body.Lbrace < g.Pos() && g.End() < st.Body.Rbrace && c.pass.Fset.Position(g.Pos()).Line > line {
+			return true
+		}
+		if c.pass.Fset.Position(g.End()).Line == line-1 && strings.Contains(strings.ToLower(g.Text()), "empty") {
+			return true
+		}
+	}
+	return false
+}
+
+// dropsWhenFull reports whether body sends on a channel in a select with a
+// default: a fire-and-forget call that drops its request when the queue is
+// full, by design, so an empty one dropped too is no new silence.
+func dropsWhenFull(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectStmt)
+		if !ok || found {
+			return !found
+		}
+		send, dflt := false, false
+		for _, cl := range sel.Body.List {
+			cc := cl.(*ast.CommClause)
+			_, isSend := cc.Comm.(*ast.SendStmt)
+			send, dflt = send || isSend, dflt || cc.Comm == nil
+		}
+		found = send && dflt
+		return !found
+	})
+	return found
+}
+
+// enriches reports whether a statement of body before the guard st stores
+// into a field or a map entry (result["code"] = code): the call has begun
+// filling in its output, and the guard stops adding optional parts of it,
+// as each of several "if missing, stop" steps does.
+func (c *checker) enriches(st *ast.IfStmt, body *ast.BlockStmt) bool {
+	if body == nil {
+		return false
+	}
+	for _, s := range body.List {
+		if s == st {
+			return false
+		}
+		as, ok := s.(*ast.AssignStmt)
+		if !ok || as.Tok != token.ASSIGN {
+			continue
+		}
+		for _, l := range as.Lhs {
+			switch ast.Unparen(l).(type) {
+			case *ast.IndexExpr, *ast.SelectorExpr:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// recordsName reports whether name ends in the word name and body uses it
+// as a map key (dst[name] = true, sideOf[name]): a parsed name recorded as
+// data, where an empty one is a value to filter out, not a dropped ID.
+func (c *checker) recordsName(name string, body *ast.BlockStmt) bool {
+	words := camel.Words(name)
+	if len(words) == 0 || body == nil {
+		return false
+	}
+	last := strings.ToLower(words[len(words)-1])
+	return (last == "name" || last == "names") && c.keysMap(body, name)
+}
+
+// absentIsDone reports whether body takes a missing target as done: it
+// reads a not-found status or error (http.StatusNotFound, fs.ErrNotExist,
+// apierrors.IsNotFound), so the removal is idempotent and nothing to
+// remove is success.
+func absentIsDone(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && !found {
+			found = strings.Contains(id.Name, "NotFound") || strings.Contains(id.Name, "NotExist")
+		}
+		return !found
+	})
+	return found
+}
+
+// limiter reports whether the function, or the type it is a method of,
+// is a rate limiter: a word of either is limit, limiter, throttle, rate or
+// bucket.
+func (fn funcInfo) limiter() bool {
+	for _, w := range append(camel.Words(fn.name), camel.Words(fn.recv)...) {
+		switch strings.ToLower(w) {
+		case "limit", "limiter", "throttle", "throttler", "rate", "bucket":
+			return true
+		}
+	}
+	return false
+}

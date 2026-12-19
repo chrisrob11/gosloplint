@@ -12,12 +12,24 @@ Reported, each under the check (the finding's category, the word after
 - a call to `context.Background` or `context.TODO`:
   - `background-in-scope` when a context is already in scope: a parameter
     or local variable of the function or of one enclosing a closure, or an
-    `*http.Request`, whose `r.Context()` is the one to use;
-  - `background-nil-fallback` for `if ctx == nil { ctx = context.Background() }`;
+    `*http.Request`, whose `r.Context()` is the one to use. A local that is
+    itself a root made from nothing (`ctx, cancel :=
+    context.WithCancel(context.Background())`) does not count: the fix
+    goes past it, to the command's, test's or caller's context. When the
+    work must outlive the call (a closure the function returns, deferred
+    cleanup, a call that stops or exits what the context belongs to), the
+    message leads with `context.WithoutCancel(ctx)`, since passing `ctx`
+    itself would cut the work short;
+  - `background-nil-fallback` where the context in scope is nil: in the
+    body of `if ctx == nil`, in the else of `if ctx != nil`, or a default
+    the next `if ctx != nil { v = ... }` replaces. Passing `ctx` there would
+    pass nil;
   - `background-wrapper` for a function `F` whose body only calls
     `FContext` (or `FCtx`, `FWithContext`) with it, unless `F`'s doc has a
     `Deprecated:` paragraph;
-  - `background-cobra` in a function with a `*cobra.Command` parameter;
+  - `background-cobra` in a function with a `*cobra.Command` parameter,
+    pointing to `context.WithoutCancel(cmd.Context())` for deferred
+    cleanup and telemetry;
   - `background-test` in a function with a `testing.TB`, `*testing.T`,
     `*testing.B` or `*testing.F` parameter (a helper in a testutil package);
   - `background-init` in `init`;
@@ -25,21 +37,29 @@ Reported, each under the check (the finding's category, the word after
   - `background` otherwise;
 - each use of a package-level variable initialised by one of them:
   `background-global`;
-- a struct field of type `context.Context`, named or embedded:
-  `struct-field`;
+- `struct-field`: a struct field of type `context.Context`, named, of an
+  exported type, that the package fills with a context made from
+  nothing (`context.TODO()`, `context.Background()`, a package-level
+  variable holding one), in a struct literal or an assignment: a
+  long-lived value whose methods run under a context no caller can cancel;
 - `basic-key`: `context.WithValue` and `ctx.Value` with a key of a built-in
   or unnamed type; a key declared as a package-level constant or variable is
   reported once, at its declaration (or at its first use when another
   package declares it), not at every use;
 - `ctx.Value` outside an accessor: `value-outside-accessor`;
 - `context.WithValue` outside a setter: `withvalue-outside-setter`;
-- in an accessor or a setter, a key of an exported type declared in the
-  package: `exported-key`.
+- `exported-key`: in an accessor or a setter, a key of an exported type
+  declared in the package, reported once per type, at its declaration.
 
 An accessor is a function declaration of at most 8 statements with a
-result; a setter is one whose results include a `context.Context` (or a
-type implementing it) or an `*http.Request`. Inside a function literal
-neither applies.
+result, or whose whole body is one statement
+(`if f, ok := ctx.Value(k).(F); ok { f() }`), or a function literal of at
+most 8 statements with a result, bound to a local name. A setter is a
+function declaration of at most 8 statements whose results include a
+`context.Context` (or a type implementing it) or an `*http.Request`. The
+accessor for a key of another package of the module belongs beside the
+key, for every package to share; for a key of another module, in the
+package that reads it.
 
 Not reported, because it is the Go the context package and the standard
 library write:
@@ -47,19 +67,46 @@ library write:
 - an accessor reading, or a setter writing, a key of an unexported named
   type (`type userKey struct{}`), or of another package's type: the
   `NewContext`/`FromContext` pair the context package documents;
+- a struct holding a caller's context: one built per call, request or
+  connection with the caller's `ctx`, a queued work item carrying its
+  submitter's, a component whose `Start(ctx)` sets its lifetime. Only a
+  context made from nothing, in an exported type, is reported;
 - a struct that also holds a `context.CancelFunc`, a
   `context.CancelCauseFunc`, or a func field whose name holds "cancel": it
   owns the context's lifetime;
+- a struct embedding a `context.Context`: a context type of its own
+  (`caddy.Context`), deriving from the context it wraps;
+- an options or config struct (a name ending in `Options`, `Opts`,
+  `Config`, `Settings`, `Params` and the like): the caller chooses its
+  context;
 - a struct the package uses as a channel's element, directly or through a
   pointer: a work item carries its context with it, as `http.Request` does;
+- a nil fallback for a context that is nil by design: a field of an
+  options or config struct left unset (`if opts.Ctx == nil`), or a
+  context another module's API hands out nil (logrus's `Entry.Context`,
+  cobra's `Command.Context()` when `RunE` runs without `Execute`),
+  directly or through the local it is copied to;
+- `context.WithCancel(context.Background())` with no context in scope
+  whose cancel func the function stores in a field, a map or a struct
+  literal: the struct owns the lifetime, and taking one caller's context
+  would tie a shared lifetime to whichever caller came first;
+- `context.WithValue` with a key another module declares (an SDK's
+  documented auth key): a setter around the one call adds nothing;
 - a key typed `any` or another interface: it was forwarded from a caller,
   whose key decides;
 - `F` calling `FContext(context.Background(), ...)` when `F` is marked
   `Deprecated:`: the doc already says why the second name stays;
 - `F` calling `FContext(context.Background(), ...)` when `F` is a method an
-  interface from an imported package requires (`driver.Conn`'s `Prepare`
-  beside `PrepareContext`): it cannot be deleted, and the interface leaves
-  no room for a context;
+  exported interface, of an imported package or of this one, requires
+  (`driver.Conn`'s `Prepare` beside `PrepareContext`): it cannot be
+  deleted, and the interface leaves no room for a context;
+- `F` calling `FContext(context.Background(), ...)` when most of `F`'s
+  calls in the package have no context in scope: `F` is the convenience
+  they need, and deleting it would move `context.Background()` into each;
+- `context.Background()` handed to a function of the package that
+  registers a `t.Cleanup` (Go's `testenv.CommandContext` waits for its
+  command there): `t.Context()` is cancelled before cleanups run, so it
+  would end what the cleanup waits for;
 - `context.Background()` inside a function literal handed to `t.Cleanup`:
   `t.Context()` is cancelled before cleanups run, so a cleanup that must
   still reach a server needs a context of its own;
@@ -130,6 +177,35 @@ defer tx.Rollback(context.Background())
 defer tx.Rollback(context.WithoutCancel(ctx))
 ```
 
+Work that runs after the call returns gets the same fix, and the message
+leads with it: passing `ctx` would cancel the work once the caller's
+context ends.
+
+```go
+// Before
+undo := func() {
+	_, _ = c.client.DeleteReaction(context.Background(), req)
+}
+return undo, nil
+
+// After
+undo := func() {
+	_, _ = c.client.DeleteReaction(context.WithoutCancel(ctx), req)
+}
+return undo, nil
+```
+
+When the `ctx` in scope is a root the function made itself, the message
+points past it, to the command's or caller's context:
+
+```go
+// Before
+ctx, cancel := context.WithCancel(context.Background())
+
+// After
+ctx, cancel := context.WithCancel(cmd.Context())
+```
+
 ### `background-nil-fallback`
 
 The context package says never to pass a nil
@@ -150,6 +226,10 @@ func withKeychainLocked(ctx context.Context, op func() error) error {
 	...
 }
 ```
+
+The same holds for a helper whose whole job is the fallback
+(`func OrBackground(ctx) context.Context`): delete it, and let a caller
+with nothing better write `context.Background()` where it can be seen.
 
 ### `background-wrapper`
 
@@ -188,6 +268,17 @@ RunE: func(cmd *cobra.Command, args []string) error {
 RunE: func(cmd *cobra.Command, args []string) error {
 	return client.Sync(cmd.Context(), args[0])
 },
+```
+
+Deferred cleanup or telemetry must still run after Ctrl-C cancels the
+command, so it detaches from the cancellation and keeps the values:
+
+```go
+// Before
+defer func() { telemetry.RecordDone(context.Background(), status, retErr) }()
+
+// After
+defer func() { telemetry.RecordDone(context.WithoutCancel(cmd.Context()), status, retErr) }()
 ```
 
 ### `background-test`
@@ -259,23 +350,31 @@ func (b *Backend) Stop()                    { b.cancel() }
 
 ### `struct-field`
 
-Pass the context to each method that needs it, as the
-context package asks. A struct that starts work and stops it later keeps
-the cancel func beside the context, which this check accepts.
+Pass the context to each method that needs it, as the context package
+asks, and delete the field. A struct that starts work and stops it later
+keeps the cancel func beside the context, which this check accepts.
 
 ```go
 // Before
-type Executor struct {
-	ctx   context.Context
-	tabID string
+type PriorityQueue struct {
+	client *v3.Client
+	ctx    context.Context
+	key    string
 }
 
-func (e *Executor) Click(x, y float64) error { return e.b.Click(e.ctx, e.tabID, x, y) }
+func NewPriorityQueue(client *v3.Client, key string) *PriorityQueue {
+	return &PriorityQueue{client, context.TODO(), key + "/"}
+}
+
+func (q *PriorityQueue) Dequeue() (string, error) { return q.dequeue(q.ctx) }
 
 // After
-type Executor struct{ tabID string }
+type PriorityQueue struct {
+	client *v3.Client
+	key    string
+}
 
-func (e *Executor) Click(ctx context.Context, x, y float64) error { return e.b.Click(ctx, e.tabID, x, y) }
+func (q *PriorityQueue) Dequeue(ctx context.Context) (string, error) { return q.dequeue(ctx) }
 ```
 
 ### `basic-key`
@@ -313,8 +412,10 @@ embedders do not need the raw string.
 ### `value-outside-accessor` and `withvalue-outside-setter`
 
 Put the key, the type assertion and the value's type in one place, beside
-the key, and call that. A value a function needs to do its job is a parameter, not a context
-value.
+the key, and call that. A value a function needs to do its job is a
+parameter, not a context value. For a key another package of the module
+declares and many packages read (`caddy.ReplacerCtxKey`), add the one
+accessor beside the key, not one per package.
 
 ```go
 // Before
@@ -355,8 +456,9 @@ next.ServeHTTP(w, r.WithContext(NewContext(r.Context(), u)))
 
 ### `exported-key`
 
-Unexport the key type, so the accessor and setter are the
-only way in and out.
+Unexport the key type, so the accessor and setter are the only way in and
+out. The finding sits on the type's declaration, once, however many
+accessors and setters use it.
 
 ```go
 // Before
@@ -376,9 +478,9 @@ better Go shape. An ignore is right when:
   function (use `//gosloplint:ignore ctxthread:background <the interface>`);
 - a key type must stay exported because other modules read it and no
   accessor can be added in time (say which, and plan the accessor);
-- a struct is a work item handed between goroutines through a queue other
-  than a channel (a mutex-guarded slice), so it carries its context the way
-  a channel's element would.
+- a nil fallback is exported API that callers in other modules still call
+  with a nil context, and its doc says so (name the callers, and plan the
+  change that makes them pass one).
 
 ## Another capability
 

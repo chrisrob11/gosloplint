@@ -13,19 +13,32 @@ Reported:
   function returns shows a better type: every value it returns is one
   concrete type, or it returns its own `any` parameter unchanged and never
   inspects it, so a type parameter would hand callers back their own type.
-  An interface method returning `any` is reported by its type alone: every
-  implementation inherits it. When two or more of the package's types
-  implement the interface, the fix named is a type parameter on it.
+  When `nil` comes only beside `false` (`return "", nil, false`), the fix
+  named is the value type itself, its zero value beside `false`; an
+  exported function hiding an unexported type that way is left alone, as
+  callers could not name it. An interface method returning `any` is
+  reported by what the package's implementations return there: when each
+  returns the same one concrete type, the fix named is that type; when
+  each returns its own, and no slice, array or map of the package holds
+  the interface, a type parameter on it.
 - `returns-any-nil`: such a result where every value returned is `nil` or
-  one concrete type: `*T`, `nil` for none. Not reported when the function
-  is called and every call's result lands in an `any` (an `any` parameter,
-  field, element, result, or a local passed on only as one), except as an
-  argument of `database/sql`: there a nil `*T` would be a non-nil `any`,
-  so the untyped `nil` is the point.
+  one concrete type: `*T`, `nil` for none. When every value is what a
+  pointer parameter points to (`NullInt(i *int)` returning `*i`), the fix
+  named is to pass the pointer and delete the function. Not reported when
+  some call's result lands as one value in an `any` whose `nil` its reader
+  sees: an `any` parameter, field, variable or result, a local passed on
+  only as one, or one side of `==` or `!=` against an `any`
+  (`setOpt(p, key, envPane())` where `setOpt` tests `v != nil`). There a
+  nil `*T` would be a non-nil `any`, so the untyped `nil` is the point. An
+  element of a slice or map of `any`, a variadic argument included, and an
+  argument of `database/sql` do not count: what reads a collection or a
+  query's arguments reads a nil pointer as nil.
 - `returns-any-shape`: such a result built as a map under constant keys
   (`map[string]any{"id": id, "kind": "user"}`, or a map filled by
   `m["name"] = name`), or a slice of such maps, outside test files. The
-  keys are a struct's fields.
+  keys are a struct's fields. A map with an `apiVersion` key and a
+  constant `kind` is a Kubernetes object: the fix named is the kind's
+  typed struct from `k8s.io/api`.
 - `returns-any-pairs`: a `[]any` of constant string keys and values,
   slog's `...any` arguments (`[]any{"id", id}`, `append(args, "n", n)`).
 - `returns-interface`: an unexported interface (or one of package `main`)
@@ -34,14 +47,21 @@ Reported:
   and no type assertion or type switch case naming it. The methods
   implementing it are not reported, as the interface fixes their
   signatures; it is reported once, at its name.
-- `returns-one-concrete`: an interface result, the standard library's
-  included, where every `return` returns the same concrete type, so the
+- `returns-one-concrete`: an interface result, other than the standard
+  library's, where every `return` returns the same concrete type, so the
   interface hides nothing.
 - `sole-implementation`: a `New*` function returning an interface its own
   package declares that exactly one package-level type implements, with no
   other implementation seen. It takes the place of `returns-one-concrete`
   on that result. When that type is unexported, the fix named is to export
-  it and return it.
+  it and return it, in the interface's place when the interface has its
+  exported name. Not reported when the interface is the package's API
+  beyond the constructor: an exported function or method of the package
+  takes it (`Scheduler.Schedule(j Job)`, so `NewJob` adapts a func to it as
+  `http.HandlerFunc` does), or, in a package other modules can import (no
+  `internal` element in its path, not `main`), another exported function
+  returns it or a field holds it. Its importers program against the
+  interface, and returning the struct breaks them.
 - `typed-nil`: a `return` handing a local variable declared with no value
   (`var e *MyErr`) to an interface result, when no statement on every path
   to it sets the variable. Where the variable is still nil, the interface
@@ -60,7 +80,10 @@ Reported:
 - `alias`: any other function whose whole body is such a call to another
   function of the same package, or a method's to another method of the same
   receiver. When the wrapper is exported and the callee is not, the fix
-  named is to rename the callee to the wrapper's name.
+  named is to rename the callee to the wrapper's name; not reported when
+  the callee has more than two other callers in the package, tests
+  included: it is the package's own word for the thing, and the export its
+  API name.
 
 `returns-any-nil`, `returns-any-shape` and `returns-any-pairs` are cases of
 `returns-any`: disabling `returns-any` disables them too.
@@ -87,8 +110,31 @@ Not reported, because it is idiomatic Go:
 - an interface method returning `any` that also takes an `any` (a door
   for templates or reflection, `Param(key any) (any, error)`), one
   returning a `map[string]any` (a document of keys the user writes: front
-  matter, options), and one with the name and signature of another
-  package's interface method (`Sys() any`, as `fs.FileInfo` has);
+  matter, options), one with the name and signature of another package's
+  interface method (`Sys() any`, as `fs.FileInfo` has), and one whose
+  implementations steer cannot read in the package's files, that return
+  several types (a string or a number by kind), or that a generic type
+  provides (`Typed[T]` erasing its `T` behind the interface): there `any`
+  is what the interface means;
+- an `any` result whose doc comment says why: it is opaque, callers
+  type-assert it to a type the doc names, or it is exposed as `any` (to
+  keep a dependency's type out of the package's API);
+- a map result some call passes, stores or returns as its own map type (a
+  `Params map[string]any` field, a handler registry's `(map[string]any,
+  error)`): that slot dictates the map;
+- a nil-or-`[]byte` result (or another slice or map) some call hands
+  `database/sql`: the untyped `nil` is `NULL`, while a nil slice is up to
+  the driver;
+- a standard library interface result (`io.ReadCloser`, `http.Handler`,
+  `http.RoundTripper`): the currency callers pass on, even when one
+  unexported type is behind it;
+- a method of the name and signature of a method of an interface the
+  package sees (`WidthMethod() uv.WidthMethod` on a type drawn through a
+  `uv.Screen`), a function returning two or more results identical to a
+  method of the result interface itself (`(tea.Model, tea.Cmd)`, as
+  Bubble Tea's `Update` returns, so `Update` returns the helper's call),
+  and a function whose call is put into a slice, array or map of its
+  interface (one of a family of constructors feeding `[]Commander`);
 - a value the function did not build: a parameter, a field, a map lookup,
   a call's result (returned whole, `return decode(b)`, or not), a type
   assertion, JSON decoded through `&m`, or a map filled under keys known
@@ -192,8 +238,8 @@ func (p *Pool) LoadOrStore(key, value any) (any, bool)
 func (p *Pool[T]) LoadOrStore(key string, value T) (T, bool)
 ```
 
-`returns-any`, an interface method: give the method a concrete result, or
-make the interface generic over it. Its implementations follow.
+`returns-any`, an interface method whose implementations all return one
+type: give the method that result. Its implementations follow.
 
 ```go
 // Before
@@ -201,6 +247,23 @@ type Executor interface{ Execute(ctx context.Context, t Task) (any, error) }
 
 // After
 type Executor interface{ Execute(ctx context.Context, t Task) (Result, error) }
+```
+
+`returns-any`, `nil` only beside `false`: return the value type, and its
+zero value beside `false`. The `ok` already says there is none, so a
+pointer would only add a typed nil.
+
+```go
+// Before
+func (t *Traffic) ftsFilter(term string) (cond string, arg any, ok bool) {
+	if len(term) < 3 {
+		return "", nil, false
+	}
+	return "rowid IN (SELECT rowid FROM fts WHERE fts MATCH ?)", quote(term), true
+}
+
+// After
+func (t *Traffic) ftsFilter(term string) (cond, arg string, ok bool)
 ```
 
 `returns-any`, an interface method with an implementation per provider:
@@ -249,6 +312,24 @@ func nullIfEmpty(s string) *string {
 db.ExecContext(ctx, q, nullIfEmpty(name))
 ```
 
+`returns-any-nil`, what a pointer parameter points to: the pointer already
+says none, and `database/sql` sends a nil one as `NULL`. Pass the pointer
+and delete the helper.
+
+```go
+// Before
+func NullInt(i *int) any {
+	if i == nil {
+		return nil
+	}
+	return *i
+}
+args := []any{issue.Title, NullInt(issue.EstimatedMinutes)}
+
+// After
+args := []any{issue.Title, issue.EstimatedMinutes}
+```
+
 ### `returns-any-shape`
 
 Declare the struct the keys describe, with json tags
@@ -276,6 +357,23 @@ func buildFileSignBody(path string, expiresIn int) fileSignBody {
 }
 ```
 
+`returns-any-shape`, a Kubernetes object: build the kind's typed struct
+from `k8s.io/api`, which has every field and its json tag already, and
+convert it where a client takes a map.
+
+```go
+// Before
+func proxyPolicy(name string) map[string]any {
+	return map[string]any{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", ...}
+}
+
+// After
+func proxyPolicy(name string) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: name}, ...}
+}
+obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(proxyPolicy(name))
+```
+
 ### `returns-any-pairs`
 
 One misaligned pair in a `[]any` logs `!BADKEY` at run
@@ -294,6 +392,19 @@ func auditAttrs(r *http.Request, event string) []slog.Attr {
 	return []slog.Attr{slog.String("event", event), slog.String("method", r.Method), slog.String("path", r.URL.Path)}
 }
 logger.LogAttrs(ctx, slog.LevelInfo, "auth", auditAttrs(r, "login")...)
+```
+
+A caller that appends its own pairs to the result appends `slog.Attr`
+values instead: `slog.String`, `slog.Int`, and `slog.Any` for a value of
+any type. Where a call site passes the pairs on as `...any`
+(`slog.Warn(msg, attrs...)`), it logs with `LogAttrs` too.
+
+```go
+// Before
+slog.Warn("audit", append(auditAttrs(r, event), "reason", reason)...)
+
+// After
+logger.LogAttrs(ctx, slog.LevelWarn, "audit", append(auditAttrs(r, event), slog.String("reason", reason))...)
 ```
 
 ### `returns-interface`
@@ -341,7 +452,9 @@ the interface where a caller accepts it, once there is a second
 implementation. When the struct is unexported, export it first: an
 exported function returning an unexported type leaves callers unable to
 name what they hold. When its exported name is the interface's, the
-message says so; pick a name of its own.
+message names it in the interface's place: the struct takes the name, and
+the interface moves to where a caller accepts it. When another
+declaration has the name, the message names `Default<Name>`.
 
 ```go
 // Before
@@ -443,6 +556,9 @@ func (c Config) withDefaults() Config { ... }
 // After: withDefaults renamed, its callers updated.
 func (c Config) Normalized() Config { ... }
 ```
+
+An unexported original with more than two other callers is left alone:
+it is the package's own word for the thing, and the export its API name.
 
 ## When an ignore is right
 

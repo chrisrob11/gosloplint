@@ -29,12 +29,16 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 		}
 		return BackgroundGlobal, name + " in a package-level variable makes a context at import, which no caller can cancel: delete the variable and take ctx as the first parameter where it is used"
 	}
-	if v, ok := nilFallback(pass, stack); ok {
-		return BackgroundNilFallback, name + " replaces a nil " + v + ": the context package says never to pass a nil Context, so drop the fallback and require a ctx from the caller"
+	ctxType := pass.TypesInfo.TypeOf(call)
+	if x, ok := nilGuarded(pass, stack, ctxType); ok {
+		if optionalContext(pass, stack, x) {
+			return "", ""
+		}
+		return BackgroundNilFallback, name + " replaces a nil " + types.ExprString(x) + ": the context package says never to pass a nil Context, so drop the fallback and require a ctx from the caller"
 	}
 	if decl, ok := stack[fn].(*ast.FuncDecl); ok {
 		if inner, ok := wrapped(pass, decl, call); ok {
-			if deprecated(decl.Doc) || satisfiesInterface(pass, decl) {
+			if deprecated(decl.Doc) || satisfiesInterface(pass, decl) || callersLackContext(pass, decl, ctxType, st.files) {
 				return "", ""
 			}
 			f := decl.Name.Name
@@ -45,17 +49,24 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 			return BackgroundWrapper, msg
 		}
 	}
-	ctxType := pass.TypesInfo.TypeOf(call)
-	if v := visibleVar(pass, call.Pos(), stack, func(t types.Type) bool { return implements(t, ctxType) }); v != "" {
-		return BackgroundInScope, inScope(name, v)
+	why := outlives(pass, stack)
+	threaded := func(v *types.Var) bool { return implements(v.Type(), ctxType) && !rootedLocal(pass, stack, v) }
+	if v := visibleVar(pass, call.Pos(), stack, threaded); v != "" {
+		return BackgroundInScope, inScope(name, v, why)
 	}
-	if v := visibleVar(pass, call.Pos(), stack, isRequest); v != "" {
-		return BackgroundInScope, inScope(name, v+".Context()")
+	if v := visibleVar(pass, call.Pos(), stack, func(v *types.Var) bool { return isRequest(v.Type()) }); v != "" {
+		return BackgroundInScope, inScope(name, v+".Context()", why)
 	}
 	if v, ok := param(pass, stack, isCobraCommand, "cmd"); ok {
+		if why != "" {
+			return BackgroundCobra, name + " inside a cobra command, " + why + ": use context.WithoutCancel(" + v + ".Context()), which keeps the command's values and trace but is not cut short when a signal cancels the command"
+		}
 		return BackgroundCobra, name + " inside a cobra command: use " + v + ".Context(), the context the root command was run with, so a signal cancels the work (run the root with ExecuteContext and signal.NotifyContext)"
 	}
 	if v, ok := param(pass, stack, isTestingTB, "t"); ok {
+		if handsToCleanupWaiter(pass, stack, st.funcs) {
+			return "", ""
+		}
 		where := "a test helper"
 		if inTestBody(pass, stack) {
 			where = "a test"
@@ -70,6 +81,9 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 			return "", ""
 		}
 		return BackgroundInit, name + " in init: init runs on import with no caller to cancel or bound what it starts. Move the work to a function that takes ctx and call it from main or a constructor"
+	}
+	if lifetimeRoot(pass, stack) && cancelStored(pass, stack) {
+		return "", ""
 	}
 	return Background, name + " creates a context from nothing: take ctx as the first parameter from the caller"
 }
@@ -104,15 +118,43 @@ func inCleanup(pass *analysis.Pass, stack []ast.Node) bool {
 			continue
 		}
 		call, ok := stack[i-1].(*ast.CallExpr)
-		if !ok || !slices.Contains(call.Args, ast.Expr(lit)) {
-			continue
-		}
-		if f, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func); ok && f.Name() == "Cleanup" &&
-			f.Pkg() != nil && f.Pkg().Path() == "testing" {
+		if ok && slices.Contains(call.Args, ast.Expr(lit)) && isTestingCleanup(pass, call) {
 			return true
 		}
 	}
 	return false
+}
+
+// isTestingCleanup reports whether call is the Cleanup method of a testing
+// type.
+func isTestingCleanup(pass *analysis.Pass, call *ast.CallExpr) bool {
+	f, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+	return ok && f.Name() == "Cleanup" && f.Pkg() != nil && f.Pkg().Path() == "testing"
+}
+
+// handsToCleanupWaiter reports whether the call atop stack is an argument
+// of a function of this package that registers a testing Cleanup, as Go's
+// testenv.CommandContext does to wait for its command: t.Context() is
+// cancelled before cleanups run, so it would end what the cleanup waits
+// for.
+func handsToCleanupWaiter(pass *analysis.Pass, stack []ast.Node, funcs map[*types.Func]*ast.FuncDecl) bool {
+	parent, ok := parentCall(stack)
+	if !ok {
+		return false
+	}
+	fn, _ := typeutil.Callee(pass.TypesInfo, parent).(*types.Func)
+	decl := funcs[fn]
+	if decl == nil || decl.Body == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && isTestingCleanup(pass, call) {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // boundsShutdown reports whether the call atop stack feeds
@@ -150,7 +192,8 @@ func boundsShutdown(pass *analysis.Pass, stack []ast.Node) bool {
 }
 
 // stops reports whether fun is named for stopping something: Stop,
-// Shutdown, Close, Drain, Terminate, GracefulStop and their longer forms.
+// Shutdown, Close, Drain, Terminate, GracefulStop, Exit, Quit and their
+// longer forms.
 func stops(fun ast.Expr) bool {
 	var name string
 	switch f := fun.(type) {
@@ -160,7 +203,7 @@ func stops(fun ast.Expr) bool {
 		name = f.Name
 	}
 	l := strings.ToLower(name)
-	for _, p := range []string{"stop", "shutdown", "close", "drain", "terminate", "graceful"} {
+	for _, p := range []string{"stop", "shutdown", "close", "drain", "terminate", "graceful", "exit", "quit"} {
 		if strings.HasPrefix(l, p) {
 			return true
 		}
@@ -252,7 +295,12 @@ func inTestBody(pass *analysis.Pass, stack []ast.Node) bool {
 	return false
 }
 
-func inScope(name, ctx string) string {
+// inScope is the message for a context made from nothing beside ctx, one
+// in scope; why says why the work must outlive ctx, or is "".
+func inScope(name, ctx, why string) string {
+	if why != "" {
+		return name + " ignores " + ctx + ", a context already in scope, " + why + ": use context.WithoutCancel(" + ctx + "), which keeps its values and trace but not its cancellation, so the work is not cut short when " + ctx + " ends"
+	}
 	return name + " ignores " + ctx + ", a context already in scope: pass " + ctx + ", or context.WithoutCancel(" + ctx + ") for work that must outlive it"
 }
 
@@ -282,34 +330,6 @@ func funcType(n ast.Node) *ast.FuncType {
 		return f.Type
 	}
 	return nil
-}
-
-// nilFallback reports whether the call atop stack is the whole right side
-// of `x = ...` in the body of `if x == nil`, and returns x.
-func nilFallback(pass *analysis.Pass, stack []ast.Node) (string, bool) {
-	n := len(stack)
-	if n < 4 {
-		return "", false
-	}
-	assign, ok := stack[n-2].(*ast.AssignStmt)
-	if !ok || assign.Tok != token.ASSIGN || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-		return "", false
-	}
-	ifs, ok := stack[n-4].(*ast.IfStmt)
-	if !ok || ifs.Body != stack[n-3] {
-		return "", false
-	}
-	cond, ok := ifs.Cond.(*ast.BinaryExpr)
-	if !ok || cond.Op != token.EQL {
-		return "", false
-	}
-	x := types.ExprString(assign.Lhs[0])
-	for _, pair := range [][2]ast.Expr{{cond.X, cond.Y}, {cond.Y, cond.X}} {
-		if pass.TypesInfo.Types[pair[1]].IsNil() && types.ExprString(pair[0]) == x {
-			return x, true
-		}
-	}
-	return "", false
 }
 
 // wrapped returns the function decl calls when its body is only a call to
@@ -358,9 +378,9 @@ func deprecated(doc *ast.CommentGroup) bool {
 }
 
 // visibleVar returns the name of the innermost local variable visible at
-// pos whose type satisfies want, or "". The named results of the
-// functions in stack do not count: they hold nothing yet.
-func visibleVar(pass *analysis.Pass, pos token.Pos, stack []ast.Node, want func(types.Type) bool) string {
+// pos that satisfies want, or "". The named results of the functions in
+// stack do not count: they hold nothing yet.
+func visibleVar(pass *analysis.Pass, pos token.Pos, stack []ast.Node, want func(*types.Var) bool) string {
 	results := map[types.Object]bool{}
 	for _, n := range stack {
 		if ft := funcType(n); ft != nil && ft.Results != nil {
@@ -376,7 +396,7 @@ func visibleVar(pass *analysis.Pass, pos token.Pos, stack []ast.Node, want func(
 	for s := inner; s != nil && s != pkg; s = s.Parent() {
 		for _, name := range s.Names() {
 			_, obj := inner.LookupParent(name, pos)
-			if v, ok := obj.(*types.Var); ok && v.Parent() == s && !results[v] && want(v.Type()) {
+			if v, ok := obj.(*types.Var); ok && v.Parent() == s && !results[v] && want(v) {
 				return name
 			}
 		}

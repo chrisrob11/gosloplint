@@ -13,8 +13,10 @@ import (
 // flowFunc receives a value v, of type vt (nil for nil), landing in a
 // variable, field, element, parameter or result of type to; call is the
 // call v is an argument of. A call returned whole as several results is
-// v for each, vt its result there.
-type flowFunc func(to types.Type, v ast.Expr, vt types.Type, call *ast.CallExpr)
+// v for each, vt its result there. elem is true when v lands as one
+// element of a collection: a slice, array or map literal's, an index
+// assignment's, or a variadic argument's.
+type flowFunc func(to types.Type, v ast.Expr, vt types.Type, call *ast.CallExpr, elem bool)
 
 // flows calls fn for every value under n that is assigned, declared with
 // a type, returned, sent, passed or put into a composite literal. sig is
@@ -38,34 +40,34 @@ func (c *checker) flows(n ast.Node, sig *types.Signature, fn flowFunc) {
 			}
 			if tuple, ok := info.TypeOf(soleResult(n)).(*types.Tuple); ok && tuple.Len() == sig.Results().Len() {
 				for i := range tuple.Len() {
-					fn(sig.Results().At(i).Type(), n.Results[0], tuple.At(i).Type(), nil)
+					fn(sig.Results().At(i).Type(), n.Results[0], tuple.At(i).Type(), nil, false)
 				}
 			}
 			if len(n.Results) == sig.Results().Len() {
 				for i, r := range n.Results {
-					fn(sig.Results().At(i).Type(), r, c.valueType(r), nil)
+					fn(sig.Results().At(i).Type(), r, c.valueType(r), nil, false)
 				}
 			}
 		case *ast.AssignStmt:
 			if tuple, ok := info.TypeOf(soleRHS(n)).(*types.Tuple); ok && n.Tok == token.ASSIGN && tuple.Len() == len(n.Lhs) {
 				for i, l := range n.Lhs {
-					fn(info.TypeOf(l), n.Rhs[0], tuple.At(i).Type(), nil)
+					fn(info.TypeOf(l), n.Rhs[0], tuple.At(i).Type(), nil, isIndex(l))
 				}
 			}
 			if n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) {
 				for i, l := range n.Lhs {
-					fn(info.TypeOf(l), n.Rhs[i], c.valueType(n.Rhs[i]), nil)
+					fn(info.TypeOf(l), n.Rhs[i], c.valueType(n.Rhs[i]), nil, isIndex(l))
 				}
 			}
 		case *ast.ValueSpec:
 			if n.Type != nil {
 				for _, v := range n.Values {
-					fn(info.TypeOf(n.Type), v, c.valueType(v), nil)
+					fn(info.TypeOf(n.Type), v, c.valueType(v), nil, false)
 				}
 			}
 		case *ast.SendStmt:
 			if ch, ok := typeUnder(info.TypeOf(n.Chan)).(*types.Chan); ok {
-				fn(ch.Elem(), n.Value, c.valueType(n.Value), nil)
+				fn(ch.Elem(), n.Value, c.valueType(n.Value), nil, false)
 			}
 		case *ast.CompositeLit:
 			c.literalFlows(n, fn)
@@ -89,14 +91,14 @@ func (c *checker) literalFlows(lit *ast.CompositeLit, fn flowFunc) {
 		switch t := t.(type) {
 		case *types.Struct:
 			if f := structField(t, kv, i); f != nil {
-				fn(f.Type(), v, c.valueType(v), nil)
+				fn(f.Type(), v, c.valueType(v), nil, false)
 			}
 		case *types.Map:
-			fn(t.Elem(), v, c.valueType(v), nil)
+			fn(t.Elem(), v, c.valueType(v), nil, true)
 		case *types.Slice:
-			fn(t.Elem(), v, c.valueType(v), nil)
+			fn(t.Elem(), v, c.valueType(v), nil, true)
 		case *types.Array:
-			fn(t.Elem(), v, c.valueType(v), nil)
+			fn(t.Elem(), v, c.valueType(v), nil, true)
 		}
 	}
 }
@@ -139,12 +141,19 @@ func (c *checker) argFlows(call *ast.CallExpr, fn flowFunc) {
 		switch {
 		case sig.Variadic() && i >= params.Len()-1 && !call.Ellipsis.IsValid():
 			if s, ok := params.At(params.Len() - 1).Type().(*types.Slice); ok {
-				fn(s.Elem(), a, c.valueType(a), call)
+				fn(s.Elem(), a, c.valueType(a), call, true)
 			}
 		case i < params.Len():
-			fn(params.At(i).Type(), a, c.valueType(a), call)
+			fn(params.At(i).Type(), a, c.valueType(a), call, false)
 		}
 	}
+}
+
+// isIndex reports whether e is an index expression: a map's or slice's
+// element assigned.
+func isIndex(e ast.Expr) bool {
+	_, ok := ast.Unparen(e).(*ast.IndexExpr)
+	return ok
 }
 
 // soleResult is r's one result, or nil.
@@ -186,48 +195,85 @@ func emptyInterface(t types.Type) bool {
 	return ok && it.Empty()
 }
 
-// intoAny reports whether fn is called in the package, and every call's
-// result lands in an any: a parameter, field, element or variable of that
-// type. There a nil pointer would be a non-nil any, so any is the honest
-// result. An argument of database/sql, which reads a nil pointer as NULL,
-// does not count.
-func (c *checker) intoAny(fn *types.Func) bool {
-	if fn == nil {
-		return false
+// landing reports where the results of obj's calls (obj a function, or a
+// variable holding a func literal) land: intoAny when some call's lands
+// as one value in an any (a parameter, field, variable or result, or a
+// side of == or != against one), where a nil pointer is a non-nil any;
+// intoSQL when some call's is an argument of database/sql. An element of
+// a slice or map of any, variadic arguments included, is neither: what
+// reads a collection reads a nil pointer as nil.
+func (c *checker) landing(obj types.Object) (intoAny, intoSQL bool) {
+	if obj == nil {
+		return false, false
 	}
 	if c.anySinks == nil {
-		c.anySinks = c.readAnySinks()
+		c.anySinks, c.sqlArgs = c.readAnySinks()
 	}
-	calls, sunk := 0, 0
 	for _, f := range c.pass.Files {
 		ast.Inspect(f, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if callee, ok := typeutil.Callee(c.pass.TypesInfo, call).(*types.Func); ok && callee.Origin() == fn {
-					calls++
-					if c.anySinks[call] {
-						sunk++
-					}
-				}
+			if call, ok := n.(*ast.CallExpr); ok && calls(c.pass.TypesInfo, call, obj) {
+				intoAny = intoAny || c.anySinks[call]
+				intoSQL = intoSQL || c.sqlArgs[call]
 			}
 			return true
 		})
 	}
-	return calls > 0 && sunk == calls
+	return intoAny, intoSQL
 }
 
-// readAnySinks is every expression whose value lands in an any: passed,
-// stored, returned or assigned as one, other than to database/sql. A
-// call defining locals counts when every use of each any it defines is
-// such a value (oldV, newV := hidden(...) passed on to add(path, oldV,
-// newV)).
-func (c *checker) readAnySinks() map[ast.Expr]bool {
-	info := c.pass.TypesInfo
-	sinks := map[ast.Expr]bool{}
+// calls reports whether call calls obj, a function or a variable.
+func calls(info *types.Info, call *ast.CallExpr, obj types.Object) bool {
+	switch callee := typeutil.Callee(info, call).(type) {
+	case *types.Func:
+		return callee.Origin() == obj
+	case *types.Var:
+		return callee == obj
+	}
+	return false
+}
+
+// callFlows calls fn for every place a call of obj, as it stands, lands:
+// the type it lands as, and whether as an element of a collection.
+func (c *checker) callFlows(obj types.Object, fn func(to types.Type, elem bool)) {
 	for _, f := range c.pass.Files {
-		c.flows(f, nil, func(to types.Type, v ast.Expr, _ types.Type, via *ast.CallExpr) {
-			if emptyInterface(to) && (via == nil || !fromPackage(info, via, "database/sql")) {
+		c.flows(f, nil, func(to types.Type, v ast.Expr, _ types.Type, _ *ast.CallExpr, elem bool) {
+			if call, ok := ast.Unparen(v).(*ast.CallExpr); ok && calls(c.pass.TypesInfo, call, obj) {
+				fn(to, elem)
+			}
+		})
+	}
+}
+
+// readAnySinks is every expression whose value lands as one value in an
+// any: passed, stored, returned or assigned as one, or compared with ==
+// or != against one; and every argument of database/sql. A call defining
+// locals is a sink when every use of each any it defines is one (oldV,
+// newV := hidden(...) passed on to add(path, oldV, newV)).
+func (c *checker) readAnySinks() (sinks, sqlArgs map[ast.Expr]bool) {
+	info := c.pass.TypesInfo
+	sinks, sqlArgs = map[ast.Expr]bool{}, map[ast.Expr]bool{}
+	for _, f := range c.pass.Files {
+		c.flows(f, nil, func(to types.Type, v ast.Expr, _ types.Type, via *ast.CallExpr, elem bool) {
+			switch {
+			case !emptyInterface(to):
+			case via != nil && fromPackage(info, via, "database/sql"):
+				sqlArgs[ast.Unparen(v)] = true
+			case !elem:
 				sinks[ast.Unparen(v)] = true
 			}
+		})
+		ast.Inspect(f, func(n ast.Node) bool {
+			b, ok := n.(*ast.BinaryExpr)
+			if !ok || b.Op != token.EQL && b.Op != token.NEQ || info.Types[b.X].IsNil() || info.Types[b.Y].IsNil() {
+				return true
+			}
+			if emptyInterface(info.TypeOf(b.Y)) {
+				sinks[ast.Unparen(b.X)] = true
+			}
+			if emptyInterface(info.TypeOf(b.X)) {
+				sinks[ast.Unparen(b.Y)] = true
+			}
+			return true
 		})
 	}
 	uses := map[*types.Var][]*ast.Ident{}
@@ -262,7 +308,7 @@ func (c *checker) readAnySinks() map[ast.Expr]bool {
 			return true
 		})
 	}
-	return sinks
+	return sinks, sqlArgs
 }
 
 // fromPackage reports whether call calls a function or method of the
@@ -282,7 +328,7 @@ func (c *checker) converted(named *types.Named) []types.Type {
 			if c.testFile(f) {
 				continue
 			}
-			c.flows(f, nil, func(to types.Type, _ ast.Expr, vt types.Type, _ *ast.CallExpr) {
+			c.flows(f, nil, func(to types.Type, _ ast.Expr, vt types.Type, _ *ast.CallExpr, _ bool) {
 				iface, ok := types.Unalias(to).(*types.Named)
 				if !ok || iface.Obj().Pkg() != c.pass.Pkg || !types.IsInterface(iface) || vt == nil || types.IsInterface(vt) {
 					return

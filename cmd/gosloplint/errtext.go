@@ -84,8 +84,9 @@ func runErrtext(args []string, stdout, stderr io.Writer) int {
 // relation is errtext.Related over pkgs: an error of a package meets a
 // sentinel when one of their packages imports the other, directly or not,
 // or a package that matches the sentinel with errors.Is imports the
-// error's package or is it.
-func relation(pkgs []*packages.Package) errtext.Related {
+// error's package or is it. Its errtext.Mixed: a package matches both
+// sentinels with errors.Is.
+func relation(pkgs []*packages.Package) (errtext.Related, errtext.Mixed) {
 	imports := map[string][]string{}
 	users := map[string][]string{}
 	matched := func(p *packages.Package, n ast.Node) {
@@ -145,10 +146,14 @@ func relation(pkgs []*packages.Package) errtext.Related {
 		}
 		return visit(from)
 	}
-	return func(pkg string, o errtext.Declared) bool {
+	related := func(pkg string, o errtext.Declared) bool {
 		return reaches(pkg, o.Pkg) || reaches(o.Pkg, pkg) ||
 			slices.ContainsFunc(users[o.Qualified()], func(u string) bool { return reaches(u, pkg) })
 	}
+	mixed := func(a, b errtext.Declared) bool {
+		return slices.ContainsFunc(users[a.Qualified()], func(u string) bool { return slices.Contains(users[b.Qualified()], u) })
+	}
+	return related, mixed
 }
 
 // duplicateSentinels is the duplicate sentinels of pkgs, in package
@@ -173,7 +178,8 @@ func duplicateSentinels(pkgs []*packages.Package) []errtext.Duplicate {
 		}
 	}
 	var out []errtext.Duplicate
-	for _, d := range errtext.Duplicates(all, relation(pkgs)) {
+	related, mixed := relation(pkgs)
+	for _, d := range errtext.Duplicates(all, related, mixed) {
 		if !slices.ContainsFunc(dirs, func(dir *ignore.Directive) bool {
 			return dir.Analyzer == errtext.Analyzer.Name && dir.Covers(fset, errtext.Dup, d.Pos)
 		}) {

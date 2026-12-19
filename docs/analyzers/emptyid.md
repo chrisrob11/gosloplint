@@ -50,11 +50,35 @@ Not reported, because each is how Go says "nothing to do":
   removing what was never stored is rightly nothing to do, as `delete` on a
   missing map key is. One with an error result is still reported: it can
   say the ID was empty at no cost, unless its name says it removes on a
-  condition (`clearActiveIfMatches`, `deleteIfExists`): that is idempotent
-  by its name, as `os.RemoveAll` on a missing path is.
-- A function whose doc comment says an empty value is a no-op or ignored
-  ("Pass an empty session id to no-op"), and one whose name starts Try or
-  Maybe: both tell the caller that an empty input does nothing.
+  condition (`clearActiveIfMatches`, `deleteIfExists`), or its body takes
+  a missing target as done (it reads `http.StatusNotFound`,
+  `fs.ErrNotExist`, `apierrors.IsNotFound`): either is idempotent, as
+  `os.RemoveAll` on a missing path is.
+- A function whose doc comment says an empty value is a no-op, ignored or
+  legitimate ("Pass an empty session id to no-op"), and one whose name
+  starts Try or Maybe: both tell the caller that an empty input does
+  nothing.
+- A comment that says what the empty value means: one on its own line in
+  the guard's body (`// Root node.`), or one right above the guard that
+  speaks of the empty value ("an empty id means no assertion available").
+- A guard where empty is one of the defaults it names, joined by `||` to a
+  test of the same value against a non-empty constant (`name == "" ||
+  name == "host"`, `name == "" || name == PresetDefault`).
+- A guard joined by `||` to a flag read from a field or a method, negated
+  or not (`!settings.PromoteScopeMetadata || scope.name == ""`,
+  `!t.passDone.Load() || name == ""`): the call is already a no-op while
+  the feature is off or the state not reached. A bare bool parameter
+  (`!ok`) is not such a flag. A `fail-open` guard is reported whatever is
+  joined to it.
+- A guard of tests joined by `&&` that are each an emptiness test
+  (`len(vars) == 0 && len(names) == 0 && agentID == ""`): the call has
+  nothing to do only when every input is empty.
+- For `no-op`: a function that sends in a `select` with a `default`, which
+  drops its request when the queue is full by design; one that has stored
+  into a field or map entry before the guard, so the guard stops adding
+  optional parts of a result it has begun; and a guard on a name (its last
+  word `name` or `names`) that the function uses as a map key, a parsed
+  name recorded as data.
 - A guard joined by `||` to a map lookup keyed by the same ID
   (`id == "" || seen[id]`): an idempotent "nothing left to do", where an
   empty key would only pollute the map.
@@ -108,11 +132,12 @@ func (h *Handlers) enforceTabLease(tabID, owner string) error {
 
 ### `fail-open`
 
-Check the empty value like any other, or reject it where it is read so it
-never reaches the check. Do not flip the guard to `return false` without
-thinking: for a rate limiter keyed by client, that locks out every request
-whose key is empty. Give the empty key one shared bucket instead, so those
-requests are limited together.
+Deny the empty value, or reject it where it is read so it never reaches
+the check. In a rate limiter (the function or its type is named for a
+limit, limiter, throttle, rate or bucket), do not flip the guard to
+`return false`: that locks out every request whose key is empty. Give the
+empty key one shared bucket instead, so those requests are limited
+together; the finding says so only for a limiter.
 
 ```go
 // Before: a login with no key is never rate limited.

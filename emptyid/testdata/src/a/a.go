@@ -224,7 +224,7 @@ func (l *AttemptLimiter) Allow(key string) (bool, time.Duration) {
 		return true, 0
 	}
 	key = strings.TrimSpace(key)
-	if key == "" { // want `guard on empty key exits silently by granting permission, so Allow lets every call with no key through unchecked: check the empty key like any other \(a rate limiter gives it one shared bucket\), or reject it where it is read so it never reaches Allow`
+	if key == "" { // want `guard on empty key exits silently by granting permission, so Allow lets every call with no key through unchecked: check the empty key like any other, so all calls with none share one bucket, or reject it where it is read so it never reaches Allow`
 		return true, 0
 	}
 	return l.attempts[key] < 5, 0
@@ -864,4 +864,137 @@ func notConfigured(tableRef string) error {
 		return nil
 	}
 	return nil
+}
+
+// fail-open outside a rate limiter: deny the empty ID; a flag beside it
+// does not hide a grant.
+
+type router struct{ cfg struct{ Strict bool } }
+
+func (o *router) allowCrossInstance(ownerID string) bool {
+	if !o.cfg.Strict || ownerID == "" { // want `guard on empty ownerID exits silently by granting permission, so allowCrossInstance lets every call with no ownerID through unchecked: deny it \(return false\), or reject it where it is read so it never reaches allowCrossInstance`
+		return true
+	}
+	return false
+}
+
+// Not reported: empty is one of the defaults the guard names.
+
+func ensureNetwork(name string) error {
+	if name == "" || name == "host" {
+		return nil
+	}
+	return errors.New("create " + name)
+}
+
+const presetDefault = "default"
+
+func applyPreset(name string) error {
+	if name == "" || name == presetDefault {
+		return nil
+	}
+	return errors.New("load " + name)
+}
+
+// Not reported: a feature flag already makes the call a no-op.
+
+type promote struct{ Scope bool }
+
+type scope struct{ name string }
+
+func setScopeContext(sc scope, s promote) error {
+	if !s.Scope || sc.name == "" {
+		return nil
+	}
+	return errors.New("cache " + sc.name)
+}
+
+// Not reported: a comment says what the empty value means.
+
+// ValidateKey returns an error if the key is not valid.
+func ValidateKey(key string) error {
+	if key == "" {
+		// Root node.
+		return nil
+	}
+	return errors.New("bad key " + key)
+}
+
+func checkIdentity(expectedProjectID string) error {
+	// An empty id means "no assertion available", not "mismatch".
+	if expectedProjectID == "" {
+		return nil
+	}
+	return errors.New("project " + expectedProjectID)
+}
+
+// Not reported: a removal that takes a missing target as done is
+// idempotent, so nothing to remove is success.
+
+const codeNotFound = 404
+
+func removeContainer(idOrName string) error {
+	if idOrName == "" {
+		return nil
+	}
+	if status := len(idOrName); status == codeNotFound || status < 300 {
+		return nil
+	}
+	return errors.New("remove " + idOrName)
+}
+
+// Not reported: the call has nothing to do only when every input is
+// empty.
+
+func writeGatewayEnv(vars map[string]string, names []string, agentID string) {
+	if len(vars) == 0 && len(names) == 0 && agentID == "" {
+		return
+	}
+	fmt.Println(vars, names, agentID)
+}
+
+// Not reported: a fire-and-forget queue drops when full, by design.
+
+type tracker struct{ queue chan string }
+
+func (t *tracker) queueReconstruction(namespace, name string) {
+	if namespace == "" || name == "" {
+		return
+	}
+	select {
+	case t.queue <- namespace + "/" + name:
+	default:
+	}
+}
+
+// Not reported: one of several "if missing, stop adding" steps of a
+// result already begun.
+
+type larkConfig struct{ AppID string }
+
+func enrichGrantError(result map[string]any, cfg *larkConfig, code int) {
+	result["code"] = code
+	if cfg == nil || cfg.AppID == "" {
+		return
+	}
+	result["console_url"] = "https://console/" + cfg.AppID
+}
+
+// Not reported: a parsed name recorded as a map key is data to filter.
+
+func addParamName(dst map[string]bool, name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	dst[name] = true
+}
+
+// Reported: an ID stored as a map key is still a dropped ID.
+
+func (b *Bindings) storeSession(sessionID string) {
+	if sessionID == "" { // want `guard on empty sessionID exits silently: storeSession returns early`
+		return
+	}
+	b.m[sessionID] = "x"
 }

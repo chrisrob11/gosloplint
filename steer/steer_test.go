@@ -17,7 +17,7 @@ func TestForwarders(t *testing.T) {
 }
 
 func TestReturnChecks(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "fixture", "dictated", "gen", "api", "example.com/hooks")
+	analysistest.Run(t, analysistest.TestData(), steer.Analyzer, "fixture", "dictated", "gen", "api", "example.com/hooks", "example.com/internal/worker")
 }
 
 // TestImplementationsAcrossTheModule reads a module whose interfaces are

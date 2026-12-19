@@ -3,6 +3,17 @@ package forward
 import _ "unsafe"
 
 // Generic callee, inferred: reported, its instantiation is the signature.
+// remoteKeyed is the package's own word, called throughout: renaming it
+// to the export's name merges two names the package uses apart. Not
+// reported.
+func ArtifactsOpenAway(key string) bool { return remoteKeyed(key) }
+
+func remoteKeyed(key string) bool { return key != "" }
+
+func fetch(key string) bool { return remoteKeyed(key) && remoteKeyed(key+"/") }
+
+func store(key string) bool { return remoteKeyed(key) || key == "-" }
+
 // It is exported and the callee is not: the fix is a rename.
 func IsReservedID(id ID) bool { return isReserved(id) } // want `alias: IsReservedID only calls the unexported isReserved, of the same signature, with its own parameters: rename isReserved to IsReservedID and delete the wrapper`
 

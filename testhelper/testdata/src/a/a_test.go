@@ -319,6 +319,50 @@ func TestLoadEmpty(t *testing.T) {
 	}
 }
 
+// Not reported: a type assertion on the error checks which error a test
+// got, as errors.As does.
+func mustSchema(t *testing.T, doc string) *Doc {
+	t.Helper()
+	s, err := ParseSchema(doc)
+	if err != nil {
+		t.Fatalf("ParseSchema: %v", err)
+	}
+	return s
+}
+
+func TestParseSchemaUnsupported(t *testing.T) {
+	_, err := ParseSchema("{}")
+	ue, ok := err.(*UnsupportedError)
+	if !ok {
+		t.Fatalf("expected *UnsupportedError, got %T", err)
+	}
+	_ = ue
+}
+
+// Not reported: the helper's doc says the error is an invariant no test
+// can reach.
+
+// mustCyclePaths runs CyclePaths and fails the test on its error, which
+// only a broken internal invariant can produce.
+func mustCyclePaths(t *testing.T, s string) []string {
+	t.Helper()
+	paths, err := CyclePaths(s)
+	if err != nil {
+		t.Fatalf("CyclePaths: %v", err)
+	}
+	return paths
+}
+
+// Reported, with the way out for an error no test can reach.
+func mustGrant(t *testing.T) *Doc { // want `mustGrant fails the test on the error of NewGrant, and no test in this package asserts NewGrant's error cases: add a test of NewGrant's error cases \(call it with bad input and check the error with require.Error or errors.Is\); the helper can stay for setup. If no input a test can build makes NewGrant fail, say in the helper's doc that the error is an unreachable invariant, or return \(T, error\) from the helper so each caller checks it`
+	t.Helper()
+	g, err := NewGrant()
+	if err != nil {
+		t.Fatalf("NewGrant: %v", err)
+	}
+	return g
+}
+
 // Not reported: entry points never start with must.
 func TestA(t *testing.T) {
 	if _, err := Parse("x"); err != nil {
@@ -329,4 +373,4 @@ func TestA(t *testing.T) {
 var _ = []any{mustParse, mustKey, MustVal, mustMk, h.mustY, mustRng, mustMixed, mustAlias,
 	mustJSON, mustParseURL, mustRead, mustConf, mustCount, mustFind, mustGolden, mustCall,
 	mustAssert, mustBuild, openDB, commust, mustGet, mustGetFrom, mustOther, mustLogged, mustShared, mustSub,
-	mustSpec, mustDecode, mustLoad}
+	mustSpec, mustDecode, mustLoad, mustSchema, mustCyclePaths, mustGrant}

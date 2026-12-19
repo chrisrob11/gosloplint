@@ -72,6 +72,12 @@ Not reported:
   package's test counts, since moving the package would break that test;
 - a package whose only importer is a consumer's: it is an entry point of
   the library, which the app uses;
+- a package whose doc says code outside the repository uses it ("shared
+  with Radar Hub", "also used by", "another repo", "downstream"), and a
+  test kit, a package named `*test` as `testing/fstest` is, whose
+  conformance suite or fakes other modules' tests run: the scan cannot see
+  those importers;
+- a package of a fork (see `tinymodule` below);
 - a package whose only importer is in its own module, unless
   `-same-module`. A module's public sub-packages are often imported inside
   the repository by one package and outside it by apps: one analyzer per
@@ -108,9 +114,19 @@ Not reported:
   `.local` and `.internal` names);
 - a module with no package another module could import: commands and
   `internal` packages only, as an app's own module;
-- a module that directly requires a module no other scanned module
-  requires: it keeps that dependency out of its neighbours' builds, which
-  is a reason to stand apart;
+- a module that directly requires a module the neighbour it would join
+  does not require: merging would add that dependency to the neighbour's
+  build, so keeping it out is a reason to stand apart;
+- a fork: a module another scanned `go.mod` swaps in for upstream with a
+  `replace` to its directory, whose owner (the host, and on GitHub, GitLab,
+  Bitbucket or Codeberg the owner too) is no other scanned module's, as
+  `third_party/clipboard` for `github.com/atotto/clipboard`. Its
+  dependencies import it by the upstream path, so folding it into a module
+  of the repository would break every one of them;
+- a library released on its own: two or more other scanned modules require
+  it directly, its directory has its own README and LICENSE, and its path
+  is not under the owner of the module it would join (a vanity path, as
+  `tuios.dev/cellstr` beside `github.com/acme/tuios`);
 - a module whose directory holds another scanned module: that is where its
   nested modules would go, not the one to move;
 - a module scanned alone, with no neighbour to join.

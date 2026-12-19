@@ -37,6 +37,9 @@ type forwarder struct {
 	// linknamed are the names a //go:linkname directive of the package
 	// names locally.
 	linknamed map[string]bool
+	// callCount is how many calls of each function the package's files,
+	// tests included, make; nil until read.
+	callCount map[*types.Func]int
 }
 
 // forwarding is one forwarder found: fn, declared by decl, calls callee.
@@ -91,6 +94,9 @@ func (fw *forwarder) run() {
 			case g.twin():
 				c.report(fd.Name, TwinWrapper, fmt.Sprintf(msgTwin, wrapper, callee))
 			case fw.family(fd):
+			case g.fn.Exported() && !g.callee.Exported() && fw.calls(g.callee) > 1+aliasCallers:
+				// The unexported name is the package's own word for it,
+				// used throughout; the export is its API name.
 			case g.fn.Exported() && !g.callee.Exported():
 				c.report(fd.Name, Alias, fmt.Sprintf(msgAliasExport, wrapper, callee, g.callee.Name(), g.fn.Name()))
 			default:
@@ -98,6 +104,29 @@ func (fw *forwarder) run() {
 			}
 		}
 	}
+}
+
+// aliasCallers is how many callers besides the wrapper an unexported
+// function may have and still take the exported name: past it, renaming
+// it rewrites the package's own word for the thing.
+const aliasCallers = 2
+
+// calls is how many calls of fn the package's files make.
+func (fw *forwarder) calls(fn *types.Func) int {
+	if fw.callCount == nil {
+		fw.callCount = map[*types.Func]int{}
+		for _, f := range fw.c.pass.Files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if callee, ok := typeutil.Callee(fw.c.pass.TypesInfo, call).(*types.Func); ok {
+						fw.callCount[callee.Origin()]++
+					}
+				}
+				return true
+			})
+		}
+	}
+	return fw.callCount[fn.Origin()]
 }
 
 // twin reports whether g's callee is named for it with the first letter

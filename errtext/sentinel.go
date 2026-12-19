@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 	"strings"
 
@@ -121,15 +122,18 @@ const genericWords = 4
 // error.
 type Related func(pkg string, o Declared) bool
 
+// Mixed reports whether one package matches both a and b with errors.Is:
+// its callers mix the two sentinels.
+type Mixed func(a, b Declared) bool
+
 // Duplicates is the sentinels of all that share their message with an
-// exported sentinel of another package, in the order of all. Two
-// unexported sentinels with one message are not duplicates: no caller
-// outside their packages can match either, so only the text repeats. Nor
-// is an unexported sentinel of a generic message, of genericWords or
-// fewer, and a sentinel of another package that related says its errors
-// never meet: each package says the same short thing on its own. A nil
-// related takes every two packages to meet.
-func Duplicates(all []Declared, related Related) []Duplicate {
+// exported sentinel of another package, in the order of all. Not
+// duplicates, of a generic message (genericWords or fewer): an unexported
+// one and one related says it never meets, and two exported ones of
+// public packages that mixed says no package matches together, as each is
+// its package's API and merging them breaks callers for no gain. A nil
+// related or mixed takes every two to meet.
+func Duplicates(all []Declared, related Related, mixed Mixed) []Duplicate {
 	byMsg := map[string][]Declared{}
 	for _, d := range all {
 		byMsg[Normalize(d.Message)] = append(byMsg[Normalize(d.Message)], d)
@@ -137,11 +141,19 @@ func Duplicates(all []Declared, related Related) []Duplicate {
 	var out []Duplicate
 	for _, d := range all {
 		var others []Declared
-		generic := !d.Exported && words(Normalize(d.Message)) <= genericWords
+		generic := words(Normalize(d.Message)) <= genericWords
 		for _, o := range byMsg[Normalize(d.Message)] {
-			if o.Pkg != d.Pkg && o.Exported && (!generic || related == nil || related(d.Pkg, o)) {
-				others = append(others, o)
+			if o.Pkg == d.Pkg || !o.Exported {
+				continue
 			}
+			switch {
+			case !generic:
+			case !d.Exported && related != nil && !related(d.Pkg, o):
+				continue
+			case d.Exported && public(d.Pkg) && public(o.Pkg) && mixed != nil && !mixed(d, o):
+				continue
+			}
+			others = append(others, o)
 		}
 		if len(others) == 0 {
 			continue
@@ -150,4 +162,10 @@ func Duplicates(all []Declared, related Related) []Duplicate {
 		out = append(out, Duplicate{Declared: d, Others: others})
 	}
 	return out
+}
+
+// public reports whether pkg is importable from outside its module: no
+// element of its path is internal.
+func public(pkg string) bool {
+	return !slices.Contains(strings.Split(pkg, "/"), "internal")
 }

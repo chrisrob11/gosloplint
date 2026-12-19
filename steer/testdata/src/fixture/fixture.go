@@ -45,14 +45,15 @@ func Shapes() []Shape { return []Shape{&Circle{}} }
 func Grid() [][2]Shape { return nil }
 
 // The standard library's interfaces are its currency: io.Reader is not
-// reported, unless one concrete type is all it hides.
+// reported, even when one unexported type is all it hides (a body
+// reader, a Transport's http.RoundTripper).
 func IOReader() io.Reader { return nil }
 
 type rd struct{}
 
 func (rd) Read([]byte) (int, error) { return 0, nil }
 
-func stdOne() io.Reader { return rd{} } // want `returns-one-concrete: stdOne returns the interface io.Reader, but every return statement returns rd: return rd\.`
+func stdOne() io.Reader { return rd{} }
 
 // StdOne is exported and hides its unexported type behind another
 // package's interface, as hash/crc32.New does.
@@ -153,6 +154,34 @@ func Both() (Shape, Shape) { return Square{}, Square{} }
 func Tuple() (Shape, error) { return pair() }
 
 func pair() (*Circle, error) { return nil, nil }
+
+// Job is what the package's own Scheduler takes: NewJob adapts a func to
+// that API, as http.HandlerFunc does. Not reported.
+type Job interface{ Do() }
+
+type job struct{ do func() }
+
+func (j job) Do() { j.do() }
+
+func NewJob(do func()) Job { return job{do: do} }
+
+type Scheduler interface{ Schedule(j Job) }
+
+// Logger is returned by NewLogger and NewDefaultLogger both, in a package
+// other modules import: its importers hold the interface. Not reported.
+type Logger interface{ Info(msg string) }
+
+type logger struct{}
+
+func (logger) Info(string) {}
+
+func NewLogger() Logger { return logger{} }
+
+func NewDefaultLogger() Logger {
+	l := NewLogger()
+	l.Info("ready")
+	return l
+}
 
 // Store has one implementation, so its constructor should return it.
 type Store interface{ Get() int }

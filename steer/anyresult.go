@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,16 +18,31 @@ const (
 	msgAnyGeneric = "%s returns %s, and %d types implement %s here: make the interface generic over the result " +
 		"(%s[R any], with R in place of any), so each implementation names the type it returns and callers need no type assertion"
 	msgAnyTyped = "%s returns %s, but every value it returns is %s: return %s, so callers need no type assertion"
-	msgAnyNull  = "%s returns %s, but every value it returns is nil or %s: return *%s, nil for none, so callers need no type assertion; " +
+	msgAnyImpls = "%s returns %s, but every implementation here returns %s: return %s, so callers need no type assertion"
+	msgAnyOK    = "%s returns %s, but every value it returns is %s, and nil only beside false: return %s, " +
+		"its zero value beside false, so callers need no type assertion"
+	msgAnyNull = "%s returns %s, but every value it returns is nil or %s: return *%s, nil for none, so callers need no type assertion; " +
 		"database/sql and encoding/json read a nil pointer as NULL and null. Where a caller stores the result in an any, " +
 		"test the pointer for nil before storing it: a nil *%s in an any is not nil"
+	msgAnyDeref = "%s returns %s, nil or what its parameter %s points to: database/sql reads a nil pointer as NULL " +
+		"and encoding/json writes null, so pass the pointer itself where %s is called and delete %s"
 	msgAnyParam = "%s returns its parameter %s unchanged as any: make it generic, [T any] with %s T and a T result, " +
 		"so callers get back the type they passed"
 	msgAnyShape = "%s returns %s built under fixed keys (%s): define a struct with json tags for that shape and return it, " +
 		"so callers and the compiler know its fields"
+	msgAnyObject = "%s returns %s built as a Kubernetes %s object under fixed keys (%s): build it as k8s.io/api's typed %s " +
+		"(networkingv1.NetworkPolicy for a NetworkPolicy, corev1.Pod for a Pod), so the compiler checks its fields, and convert it with " +
+		"runtime.DefaultUnstructuredConverter.ToUnstructured where a map is needed"
 	msgAnyPairs = "%s returns %s of key-value pairs: one misaligned pair logs !BADKEY at run time. " +
-		"Return []slog.Attr (slog.String, slog.Int, ...) and log with LogAttrs, so the compiler checks each pair"
+		"Return []slog.Attr (slog.String, slog.Int, slog.Any for a value of any type) and log with LogAttrs, so the compiler checks each pair; " +
+		"a caller that appends its own pairs appends slog.Attr values instead, and one passing the pairs on as ...any " +
+		"(slog.Info(msg, args...)) logs with LogAttrs(ctx, level, msg, attrs...)"
 )
+
+// opaque matches a doc comment saying why a result is any: it is opaque,
+// callers type-assert it to a type it names, or it is exposed as any on
+// purpose.
+var opaque = regexp.MustCompile(`(?i)\bopaque\b|type[- ]assert(s|ed)? (it|them|the \w+) to\b|\b(exposed|returned|kept) as (an? )?(any|interface\{\})`)
 
 // origin is where a value returned as an any-holding type comes from.
 type origin int
@@ -58,6 +74,9 @@ type anyValue struct {
 	typ    types.Type
 	keys   []string
 	name   string
+	// kind is the constant "kind" key's value of a shaped map built with
+	// an "apiVersion" key: a Kubernetes object.
+	kind string
 }
 
 // funcBody is a function with a body whose returned values steer reads: its
@@ -71,10 +90,17 @@ type funcBody struct {
 // anyResult reports the result res at pos of rc's function, which holds
 // any, by what the function returns there; with no body, an interface
 // method's, by its type alone.
+//
+// A doc comment saying why the result is any (callers type-assert it, it
+// is opaque, it is exposed as any) is the author's answer, and leaves it
+// alone.
 func (c *checker) anyResult(rc resultCtx, res ast.Expr, pos int) {
 	site, typ := rc.site, types.ExprString(res)
+	if rc.doc != nil && opaque.MatchString(rc.doc.Text()) {
+		return
+	}
 	if rc.body == nil {
-		c.interfaceAny(rc, res, typ)
+		c.interfaceAny(rc, res, typ, pos)
 		return
 	}
 	vals, nils, ok := funcBody{c, rc.ft, rc.body}.returns(pos, rc.n)
@@ -84,44 +110,255 @@ func (c *checker) anyResult(rc resultCtx, res ast.Expr, pos int) {
 	}
 	switch v, how := verdict(vals); how {
 	case shaped:
-		// A test builds a map for an API that takes one: a fixture, not a
-		// shape the package owns.
-		if !strings.HasSuffix(c.pass.Fset.Position(res.Pos()).Filename, "_test.go") {
-			c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, site, typ, quoteKeys(v.keys)))
-		}
+		c.anyShape(rc, res, v)
 	case pairs:
 		c.report(res, AnyPairs, fmt.Sprintf(msgAnyPairs, site, typ))
 	case typed:
-		conc := types.TypeString(v.typ, c.qualifier)
-		switch {
-		case !nils || nilable(v.typ):
-			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyTyped, site, typ, conc, conc))
-		case !c.intoAny(rc.fn):
-			// Every result landing in an any (a FieldChange.OldValue, an
-			// any parameter) needs the untyped nil: a *T there is never nil.
-			c.report(res, AnyNil, fmt.Sprintf(msgAnyNull, site, typ, conc, conc, conc))
-		}
+		c.anyTyped(rc, res, pos, v.typ, nils)
 	case param:
 		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyParam, site, v.name, v.name))
 	}
 }
 
-// interfaceAny reports an interface method's any result res. It leaves
-// alone an any result of a method that also takes an any (a door for
-// templates or reflection, as Param(key any) (any, error) is), a
-// map[string]any (a document of keys the user writes: front matter,
-// options), and a method another package's interface fixes. With two or
-// more implementations in the package, the fix is a type parameter.
-func (c *checker) interfaceAny(rc resultCtx, res ast.Expr, typ string) {
-	t := c.pass.TypesInfo.TypeOf(res)
-	switch {
-	case emptyInterface(t) && takesAny(c.pass.TypesInfo, rc.ft), stringMapOfAny(t), c.mirrors(rc.fn):
-	case c.implementations(rc.owner) >= 2:
-		name := rc.owner.Obj().Name()
-		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyGeneric, rc.site, typ, c.implementations(rc.owner), name, name))
-	default:
-		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyBare, rc.site, typ))
+// anyShape reports a result built under fixed keys. It leaves alone a test
+// file's (a fixture for an API that takes a map), and a result some call
+// passes, stores or returns as a map of its own type: the parameter, field
+// or result there dictates the map (Params(map[string]any), a registry of
+// handlers returning (map[string]any, error)). A Kubernetes object is
+// reported however it is passed on: its kind's typed struct converts to
+// the map a client takes.
+func (c *checker) anyShape(rc resultCtx, res ast.Expr, v anyValue) {
+	if strings.HasSuffix(c.pass.Fset.Position(res.Pos()).Filename, "_test.go") {
+		return
 	}
+	t := c.pass.TypesInfo.TypeOf(res)
+	dictated := false
+	c.callFlows(rc.obj, func(to types.Type, elem bool) {
+		dictated = dictated || !elem && types.Identical(to, t)
+	})
+	switch typ := types.ExprString(res); {
+	case v.kind != "":
+		c.report(res, AnyShape, fmt.Sprintf(msgAnyObject, rc.site, typ, v.kind, quoteKeys(v.keys), v.kind))
+	case dictated:
+	default:
+		c.report(res, AnyShape, fmt.Sprintf(msgAnyShape, rc.site, typ, quoteKeys(v.keys)))
+	}
+}
+
+// anyTyped reports a result every value of which is t, or nil when nils.
+// The fix for a nil beside false is t itself. Otherwise it leaves alone a
+// result some caller stores or compares as an any, where a nil pointer
+// would not be nil (setOpt(p, key, v) testing v != nil), and a nil slice or
+// map some caller hands database/sql, where the untyped nil is NULL and a
+// nil []byte is up to the driver. A nil or a parameter's pointee is fixed by
+// passing the pointer.
+func (c *checker) anyTyped(rc resultCtx, res ast.Expr, pos int, t types.Type, nils bool) {
+	site, typ := rc.site, types.ExprString(res)
+	conc := types.TypeString(t, c.qualifier)
+	if !nils {
+		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyTyped, site, typ, conc, conc))
+		return
+	}
+	if c.nilBesideFalse(rc.body, pos, rc.n) {
+		// An exported function hiding an unexported type behind any keeps
+		// it out of its API on purpose: callers could not name it.
+		if rc.fn == nil || !rc.fn.Exported() || exportedType(t) || !isNamed(t) {
+			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyOK, site, typ, conc, conc))
+		}
+		return
+	}
+	intoAny, intoSQL := c.landing(rc.obj)
+	_, ptr := t.(*types.Pointer)
+	switch {
+	case intoAny:
+	case nilable(t):
+		if ptr || !intoSQL {
+			c.report(res, ReturnsAny, fmt.Sprintf(msgAnyTyped, site, typ, conc, conc))
+		}
+	default:
+		if p := c.derefsParam(rc, pos, t); p != "" {
+			c.report(res, AnyNil, fmt.Sprintf(msgAnyDeref, site, typ, p, rc.site, rc.site))
+			return
+		}
+		c.report(res, AnyNil, fmt.Sprintf(msgAnyNull, site, typ, conc, conc, conc))
+	}
+}
+
+func isNamed(t types.Type) bool {
+	_, ok := types.Unalias(deref(t)).(*types.Named)
+	return ok
+}
+
+// nilBesideFalse reports whether every return statement of body handing
+// back nil at pos hands back the constant false at one bool position, the
+// same in each: v, ok's none.
+func (c *checker) nilBesideFalse(body *ast.BlockStmt, pos, n int) bool {
+	info := c.pass.TypesInfo
+	okAt := make([]bool, n)
+	for i := range okAt {
+		okAt[i] = i != pos
+	}
+	seen := false
+	ast.Inspect(body, func(node ast.Node) bool {
+		switch r := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(r.Results) != n || !info.Types[r.Results[pos]].IsNil() {
+				break
+			}
+			seen = true
+			for i, e := range r.Results {
+				tv := info.Types[e]
+				okAt[i] = okAt[i] && tv.Value != nil && tv.Value.Kind() == constant.Bool && !constant.BoolVal(tv.Value)
+			}
+		}
+		return true
+	})
+	return seen && slices.Contains(okAt, true)
+}
+
+// derefsParam is the name of the pointer parameter, of element type t,
+// whose pointee is every non-nil value body returns at pos, or "".
+func (c *checker) derefsParam(rc resultCtx, pos int, t types.Type) string {
+	info := c.pass.TypesInfo
+	var param *types.Var
+	ok := true
+	ast.Inspect(rc.body, func(node ast.Node) bool {
+		switch r := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(r.Results) != rc.n || info.Types[r.Results[pos]].IsNil() {
+				break
+			}
+			p := c.pointee(rc.ft, r.Results[pos])
+			if p == nil || param != nil && p != param || !types.Identical(deref(p.Type()), t) {
+				ok = false
+			}
+			param = p
+		}
+		return ok
+	})
+	if !ok || param == nil {
+		return ""
+	}
+	return param.Name()
+}
+
+// pointee is the pointer parameter of ft that e dereferences, or nil.
+func (c *checker) pointee(ft *ast.FuncType, e ast.Expr) *types.Var {
+	star, ok := ast.Unparen(e).(*ast.StarExpr)
+	if !ok {
+		return nil
+	}
+	id, ok := ast.Unparen(star.X).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	v, ok := c.pass.TypesInfo.Uses[id].(*types.Var)
+	if !ok || v.Parent() != c.pass.TypesInfo.Scopes[ft] {
+		return nil
+	}
+	if _, ptr := v.Type().(*types.Pointer); !ptr {
+		return nil
+	}
+	return v
+}
+
+// interfaceAny reports an interface method's any result res at pos by what
+// the package's implementations return there: one type from all, or a
+// type each in an interface no collection holds (a type parameter). It
+// leaves alone a method that also takes an any (Param(key any) (any,
+// error)), a map[string]any, a method another package's interface fixes,
+// and one whose implementations steer cannot read or that return several
+// types (a JS eval's result, raw or compact events in one registry).
+func (c *checker) interfaceAny(rc resultCtx, res ast.Expr, typ string, pos int) {
+	t := c.pass.TypesInfo.TypeOf(res)
+	if emptyInterface(t) && takesAny(c.pass.TypesInfo, rc.ft) || stringMapOfAny(t) || c.mirrors(rc.fn) || rc.fn == nil {
+		return
+	}
+	got, ok := c.implResults(rc.owner, rc.fn.Name(), pos, rc.n)
+	if !ok {
+		return
+	}
+	if !slices.ContainsFunc(got, func(t types.Type) bool { return !types.Identical(t, got[0]) }) {
+		conc := types.TypeString(got[0], c.qualifier)
+		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyImpls, rc.site, typ, conc, conc))
+		return
+	}
+	if !c.heldInCollection(rc.owner) {
+		name := rc.owner.Obj().Name()
+		c.report(res, ReturnsAny, fmt.Sprintf(msgAnyGeneric, rc.site, typ, len(got), name, name))
+	}
+}
+
+// implResults is the one concrete type each package-level implementation
+// of owner returns at pos of its method name, in the package's non-test
+// files; false when there is none, when one's method is not in them or
+// returns no one type, or when a generic type has the method: Typed[T]
+// erasing its T behind the interface.
+func (c *checker) implResults(owner *types.Named, name string, pos, n int) ([]types.Type, bool) {
+	if owner == nil {
+		return nil, false
+	}
+	it := owner.Underlying().(*types.Interface)
+	var out []types.Type
+	scope := c.pass.Pkg.Scope()
+	for _, tname := range scope.Names() {
+		tn, ok := scope.Lookup(tname).(*types.TypeName)
+		if !ok || tn.IsAlias() || c.inTestFile(tn) || types.IsInterface(tn.Type()) {
+			continue
+		}
+		recv := types.Type(types.NewPointer(tn.Type()))
+		if named, ok := tn.Type().(*types.Named); ok && named.TypeParams().Len() > 0 {
+			if obj, _, _ := types.LookupFieldOrMethod(recv, true, c.pass.Pkg, name); obj != nil {
+				return nil, false
+			}
+			continue
+		}
+		if !types.Implements(recv, it) {
+			continue
+		}
+		m, _, _ := types.LookupFieldOrMethod(recv, true, c.pass.Pkg, name)
+		fn, ok := m.(*types.Func)
+		d := c.declOf(fn)
+		if !ok || d == nil || d.Body == nil {
+			return nil, false
+		}
+		vals, nils, known := funcBody{c, d.Type, d.Body}.returns(pos, n)
+		v, how := verdict(vals)
+		if !known || how != typed || nils && !nilable(v.typ) {
+			return nil, false
+		}
+		out = append(out, v.typ)
+	}
+	return out, len(out) > 0
+}
+
+// heldInCollection reports whether a variable, parameter or field of the
+// package holds named in a slice, array or map: a registry of mixed
+// implementations, which one type parameter cannot type.
+func (c *checker) heldInCollection(named *types.Named) bool {
+	for _, obj := range c.pass.TypesInfo.Defs {
+		v, ok := obj.(*types.Var)
+		if !ok {
+			continue
+		}
+		var elem types.Type
+		switch u := types.Unalias(v.Type()).Underlying().(type) {
+		case *types.Slice:
+			elem = u.Elem()
+		case *types.Array:
+			elem = u.Elem()
+		case *types.Map:
+			elem = u.Elem()
+		}
+		if elem != nil && types.Identical(elem, named) {
+			return true
+		}
+	}
+	return false
 }
 
 // mirrors reports whether fn, an interface method, has the name and
@@ -155,27 +392,6 @@ func stringMapOfAny(t types.Type) bool {
 	}
 	b, ok := m.Key().Underlying().(*types.Basic)
 	return ok && b.Kind() == types.String && emptyInterface(m.Elem())
-}
-
-// implementations counts the package-level types of the package's
-// non-test files that implement named; 0 for nil.
-func (c *checker) implementations(named *types.Named) int {
-	if named == nil {
-		return 0
-	}
-	it := named.Underlying().(*types.Interface)
-	n := 0
-	scope := c.pass.Pkg.Scope()
-	for _, name := range scope.Names() {
-		tn, ok := scope.Lookup(name).(*types.TypeName)
-		if !ok || tn.IsAlias() || c.inTestFile(tn) || types.IsInterface(tn.Type()) {
-			continue
-		}
-		if types.Implements(tn.Type(), it) || types.Implements(types.NewPointer(tn.Type()), it) {
-			n++
-		}
-	}
-	return n
 }
 
 // verdict is what vals, the non-nil values a function returns at one
@@ -276,11 +492,13 @@ func (f funcBody) valueOf(e ast.Expr, depth int) anyValue {
 
 // builder gathers what a function puts into one map or slice: constant
 // keys, the values put into a slice in chunks (a literal's elements, one
-// append's arguments), and whether anything was put in another way.
+// append's arguments), whether anything was put in another way, and the
+// constant kind of a Kubernetes object (a map with apiVersion and kind).
 type builder struct {
 	passed bool
 	keys   []string
 	chunks [][]ast.Expr
+	kind   string
 }
 
 // literal adds lit's keys and elements.
@@ -297,6 +515,11 @@ func (b *builder) literal(c *checker, lit *ast.CompositeLit) {
 			continue
 		}
 		b.key(c, kv.Key)
+		if k := c.pass.TypesInfo.Types[kv.Key].Value; k != nil && k.Kind() == constant.String && constant.StringVal(k) == "kind" {
+			if v := c.pass.TypesInfo.Types[kv.Value].Value; v != nil && v.Kind() == constant.String {
+				b.kind = constant.StringVal(v)
+			}
+		}
 	}
 	if len(elems) > 0 {
 		b.chunks = append(b.chunks, elems)
@@ -322,7 +545,11 @@ func (b *builder) value(f funcBody, depth int) anyValue {
 	case b.passed, len(b.keys) == 0 && len(b.chunks) == 0:
 		return anyValue{origin: passed}
 	case len(b.chunks) == 0:
-		return anyValue{origin: shaped, keys: b.keys}
+		v := anyValue{origin: shaped, keys: b.keys}
+		if slices.Contains(b.keys, "apiVersion") {
+			v.kind = b.kind
+		}
+		return v
 	case len(b.keys) > 0:
 		return anyValue{origin: passed}
 	}

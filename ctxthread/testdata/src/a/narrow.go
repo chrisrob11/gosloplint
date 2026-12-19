@@ -99,16 +99,21 @@ var _ io.Writer = (*forwarder)(nil)
 
 // Reported: the interface it implements (fmt.Stringer) never reads the
 // context, so Run could take one.
-type module struct {
-	ctx  context.Context // want `struct-field: context.Context stored in a struct`
+type Module struct {
+	ctx  context.Context // want `struct-field: Module keeps context.Background in its field ctx`
 	name string
 }
 
-func (m module) String() string { return m.name }
+func newModule(name string) Module {
+	return Module{ctx: context.Background(), name: name} // want `background: context.Background creates`
+}
 
-func (m module) Run() error { return query(m.ctx, m.name) }
+func (m Module) String() string { return m.name }
 
-var _ fmt.Stringer = module{}
+// Run runs the module.
+func (m Module) Run() error { return query(m.ctx, m.name) }
+
+var _ fmt.Stringer = Module{}
 
 // Not reported: the lease's context is what it gives, cancelled when the
 // lease is lost.
@@ -136,9 +141,10 @@ func (t *txn) If(cmp string) *txn {
 
 func (t *txn) Commit() error { return query(t.ctx, "commit") }
 
-// A queue whose methods could take ctx but use a stored TODO: reported.
+// A queue whose methods could take ctx but use a stored TODO, filled in
+// positionally: reported.
 type PriorityQueue struct {
-	ctx context.Context // want `struct-field: context.Context stored in a struct`
+	ctx context.Context // want `struct-field: PriorityQueue keeps context.TODO in its field ctx`
 	key string
 }
 
@@ -151,4 +157,4 @@ func (q *PriorityQueue) Dequeue() (string, error) { return q.key, query(q.ctx, q
 
 var _, _, _, _ = createPool, stopBounded, serveUntil, probe
 var _, _, _, _ = contextType, isUnset, backendCtx, endBackend
-var _, _, _ = runContract, newTxn, NewPriorityQueue
+var _, _, _, _ = runContract, newTxn, NewPriorityQueue, newModule
