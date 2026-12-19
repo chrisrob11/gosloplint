@@ -25,8 +25,41 @@ func TestBodyNeedsCodeToExtract(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), lengthOnly, "bodies")
 }
 
+// TestBodyFixFitsWhereTheCommentSits: a long comment opening a function
+// belongs in its doc, or main's in the package doc; one inside a literal,
+// above one statement or opening a subtest is trimmed to its why; one that
+// recounts history is cut; only one above several statements is extracted.
+func TestBodyFixFitsWhereTheCommentSits(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), lengthOnly, "bodyfix", "forkscript")
+}
+
+// TestNarrates: in a test, numbered steps each state a rule, and become
+// subtests rather than being deleted.
 func TestNarrates(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), lengthOnly, "steps")
+}
+
+// TestTestDocsAndAnnotations: a test's long doc is told what a test doc
+// says, not a contract; swaggo annotation lines are not counted.
+func TestTestDocsAndAnnotations(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), lengthOnly, "testdocs")
+}
+
+// TestDisablingACheckDisablesItsCases: body-doc, body-why and body-history
+// are cases of body, narrates-test of narrates.
+func TestDisablingACheckDisablesItsCases(t *testing.T) {
+	a := comment.New(comment.Settings{Disable: []string{comment.Body, comment.Narrates, comment.Density}})
+	for _, pkg := range []string{"bodyfix", "forkscript", "steps"} {
+		if got := diagnostics(t, a, pkg); len(got) != 0 {
+			t.Errorf("body and narrates disabled, %s: %q", pkg, got)
+		}
+	}
+	a = comment.New(comment.Settings{Disable: []string{comment.BodyWhy, comment.Density}})
+	for _, d := range diagnostics(t, a, "bodyfix") {
+		if strings.HasPrefix(d, comment.BodyWhy+":") {
+			t.Errorf("body-why disabled: %q", d)
+		}
+	}
 }
 
 // TestStandardLibraryForksAreSkipped: a file carrying the Go Authors'
@@ -135,7 +168,7 @@ func TestBodyIsItsOwnCheck(t *testing.T) {
 // key and an ignore directive (comment:length) name.
 func TestEveryFindingHasItsCheckAsCategory(t *testing.T) {
 	var rec recorder
-	for _, r := range analysistest.Run(&rec, analysistest.TestData(), comment.Analyzer, "kinds", "dense", "bodies", "steps") {
+	for _, r := range analysistest.Run(&rec, analysistest.TestData(), comment.Analyzer, "kinds", "dense", "bodies", "steps", "bodyfix", "forkscript") {
 		for _, d := range r.Diagnostics {
 			want, _, _ := strings.Cut(d.Message, ": ")
 			if d.Category != want {
@@ -176,7 +209,7 @@ func TestBadSettings(t *testing.T) {
 		s    comment.Settings
 		want string
 	}{
-		{comment.Settings{Disable: []string{"lengths"}}, `disable[0]: unknown check "lengths" (known: length, field, inline, body, narrates, density)`},
+		{comment.Settings{Disable: []string{"lengths"}}, `disable[0]: unknown check "lengths" (known: length, field, inline, body, narrates, density, body-doc, body-why, body-history, narrates-test)`},
 		{comment.Settings{Limits: comment.Limits{Inline: -1}}, "limits.inline: -1 is negative"},
 		{comment.Settings{Density: 101}, "density: 101 is not a percentage from 1 to 100"},
 		{comment.Settings{Density: -1}, "density: -1 is not a percentage"},

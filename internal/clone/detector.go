@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/chrisrob11/gosloplint/internal/header"
 	"github.com/chrisrob11/gosloplint/internal/reason"
 )
 
@@ -37,9 +38,6 @@ const Directive = "//gosloplint:dupl-ok"
 // each is under half the minimum size, an entry, where one or two that
 // reach it are blocks a helper should take.
 const minUniform = 3
-
-// autogen names generated files that carry no "Code generated" header.
-const autogen = ".autogen.go"
 
 // Detector collects the statement runs of the files added to it.
 type Detector struct {
@@ -63,9 +61,10 @@ func NewDetector(fset *token.FileSet, cfg Config) *Detector {
 }
 
 // Add reads the function bodies of f. A generated file is skipped; which
-// files to add is otherwise the caller's choice (Config.Includes).
+// files to add is otherwise the caller's choice (Config.Includes, and
+// header.Forked for a fork of the standard library).
 func (d *Detector) Add(f *ast.File) {
-	if ast.IsGenerated(f) || strings.HasSuffix(d.fset.Position(f.Package).Filename, autogen) {
+	if header.Generated(f, d.fset.Position(f.Package).Filename) {
 		return
 	}
 	for _, decl := range f.Decls {
@@ -83,7 +82,8 @@ func (d *Detector) Add(f *ast.File) {
 // so N copies make N-1 clones. The pairs of one pair of declarations fold
 // into one clone, each side widened; within one declaration, a fold that
 // would make the sides overlap is left out, as it would name lines as
-// copies of themselves.
+// copies of themselves. A clone one function cannot share well is dropped
+// (see shareable).
 func (d *Detector) Clones() []Clone {
 	var pairs []Clone
 	for _, ws := range d.byHash {
@@ -103,13 +103,19 @@ func (d *Detector) Clones() []Clone {
 		k, ok := found[c.key()]
 		if !ok {
 			found[c.key()] = len(out)
+			c.diff, c.shift = newDifference(), c.B.at-c.A.at
+			c.diff.add(d.fset, c.A, c.B)
 			out = append(out, c)
 			continue
+		}
+		if c.B.at-c.A.at == out[k].shift {
+			out[k].diff.add(d.fset, c.A, c.B)
 		}
 		if a, b := out[k].A.widen(c.A), out[k].B.widen(c.B); !a.overlaps(b) {
 			out[k].A, out[k].B = a, b
 		}
 	}
+	out = slices.DeleteFunc(out, func(c Clone) bool { return !c.shareable() })
 	slices.SortFunc(out, func(p, q Clone) int {
 		return cmp.Or(p.B.compare(q.B), p.A.compare(q.A))
 	})
@@ -175,6 +181,7 @@ func (d *Detector) windows(fd *ast.FuncDecl, decl string, list []ast.Stmt) {
 			span := Span{
 				File: start.Filename, Decl: decl, Pos: list[i].Pos(), Start: start.Line, End: d.fset.Position(list[j].End()).Line,
 				fn: fd.Pos(), list: j-i+1 >= minUniform && !slices.ContainsFunc(sums[i:j+1], func(s uint64) bool { return s != sums[i] }),
+				fd: fd, stmts: list[i : j+1], at: i,
 			}
 			k := h.Sum64()
 			d.byHash[k] = append(d.byHash[k], span)

@@ -51,7 +51,21 @@ type pkg struct {
 	// sourceNames are the stems of the directory's non-test .go files, as
 	// spelled, without any GOOS/GOARCH suffix.
 	sourceNames []string
+	// platformBases are the stems a non-test file of the directory adds a
+	// GOOS/GOARCH suffix to: reaper for reaper_linux.go.
+	platformBases map[string]bool
+	// users memoises users.
+	usersMemo map[types.Object]map[*file]bool
 }
+
+// bytesPerLine is the width, in bytes, of the line TinyLines counts: a file
+// under TinyLines lines of more than TinyLines lines' bytes holds a long
+// literal (a prompt, a template), not a scrap of code.
+const bytesPerLine = 64
+
+// minGroup is the fewest methods of one type in one file that are a group:
+// moving one of them would split it.
+const minGroup = 3
 
 // newPkg reads the pass's files that sit in its directory. A file
 // elsewhere, as cgo's output is, is left out.
@@ -59,7 +73,7 @@ func newPkg(pass *analysis.Pass, s Settings) *pkg {
 	p := &pkg{
 		pass: pass, s: s, name: strings.TrimSuffix(pass.Pkg.Name(), "_test"),
 		decl: map[string][]*file{}, spec: map[string]*ast.TypeSpec{}, methods: map[string][]method{},
-		sources: map[string]bool{}, testsOf: map[string]bool{},
+		sources: map[string]bool{}, testsOf: map[string]bool{}, platformBases: map[string]bool{},
 	}
 	dirs := map[string]int{}
 	for _, f := range pass.Files {
@@ -77,7 +91,8 @@ func newPkg(pass *analysis.Pass, s Settings) *pkg {
 		if filepath.Dir(name) != dir {
 			continue
 		}
-		p.files = append(p.files, newFile(f, filepath.Base(name), pass.Fset.File(f.Package).LineCount()))
+		tf := pass.Fset.File(f.Package)
+		p.files = append(p.files, newFile(f, filepath.Base(name), tf.LineCount(), tf.Size()-tf.Offset(f.Package)))
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
@@ -87,9 +102,13 @@ func newPkg(pass *analysis.Pass, s Settings) *pkg {
 			case strings.HasSuffix(n, "_test.go"):
 				p.testsOf[norm(dropPlatform(strings.TrimSuffix(n, "_test.go")))] = true
 			default:
-				stem := dropPlatform(strings.TrimSuffix(n, ".go"))
+				base := strings.TrimSuffix(n, ".go")
+				stem := dropPlatform(base)
 				p.sources[norm(stem)] = true
 				p.sourceNames = append(p.sourceNames, stem)
+				if stem != base {
+					p.platformBases[stem] = true
+				}
 			}
 		}
 	}
@@ -178,26 +197,40 @@ func (p *pkg) concern(f *file) bool {
 	return false
 }
 
-// receiver reports each method declared in the file of another type: a
-// file named for a type it declares, not the method's receiver. A method in
-// a file named for a concern is not reported, nor, once its type's files
-// pass LongLines, one in <type>_<concern>.go. A test file adding a method
-// to a non-test type is reported, but for export_test.go, whose purpose
-// that is. A method in a generated file, or on a
-// type the pass does not declare, is not read.
+// receiver reports each method declared in another type's file (one named
+// for a type it declares) that nothing ties to the file, but for a method
+// in a concern file, in <type>_<concern>.go once its type's files pass
+// LongLines, or in a group of minGroup or more in one non-test file, which
+// moving one would split; and each method a test file other than
+// export_test.go adds to a non-test type. The fix names the one file
+// calling the method, else the type's file. Generated files are not read.
 func (p *pkg) receiver() {
 	for _, typ := range p.types {
 		decls := p.decl[typ]
 		split, every := p.split(typ), p.typeLines(typ, true)
 		home := decls[0].name
 		concern := norm(typ) + "_<concern>.go"
+		type stray struct {
+			method
+			owner    string
+			testAdds bool
+		}
+		var strays []stray
+		in := map[*file]int{}
 		for _, m := range p.methods[typ] {
 			if m.f.generated || slices.Contains(decls, m.f) || split && !m.f.test && m.f.concernOf(typ, decls) {
 				continue
 			}
 			testAdds := m.f.test && !decls[0].test && m.f.stem != "export"
 			owner := p.anotherTypesFile(m.f, typ, m.decl)
-			if !testAdds && owner == "" {
+			if testAdds || owner != "" {
+				strays = append(strays, stray{m, owner, testAdds})
+				in[m.f]++
+			}
+		}
+		for _, st := range strays {
+			m, owner, testAdds := st.method, st.owner, st.testAdds
+			if !m.f.test && in[m.f] >= minGroup {
 				continue
 			}
 			name := typ + "." + m.decl.Name.Name
@@ -206,6 +239,9 @@ func (p *pkg) receiver() {
 				msg += ", in " + m.f.name + ", the file of " + owner + "; neither its name nor its signature names a type or a word of " + m.f.name
 			}
 			fix := "move it into " + home
+			if caller := p.callerFile(m.decl, m.f); caller != "" && caller != home && !m.f.test {
+				fix = "move it into " + caller + ", the one file that calls it"
+			}
 			switch {
 			case testAdds:
 				fix = "a test adds a method to " + home + "'s type: make " + m.decl.Name.Name + " a function in the test"
@@ -229,10 +265,11 @@ func (p *pkg) receiver() {
 // with none (a row, a config) is data typ's methods may sit beside. m
 // belongs in f when its signature names a type f declares (DB.ListTasks
 // returning []Task in tasks.go), its name holds a word of f's name
-// (Daemon.verbTMLPatch in tml_surface.go), or f is named for m.
+// (Daemon.verbTMLPatch in tml_surface.go, DeltaSecrets in deltastream.go),
+// its body is built on a type of f (see buildsOn), or f is named for m.
 func (p *pkg) anotherTypesFile(f *file, typ string, m *ast.FuncDecl) string {
 	if f.namedForType(typ, p.name) || f.namedForType(m.Name.Name, p.name) || namesAWordOf(m.Name.Name, f.stem) ||
-		p.signatureNamesATypeOf(m, f) {
+		compounds(m.Name.Name, f.stem) || p.signatureNamesATypeOf(m, f) || p.buildsOn(m, f, typ) {
 		return ""
 	}
 	for _, u := range p.types {
@@ -252,6 +289,91 @@ func namesAWordOf(name, stem string) bool {
 	return slices.ContainsFunc(strings.Split(stem, "_"), func(part string) bool {
 		return len(part) >= 3 && namesWords(name, part)
 	}) || slices.ContainsFunc(variants(stem), func(v string) bool { return covers(v, name, false) })
+}
+
+// buildsOn reports whether m's body calls a method of a type of the package
+// that f declares, other than typ: advisoryHandoff.applyAndPush runs
+// git.fetch and git.run of advisoryGit, declared in advisory_git.go, which
+// is its concern's file.
+func (p *pkg) buildsOn(m *ast.FuncDecl, f *file, typ string) bool {
+	if m.Body == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(m.Body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok || found {
+			return !found
+		}
+		fn, ok := p.pass.TypesInfo.Uses[sel.Sel].(*types.Func)
+		if !ok {
+			return true
+		}
+		recv := fn.Type().(*types.Signature).Recv()
+		if recv == nil {
+			return true
+		}
+		t := recv.Type()
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = ptr.Elem()
+		}
+		if named, ok := t.(*types.Named); ok && named.Obj().Pkg() == p.pass.Pkg && named.Obj().Name() != typ &&
+			slices.Contains(p.decl[named.Obj().Name()], f) {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// callerFile is the name of the one non-test file of the package, other
+// than f, whose code calls m, when all of m's callers sit in it; "" when
+// there is none or more than one.
+func (p *pkg) callerFile(m *ast.FuncDecl, f *file) string {
+	obj := p.pass.TypesInfo.Defs[m.Name]
+	if obj == nil {
+		return ""
+	}
+	in := p.users()[obj]
+	if len(in) != 1 {
+		return ""
+	}
+	for g := range in {
+		if g != f {
+			return g.name
+		}
+	}
+	return ""
+}
+
+// users maps each object the package's non-test files use to the files
+// that use it, built once. A method of a generic type is keyed by its
+// origin, the object its declaration defines.
+func (p *pkg) users() map[types.Object]map[*file]bool {
+	if p.usersMemo != nil {
+		return p.usersMemo
+	}
+	p.usersMemo = map[types.Object]map[*file]bool{}
+	for _, g := range p.files {
+		if g.test {
+			continue
+		}
+		ast.Inspect(g.ast, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				if obj := p.pass.TypesInfo.Uses[id]; obj != nil {
+					if fn, ok := obj.(*types.Func); ok {
+						obj = fn.Origin()
+					}
+					if p.usersMemo[obj] == nil {
+						p.usersMemo[obj] = map[*file]bool{}
+					}
+					p.usersMemo[obj][g] = true
+				}
+			}
+			return true
+		})
+	}
+	return p.usersMemo
 }
 
 // signatureNamesATypeOf reports whether a parameter or result type of m
@@ -293,8 +415,10 @@ func (p *pkg) namesASource(stem string) bool {
 // testName reports each _test.go file that names no source file of its
 // directory and no declaration of the package it tests. The package's own
 // test files and testStems, Go's conventions, are not reported, nor is a
-// directory with no source file: an integration suite names its tests for
-// what they exercise.
+// directory with no source file, nor a test file that uses no declaration
+// of the package's source files: an integration suite exercising a server
+// through a client, or a lint of the package's data files (SQL migrations),
+// names its tests for what they exercise, as no source file can.
 func (p *pkg) testName() {
 	if len(p.sources) == 0 {
 		return
@@ -302,7 +426,7 @@ func (p *pkg) testName() {
 	var decls []string
 	for _, f := range p.files {
 		if !f.test || f.exempt() || p.isGrabBag(f.stem) || p.namesASource(f.stem) || slices.Contains(testStems, f.stem) ||
-			strings.HasPrefix(f.stem, "example_") {
+			strings.HasPrefix(f.stem, "example_") || !p.testsSource(f) {
 			continue
 		}
 		if decls == nil {
@@ -462,11 +586,10 @@ func (p *pkg) tested() []string {
 	return p.testedMemo
 }
 
-// testedNames are the package-level names, and the method names, that the
-// non-test files of the package under test declare: the pass's package, or
-// for an external test package, the package it imports under the path
-// without _test.
-func (p *pkg) testedNames() []string {
+// testedPkg is the package under test: the pass's package, or for an
+// external test package, the package it imports under the path without
+// _test.
+func (p *pkg) testedPkg() *types.Package {
 	tested := p.pass.Pkg
 	if path, ok := strings.CutSuffix(tested.Path(), "_test"); ok {
 		for _, imp := range tested.Imports() {
@@ -475,6 +598,29 @@ func (p *pkg) testedNames() []string {
 			}
 		}
 	}
+	return tested
+}
+
+// testsSource reports whether test file f uses a declaration of a non-test
+// file of the package under test.
+func (p *pkg) testsSource(f *file) bool {
+	tested, found := p.testedPkg(), false
+	ast.Inspect(f.ast, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if obj := p.pass.TypesInfo.Uses[id]; obj != nil && obj.Pkg() == tested &&
+				!strings.HasSuffix(p.pass.Fset.Position(obj.Pos()).Filename, "_test.go") {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// testedNames are the package-level names, and the method names, that the
+// non-test files of the package under test (testedPkg) declare.
+func (p *pkg) testedNames() []string {
+	tested := p.testedPkg()
 	out := []string{}
 	add := func(obj types.Object) {
 		if !strings.HasSuffix(p.pass.Fset.Position(obj.Pos()).Filename, "_test.go") {
@@ -571,20 +717,72 @@ func (p *pkg) isGrabBag(stem string) bool {
 	})
 }
 
-// grabBag reports each file, test or not, with a grab-bag name. A test file
-// named for a source file of its directory (helper_test.go beside
-// helper.go) is that file's test, whatever the source file's name; a test
-// file of a directory with no source file has no type to serve; and a
-// <domain>_types.go file of type declarations alone is a domain's data
-// types, as runtime_types.go holding a package's response structs is.
+// grabBag reports each file, test or not, with a grab-bag name, but for a
+// source file's test (helper_test.go beside helper.go), a test file of a
+// directory with no source file, a test file with no test in it (shared
+// fixtures), and a <domain>_types.go file of types alone (runtime_types.go
+// of response structs). A <domain>_types.go file holding more is told to
+// move the rest and keep its types.
 func (p *pkg) grabBag() {
 	for _, f := range p.files {
-		if f.exempt() || !p.isGrabBag(f.stem) || f.test && (p.sources[norm(f.stem)] || len(p.sources) == 0) ||
-			!f.test && strings.HasSuffix(f.stem, "_types") && f.onlyTypes() {
+		if f.exempt() || !p.isGrabBag(f.stem) || f.test && (p.sources[norm(f.stem)] || len(p.sources) == 0 || !f.hasTests()) {
+			continue
+		}
+		if domain, ok := strings.CutSuffix(f.stem, "_types"); ok && !f.test && f.declaresType() {
+			if strays := p.strays(f); len(strays) > 0 {
+				p.report(GrabBag, f, nil, f.name+" holds the "+domain+" types, and "+strings.Join(strays, ", ")+
+					", which no type of it declares or returns: move each into the file of the code that calls it, and keep the types here")
+			}
 			continue
 		}
 		p.report(GrabBag, f, nil, f.name+" has a grab-bag name: move each declaration into the file of the type it serves, then delete the file")
 	}
+}
+
+// strays are the names of what f declares besides its types, their methods
+// and the functions, constants and variables of those types (a
+// constructor, an enum's values).
+func (p *pkg) strays(f *file) []string {
+	ofFile := func(t types.Type) bool {
+		for {
+			switch x := t.(type) {
+			case *types.Pointer:
+				t = x.Elem()
+			case *types.Slice:
+				t = x.Elem()
+			case *types.Named:
+				return x.Obj().Pkg() == p.pass.Pkg && slices.Contains(p.decl[x.Obj().Name()], f)
+			default:
+				return false
+			}
+		}
+	}
+	var out []string
+	for _, d := range f.ast.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv != nil {
+				continue
+			}
+			sig, ok := p.pass.TypesInfo.Defs[d.Name].Type().(*types.Signature)
+			if ok && sig.Results().Len() > 0 && ofFile(sig.Results().At(0).Type()) {
+				continue
+			}
+			out = append(out, d.Name.Name)
+		case *ast.GenDecl:
+			if d.Tok != token.CONST && d.Tok != token.VAR {
+				continue
+			}
+			for _, s := range d.Specs {
+				for _, n := range s.(*ast.ValueSpec).Names {
+					if obj := p.pass.TypesInfo.Defs[n]; n.Name != "_" && (obj == nil || !ofFile(obj.Type())) {
+						out = append(out, n.Name)
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 // family reports whether f's stem has a prefix part, family_member.go,
@@ -647,11 +845,11 @@ func (p *pkg) sharedConsts(f *file) bool {
 }
 
 // tiny reports each non-test file under TinyLines that declares no type,
-// but for a package's only file, a file built for some platforms only, a
-// file of blank imports, a command's own file (cobra's layout), a file
-// with a test file of its own (folding would orphan the test), one
-// declaration in a family of three or more <prefix>_*.go files (one
-// codemod per file), and a file of constants sharing a type or first word.
+// but for a package's only file, a platform file or a platform family's
+// base (reaper.go), a file of blank imports or of init alone, a file of
+// more than TinyLines lines' bytes (a long prompt), a command's own file,
+// a file with its own test, one declaration of a <prefix>_*.go family of
+// three or more, an item (see item), and a file of related constants.
 func (p *pkg) tiny() {
 	code := 0
 	for _, f := range p.files {
@@ -660,8 +858,9 @@ func (p *pkg) tiny() {
 		}
 	}
 	for _, f := range p.files {
-		if code <= 1 || f.test || f.exempt() || f.lines >= p.s.tinyLines() || f.declaresType() || p.concern(f) || f.platform() ||
-			f.onlyBlankImports() || p.declaresCommand(f) || p.testsOf[norm(f.stem)] || f.oneDecl() && p.family(f) || p.sharedConsts(f) {
+		if code <= 1 || f.test || f.exempt() || f.lines >= p.s.tinyLines() || f.bytes > p.s.tinyLines()*bytesPerLine ||
+			f.declaresType() || p.concern(f) || f.platform() || p.platformBases[f.base] || f.onlyBlankImports() || f.onlyInit() ||
+			p.declaresCommand(f) || p.testsOf[norm(f.stem)] || f.oneDecl() && p.family(f) || p.sharedConsts(f) || p.item(f) {
 			continue
 		}
 		fix := "fold it into the file of the type its code serves, or its only caller's file"
@@ -670,6 +869,44 @@ func (p *pkg) tiny() {
 		}
 		p.report(Tiny, f, nil, f.name+" is "+strconv.Itoa(f.lines)+" lines and declares no type: "+fix)
 	}
+}
+
+// item reports whether f is one item of a package kept a file per item: it
+// declares an exported function it is named for, and two or more other
+// files of the package each declare one of the same signature that they
+// are named for, as claude.go, codex.go and t3code.go each hold an app's
+// func(home string) string.
+func (p *pkg) item(f *file) bool {
+	sigs := p.namedFuncs(f)
+	if len(sigs) == 0 {
+		return false
+	}
+	n := 0
+	for _, g := range p.files {
+		if g != f && !g.test && !g.exempt() && slices.ContainsFunc(p.namedFuncs(g), func(t types.Type) bool {
+			return slices.ContainsFunc(sigs, func(s types.Type) bool { return types.Identical(s, t) })
+		}) {
+			n++
+		}
+	}
+	return n >= 2
+}
+
+// namedFuncs are the signatures of the exported functions f declares and
+// is named for.
+func (p *pkg) namedFuncs(f *file) []types.Type {
+	var out []types.Type
+	for _, d := range f.ast.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Recv != nil || !fd.Name.IsExported() ||
+			!slices.ContainsFunc(variants(f.stem), func(v string) bool { return covers(v, fd.Name.Name, false) }) {
+			continue
+		}
+		if obj := p.pass.TypesInfo.Defs[fd.Name]; obj != nil {
+			out = append(out, obj.Type())
+		}
+	}
+	return out
 }
 
 // long reports each non-test file over LongLines.

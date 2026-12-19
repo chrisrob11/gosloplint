@@ -19,6 +19,7 @@ var versioned = regexp.MustCompile(`(?i)\bv\d+(?:\.\d+)+\b|\b(?:version|release|
 // which says what changed by design, so it is not read; nor is a match in
 // a sentence naming a release, nor "the old approach" in a benchmark.
 func history(pass *analysis.Pass, f *ast.File, phrases []*regexp.Regexp) {
+	test := strings.HasSuffix(pass.Fset.Position(f.Package).Filename, "_test.go")
 	for _, cg := range f.Comments {
 		lines := prose(f, cg)
 		text, starts := joinProse(lines, true)
@@ -26,7 +27,7 @@ func history(pass *analysis.Pass, f *ast.File, phrases []*regexp.Regexp) {
 		first := []int{len(text), 0}
 		bench := inBenchmark(f, cg)
 		for _, re := range phrases {
-			if bench && re.String() == oldCode {
+			if bench && re.String() == oldCode || test && strings.Contains(re.String(), citation) {
 				continue
 			}
 			for _, m := range re.FindAllStringSubmatchIndex(match, -1) {
@@ -37,7 +38,7 @@ func history(pass *analysis.Pass, f *ast.File, phrases []*regexp.Regexp) {
 				if len(m) > 2 && m[2] >= 0 {
 					at = m[2]
 				}
-				if !versioned.MatchString(sentenceAt(match, at)) {
+				if !versioned.MatchString(sentenceAt(match, at)) && !livesInState(match, m) {
 					first = m
 					break
 				}
@@ -54,6 +55,27 @@ func history(pass *analysis.Pass, f *ast.File, phrases []*regexp.Regexp) {
 			Message: History + `: "` + text[quote[0]:quote[1]] + `" narrates how the code changed: say what the code does now and why; ` +
 				`the story of the change belongs in the commit message`})
 	}
+}
+
+// codePlace matches where code lives: a file, a path, an identifier, or a
+// noun for a unit of code.
+var codePlace = regexp.MustCompile(`\.go\b|[\w-]+[./+][\w-]+|\b[a-z]+[A-Z]\w*|\s(?-i:[A-Z])\w+|` +
+	`(?i)\b(?:function|func|method|type|package|file|test|helper|step|section|predicate|decorator|template|module|struct|interface|` +
+	`handler|layer|footer|menu|protocol|service|cookbook)s?\b`)
+
+// livesInState reports whether the match m of text is "now lives" about
+// where data is at run time ("the data now lives in a block", "the file
+// now lives where no proxy can write"): its clause names no place code
+// lives.
+func livesInState(text string, m []int) bool {
+	if !strings.HasSuffix(strings.ToLower(text[m[0]:m[1]]), "now lives") {
+		return false
+	}
+	rest := text[m[1]:]
+	if i := strings.IndexAny(rest, ".,;:!?"); i >= 0 && (i+1 >= len(rest) || rest[i] != '.' || rest[i+1] == ' ') {
+		rest = rest[:i]
+	}
+	return !codePlace.MatchString(rest)
 }
 
 // joinProse joins the words of lines into one line, each line's words

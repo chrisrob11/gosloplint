@@ -5,21 +5,28 @@
 // Rules:
 //
 //	receiver  a method in the file of another type with methods, when
-//	          its signature names no type of that file and its name no
-//	          word of the file's name; once its own type's files pass
-//	          LongLines, <type>_<concern>.go is allowed too
+//	          its signature names no type of that file, its name no word
+//	          of the file's name and its body calls no method of a type
+//	          of the file, and it is not one of a group of three such;
+//	          once its own type's files pass LongLines,
+//	          <type>_<concern>.go is allowed too
 //	testname  a _test.go file named for no source file of its directory
-//	          and nothing it or the package under test declares
+//	          and nothing it or the package under test declares, which
+//	          uses a declaration of the package's source files
 //	typefile  a type with methods declared in a file not named for it
 //	filename  a non-test file named for nothing it declares
 //	grabbag   a file named util, helpers, common, misc, types, base, impl,
 //	          manager and the like (it is then not also filename or
 //	          testname), but for a source file's test, a test-only
-//	          package's test and a <domain>_types.go file of types alone
+//	          package's test, a test file of shared fixtures with no test
+//	          in it, and a <domain>_types.go file of types alone
 //	tiny      a non-test file under TinyLines that declares no type, but
-//	          for a file of blank imports, a command's own file, a file
-//	          with its own test, one of a <prefix>_*.go family of one
-//	          declaration each, and a file of related constants
+//	          for a file of blank imports or init functions alone, a file
+//	          of more than TinyLines lines' bytes, a platform family's
+//	          portable base, a command's own file, a file with its own
+//	          test, one of a <prefix>_*.go family of one declaration each
+//	          or of a package kept a file per item, and a file of related
+//	          constants
 //	long      a non-test file over LongLines
 //
 // A file is named for a declaration when its name, lower-cased with its
@@ -27,8 +34,9 @@
 // name or a run of its camelCase words, abbreviated or plural:
 // volatility.go holds VolatilityOf, refs.go ReferencedColumns, txn.go
 // Transaction. A file named for its package or directory is named, and so
-// is errors.go holding errors. Generated files and doc.go are exempt from
-// every rule.
+// is errors.go holding errors. Generated files (header.Generated), doc.go
+// and the packages of a fork of the standard library (header.Forked),
+// which keep upstream's layout, are exempt from every rule.
 //
 // Each rule reads one package pass: its files, and, for testname, the names
 // of the non-test .go files in its directory (read from the directory, so
@@ -44,6 +52,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/chrisrob11/gosloplint/internal/header"
 	"github.com/chrisrob11/gosloplint/internal/listflag"
 )
 
@@ -70,7 +79,9 @@ func newAnalyzer(s *Settings, withFlags bool) *analysis.Analyzer {
 		if err := s.Validate(); err != nil {
 			return nil, err
 		}
-		newPkg(pass, *s).run()
+		if !header.Forked(pass.Pkg.Path(), pass.Files) {
+			newPkg(pass, *s).run()
+		}
 		return nil, nil
 	}
 	if withFlags {

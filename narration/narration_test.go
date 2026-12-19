@@ -46,6 +46,22 @@ func TestRestate(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("findings = %q, want %q", got, want)
 	}
+	// From etcd: a test needs no doc to say it tests.
+	const test = "restate: the comment restates the name TestV3Hash: say what behaviour the test proves and why it matters, " +
+		"or drop the comment: a test needs no doc to say it tests"
+	if got := diagnostics(t, narration.Analyzer, "restatetest"); !slices.Equal(got, []string{test}) {
+		t.Errorf("test findings = %q, want %q", got, []string{test})
+	}
+}
+
+// TestStandardLibraryForksAreSkipped: a file under go_templates, or whose
+// header opens with the Go Authors' copyright, keeps upstream's comments.
+func TestStandardLibraryForksAreSkipped(t *testing.T) {
+	for _, pkg := range []string{"go_templates/parse", "forked"} {
+		if got := diagnostics(t, narration.Analyzer, pkg); len(got) != 0 {
+			t.Errorf("%s: %q, want none", pkg, got)
+		}
+	}
 }
 
 func TestNearMissesHeadersDirectivesAndGeneratedFilesAreClean(t *testing.T) {
@@ -76,8 +92,8 @@ func TestDisable(t *testing.T) {
 	if len(got) != 0 {
 		t.Errorf("-disable=history: %q, want none", got)
 	}
-	if got := diagnostics(t, narration.Analyzer, "warnsign"); len(got) != 14 {
-		t.Errorf("-disable=history over warnsign: %d findings %q, want 14", len(got), got)
+	if got := diagnostics(t, narration.Analyzer, "warnsign"); len(got) != 12 {
+		t.Errorf("-disable=history over warnsign: %d findings %q, want 12", len(got), got)
 	}
 }
 

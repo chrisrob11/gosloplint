@@ -21,6 +21,11 @@ const (
 // reported.
 type Clone struct {
 	A, B Span
+	diff *difference
+	// shift is how many statements further into its block B's first run
+	// starts than A's: the pairs folded into the clone with the same shift
+	// are its runs in step, those whose differences are its own.
+	shift int
 }
 
 // key names the clone by its two files and declarations, never by line, so
@@ -44,16 +49,37 @@ func (c Clone) Check(cross bool) string {
 
 // Message is the finding of check reported at c.B, naming the fix that
 // check needs. file is how to name c.A's file: its base name within one
-// package, a relative path across packages.
+// package, a relative path across packages. Copies that differ in one call
+// alone are told so first: one of the two calls is often the wrong one.
 func (c Clone) Message(file, check string) string {
 	lines := fmt.Sprintf("lines %d-%d duplicate lines %d-%d of %s (%s)", c.B.Start, c.B.End, c.A.Start, c.A.End, file, c.A.Decl)
+	prefix, fix := "", "move the shared statements into one function both call"
 	switch check {
 	case Cross:
-		return Cross + ": " + lines + ", in another package: move the shared statements into one function of a package " +
-			"both import (the earlier copy's, or a new internal package), and call it from both"
+		prefix, lines = Cross+": ", lines+", in another package"
+		fix = "move the shared statements into one function of a package both import (the earlier copy's, or a new " +
+			"internal package), and call it from both"
 	case Test:
-		return Test + ": " + lines + ": make the two one table-driven test, a case per value that differs, " +
-			"or move the shared steps into a helper that calls t.Helper()"
+		prefix = Test + ": "
+		fix = "make the two one table-driven test, a case per value that differs, or move the shared steps into a " +
+			"helper that calls t.Helper()"
 	}
-	return lines + ": move the shared statements into one function both call"
+	if a, b, ok := c.diff.oneCall(); ok {
+		return prefix + lines + ", but for one call, " + b + " here and " + a + " there: a near-copy that differs in " +
+			"one call is where a mismatch hides, so check each copy calls the one it needs, then " + fix
+	}
+	return prefix + lines + ": " + fix
+}
+
+// shareable reports whether one function both copies call reads better
+// than c's copies. It does not when the copies read two fields or more of
+// values of two declared types, as an int and a float histogram's builders
+// or a StatefulSet's and a DaemonSet's diff do: sharing them needs an
+// interface of getters or generics over fields Go has not got. Nor does it
+// when they differ in maxParams values or more, one for every
+// linesPerParam lines or fewer: the copies are data, and the function's
+// parameter list would be harder to read than they are.
+func (c Clone) shareable() bool {
+	n := c.diff.params()
+	return !c.diff.overTypes() && (n < maxParams || n*linesPerParam <= c.B.End-c.B.Start+1)
 }

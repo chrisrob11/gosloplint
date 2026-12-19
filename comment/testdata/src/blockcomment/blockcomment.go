@@ -1,6 +1,7 @@
 package blockcomment
 
 func F() {
+	_ = 0
 	/*
 		narration 0
 		narration 1

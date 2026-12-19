@@ -19,8 +19,9 @@ error. It takes the dupl flags, unprefixed: `-min-nodes`, `-min-statements`,
 `-tests` and `-exempt`. A copy within one package is reported both here and
 by the dupl analyzer. The package patterns default to `./...`. It compares
 code as the analyzer does, so what the analyzer leaves out (lists of one
-function, runs of bare calls spelled differently, generated files and
-`.autogen.go` files) it leaves out too.
+function, runs of bare calls spelled differently, copies over two types,
+copies of data, forks of the standard library, and generated files) it
+leaves out too.
 
 Each copy is reported once, against the earliest copy before it in its own
 package, else the earliest copy anywhere, so a copy within a package is

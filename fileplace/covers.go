@@ -1,16 +1,18 @@
 package fileplace
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/chrisrob11/gosloplint/internal/camel"
 )
 
 // platforms are the GOOS and GOARCH values a file name may end in, and
-// unix and other, the names a file built for a group of platforms takes
-// beside them (bindcap_other.go builds where bindcap_linux.go does not).
+// unix, bsd and other, the names a file built for a group of platforms
+// takes beside them (bindcap_other.go builds where bindcap_linux.go does
+// not).
 var platforms = map[string]bool{
-	"unix": true, "other": true,
+	"unix": true, "other": true, "bsd": true,
 	"aix": true, "android": true, "darwin": true, "dragonfly": true, "freebsd": true, "hurd": true,
 	"illumos": true, "ios": true, "js": true, "linux": true, "netbsd": true, "openbsd": true,
 	"plan9": true, "solaris": true, "wasip1": true, "windows": true, "zos": true,
@@ -84,6 +86,18 @@ func covers(s, name string, all bool) bool {
 		}
 	}
 	return false
+}
+
+// compounds reports whether a part of a file stem, of words run together,
+// starts or ends with a word of name of four letters or more:
+// deltastream.go holds DeltaSecrets.
+func compounds(name, stem string) bool {
+	words := lowerWords(name)
+	return slices.ContainsFunc(strings.Split(strings.ToLower(stem), "_"), func(part string) bool {
+		return slices.ContainsFunc(words, func(w string) bool {
+			return len(w) >= 4 && len(part) > len(w) && (strings.HasPrefix(part, w) || strings.HasSuffix(part, w))
+		})
+	})
 }
 
 // namesWords reports whether name holds typ's camelCase words as a run, the

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,29 +22,36 @@ type unit struct {
 // contains reports whether cg lies inside u.
 func (u unit) contains(cg *ast.CommentGroup) bool { return u.start <= cg.Pos() && cg.End() <= u.end }
 
-// mark is one warning marker counted in a unit.
+// mark is one warning marker counted in a unit: where it is, its marker,
+// the switch arm it sits in (zero outside one) and its opening words.
 type mark struct {
-	pos  token.Pos
-	text string
+	pos   token.Pos
+	text  string
+	arm   arm
+	words string
 }
 
-// strong reports whether m says a reader must not miss something, as a
-// note (NOTE:, NB:) does not.
-func (m mark) strong() bool {
-	return !strings.EqualFold(m.text, "NOTE:") && m.text != "NB:"
+// arm is a case of a switch or select: the switch's body, and where the
+// clause starts and ends.
+type arm struct {
+	body, clause, end token.Pos
 }
 
-// warnsign reports, in each unit holding more than one warning marker,
-// every marker but its first strong one (else its first). A unit is the
-// innermost of: a top-level declaration with its doc; one spec of a
-// grouped declaration, one struct field or interface method, with its doc
-// and line comment; one element of a composite literal (tableRows); else
-// the block itself. A block counts once however many of its paragraphs
-// open with a marker; a second marker in one paragraph counts again.
+// banner matches a marker line that states an API's stability, "NOTE:
+// This API is EXPERIMENTAL": a project convention, like Deprecated:, and
+// no warning a reader must weigh against the others.
+var banner = regexp.MustCompile(`(?i)\b(?:experimental|unstable)\b|\bsubject to change\b`)
+
+// warnsign reports each unit holding more than one warning marker, once,
+// at its second, naming every marker: the reader keeps the one whose
+// violation breaks something. A unit is the innermost of a declaration, a
+// spec, a field or method, a composite literal's element, else the block.
+// A block counts once, but a second marker in a paragraph counts again. A
+// stability banner is not counted, nor a note repeated on parallel arms.
 func warnsign(pass *analysis.Pass, f *ast.File) {
 	marks := map[unit][]mark{}
 	var units []unit
-	rows := tableRows(pass.Fset, f)
+	rows, arms := tableRows(pass.Fset, f), switchArms(f)
 	for _, cg := range f.Comments {
 		u := rowOf(pass.Fset, rows, cg, unitOf(f, cg))
 		counted, inPara := false, 0
@@ -52,17 +61,21 @@ func warnsign(pass *analysis.Pass, f *ast.File) {
 				continue
 			}
 			m := marker(l.text)
-			if m == "" {
+			if m == "" || banner.MatchString(l.text) {
 				continue
 			}
 			if inPara++; counted && inPara == 1 {
 				continue
 			}
 			counted = true
+			mk := mark{l.pos, m, armOf(arms, cg), openingWords(l.text, m)}
+			if slices.ContainsFunc(marks[u], mk.parallels) {
+				continue
+			}
 			if len(marks[u]) == 0 {
 				units = append(units, u)
 			}
-			marks[u] = append(marks[u], mark{l.pos, m})
+			marks[u] = append(marks[u], mk)
 		}
 	}
 	for _, u := range units {
@@ -70,23 +83,66 @@ func warnsign(pass *analysis.Pass, f *ast.File) {
 		if len(ms) < 2 {
 			continue
 		}
-		kept := ms[0]
-		for _, m := range ms {
-			if m.strong() {
-				kept = m
-				break
-			}
+		named := make([]string, len(ms))
+		for i, m := range ms {
+			named[i] = fmt.Sprintf("%q at line %d", m.text, pass.Fset.Position(m.pos).Line)
 		}
-		for _, m := range ms {
-			if m == kept {
-				continue
-			}
-			pass.Report(analysis.Diagnostic{Pos: m.pos, Category: Warnsign,
-				Message: fmt.Sprintf("%s: %q is one of %d warning markers in %s: a marker on every comment marks none; keep only %q "+
-					"at line %d, on the one comment a reader must not miss, and make this one a plain sentence that says what goes wrong",
-					Warnsign, m.text, len(ms), u.name, kept.text, pass.Fset.Position(kept.pos).Line)})
+		pass.Report(analysis.Diagnostic{Pos: ms[1].pos, Category: Warnsign,
+			Message: fmt.Sprintf("%s: %d warning markers in %s (%s): a marker on every comment marks none; keep one, on the comment "+
+				"whose violation breaks something (lost data, a deadlock, a leak), and make the others plain sentences that say what goes wrong",
+				Warnsign, len(ms), u.name, strings.Join(named, ", "))})
+	}
+}
+
+// parallels reports whether m repeats o on another arm of the same switch:
+// one invariant stated on each arm it holds for, as "NOTE: always modify
+// pendingHistograms and histogramSeries together" on each histogram case.
+func (m mark) parallels(o mark) bool {
+	return m.arm.body.IsValid() && m.arm.body == o.arm.body && m.arm.clause != o.arm.clause &&
+		m.text == o.text && m.words == o.words
+}
+
+// openingWords are the first two words after the marker of a line, which
+// a note repeated on parallel arms shares: "always modify".
+func openingWords(text, marker string) string {
+	_, rest, _ := strings.Cut(text, strings.TrimSuffix(marker, ":"))
+	words := strings.Fields(strings.ToLower(strings.TrimLeft(rest, ":*_ ")))
+	return strings.Join(words[:min(2, len(words))], " ")
+}
+
+// switchArms are the case and select clauses of f's switch and select
+// statements.
+func switchArms(f *ast.File) []arm {
+	var out []arm
+	ast.Inspect(f, func(n ast.Node) bool {
+		var body *ast.BlockStmt
+		switch s := n.(type) {
+		case *ast.SwitchStmt:
+			body = s.Body
+		case *ast.TypeSwitchStmt:
+			body = s.Body
+		case *ast.SelectStmt:
+			body = s.Body
+		default:
+			return true
+		}
+		for _, c := range body.List {
+			out = append(out, arm{body.Lbrace, c.Pos(), c.End()})
+		}
+		return true
+	})
+	return out
+}
+
+// armOf is the innermost arm whose clause holds cg, zero if none.
+func armOf(arms []arm, cg *ast.CommentGroup) arm {
+	var best arm
+	for _, a := range arms {
+		if a.clause < cg.Pos() && cg.End() <= a.end && (!best.body.IsValid() || a.end-a.clause < best.end-best.clause) {
+			best = a
 		}
 	}
+	return best
 }
 
 // tableRows are the elements of f's composite literals, each spanning its

@@ -6,7 +6,7 @@ package hedge
 func Sign() {}
 
 // Walk keeps this simple
-// for simplicity, with one pass. // want `hedge: "for simplicity" hedges`
+// for simplicity, and just scans one level. // want `hedge: "for simplicity" hedges`
 func Walk() {}
 
 func Body() {

@@ -110,3 +110,9 @@ func Reseal() {
 
 // It moved here from the strings helper. // want `"moved here from"`
 func Strip() {}
+
+// Changed per review: the value is cached. // want `history: "Changed per review"`
+func Cached() {}
+
+// Key is the key the memory now lives under: the request's, or a derived one.
+func Key() {}

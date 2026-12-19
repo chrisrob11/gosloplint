@@ -26,7 +26,11 @@ Checks:
   An interface method's doc is its contract, so it is held to the `func`
   limit. A comment between an interface's methods, set apart by a blank
   line, heads the group below it: it is a `file` comment, named a section
-  comment in the message.
+  comment in the message. A `Test`, `Benchmark`, `Fuzz` or `Example`
+  function's doc has no contract to state: its finding asks what behaviour
+  the test proves and why, and to cut the history. A line of generator
+  input, `// @Summary`, `// @Param` or `// @Router` as swaggo reads, is not
+  prose and is not counted.
 
 - `field`: a struct field's doc over the `field` limit.
 
@@ -34,10 +38,30 @@ Checks:
 
 - `body`: an `inline` block inside a function body or a function literal,
   over the `inline` limit, above code a function could take: two statements
-  or more before the next blank line or comment, or one that holds more than
-  one of its own. A long why on a `case` or `select` clause, above a single
-  statement (a `return`, an assignment, a guard such as `if !ok { return }`)
-  or closing a block is not reported: there is nothing to extract.
+  or more before the next blank line or comment, or a loop or switch. A
+  long why on a `case` or `select` clause, above a single statement that
+  holds at most one of its own (a `return`, an assignment, a guard such as
+  `if !ok { return }`) or closing a block is not reported. A long block in
+  a body whose fix is not to extract code falls under one of the three
+  checks below instead, and disabling `body` disables them too. In a test
+  file, the lines go to a helper or a `t.Run` subtest.
+
+- `body-doc`: a long block opening a declared function's body that
+  explains the whole function: the function has no doc comment, or the
+  block sits above every statement of the body. It belongs in the
+  function's doc comment. One opening `main` is the command's
+  documentation, which belongs in the package doc.
+
+- `body-why`: a long block with nothing below it to extract: inside a
+  composite literal (a test table, a struct value) or another expression;
+  opening a `t.Run` subtest, whose name already says what it checks; or
+  above one statement, a call with its `defer`, or a guard (an `if` with
+  no `else` whose body ends in a `return` or a branch). It is trimmed to
+  its why.
+
+- `body-history`: a long block in a body that recounts history: "the
+  previous code", "it used to", "this fixes the bug", "before this fix".
+  The story goes to the commit message.
 
 - `narrates`: three or more comments in a row in one block of a function
   body, each one line directly above the statement it names, that open with
@@ -45,6 +69,12 @@ Checks:
   (`Create`, `Check`, `Return`, ...) and give no reason (no because, since,
   so, otherwise, avoid, must, never, unless, instead, before, after). A
   one-word label (`// Setup`) is not narration.
+
+- `narrates-test`: a `narrates` run in a test file whose first step is
+  numbered (`1.`, `Step 1`). Each numbered step of a test scenario states
+  a rule the test checks ("2. Task-level paths override the workspace
+  default"), so deleting them loses the spec; each becomes a `t.Run`
+  subtest named for its rule. Disabling `narrates` disables it too.
 
 - `density`: a package whose comments inside function bodies are more than
   20% of those comments and its code lines, in its non-test, non-generated
@@ -54,17 +84,25 @@ Checks:
   copyright or SPDX notice) is in no count either. A package under 100 such
   lines is not held to it. It is reported once, on the package clause of the
   file with the most comment lines in bodies, preferring a file that
-  declares something over a `doc.go`, and the message names that file.
+  declares something over a `doc.go`, and the message names that file, the
+  lines of its comments that narrate the next line, to cut, and the lines
+  of its blocks over the `inline` limit, to move with the code they explain
+  into a function whose doc comment carries the why.
 
 Each finding carries its check as its category (`comment:length`,
-`comment:field`, `comment:inline`, `comment:body`, `comment:narrates`,
-`comment:density`), which a baseline key and an ignore directive name.
-Before v0.12.0 field and inline findings were under `comment:length`, so a
-baseline that held them needs rewriting with `gosloplint baseline`.
+`comment:field`, `comment:inline`, `comment:body`, `comment:body-doc`,
+`comment:body-why`, `comment:body-history`, `comment:narrates`,
+`comment:narrates-test`, `comment:density`), which a baseline key and an
+ignore directive name. Before v0.12.0 field and inline findings were under
+`comment:length`, and before v0.13.0 the `body-*` and `narrates-test`
+findings were under `comment:body` and `comment:narrates`, so a baseline
+that held them needs rewriting with `gosloplint baseline`.
 
 A file that forks the Go standard library keeps upstream's comments, which
 are not its author's to cut, and is skipped by every check: one under a
-`go_templates` directory, or one whose header names The Go Authors.
+`go_templates` directory, or one whose header opens with the Go Authors'
+copyright. A file of the project's own that credits borrowed code
+("Portions Copyright The Go Authors") is not a fork.
 
 Go directive lines (`//go:generate`, `//nolint:x`, the escape itself) are
 not prose and are not counted, nor is the blank `//` gofmt puts before a
@@ -76,7 +114,8 @@ files, so a package and its test variant report the same finding.
 Flags:
 
 - `-comment.disable` (default empty): comma-separated checks not to run,
-  `length`, `field`, `inline`, `body`, `narrates` and `density`.
+  `length`, `field`, `inline`, `body`, `narrates`, `density`, `body-doc`,
+  `body-why`, `body-history` and `narrates-test`.
 - `-comment.package`, `-comment.file`, `-comment.type`, `-comment.func`,
   `-comment.field`, `-comment.value`, `-comment.inline` (default 0, meaning
   the limits above): the limit for each kind, in lines. `-comment.field` is
@@ -116,6 +155,18 @@ func (s *Store) Load(id string) (*Row, error)
 // cached row may have been deleted since; callers that must know re-check
 // under the lock. It returns ErrNotFound for an unknown id.
 func (s *Store) Load(id string) (*Row, error)
+```
+
+A test's doc says what behaviour the test proves and why it matters; the
+story of the bug goes to the commit message, and the steps are in the body.
+
+```go
+// Before: 9 lines, half of them what the code used to do.
+
+// After
+// TestCompactionKeepsReferences checks that compaction keeps the WAL
+// declarations a replay needs until the last exemplar's timestamp, which
+// sample timestamps do not bound.
 ```
 
 A `file` comment is attached to no declaration: make what matters the doc
@@ -212,6 +263,72 @@ func (r *Runner) drain() {
 }
 ```
 
+### `body-doc`
+
+A comment opening a function and explaining all of it is the function's
+doc: move it there, trimmed to what a caller needs and why. A comment
+opening `main` is the command's documentation: move it to the package doc.
+
+```go
+// Before
+func cachePermissions(j *job) error {
+	// Cache the scripts and the inferred permissions once, to avoid
+	// extracting and inferring again later. The activation steps are
+	// injected into the built-in job, so scan their scripts and keep the
+	// inference aligned with the emitted steps.
+	j.scripts = scan("setup")
+	// ...
+}
+
+// After
+// cachePermissions scans the activation job's scripts and infers their
+// permissions once, so later steps reuse both and stay aligned with the
+// steps emitted.
+func cachePermissions(j *job) error {
+	j.scripts = scan("setup")
+	// ...
+}
+```
+
+### `body-why`
+
+There is nothing to extract: trim the comment to the why of the lines it
+sits on, the constraint or invariant they keep, and move the rest to the
+doc comment of the declaration that holds it. A subtest's name already says
+what it checks: cut what the name says, or move it into the name.
+
+```go
+// Before
+// set up buffered logging for early startup
+// so that we can hold onto logs until after
+// the config is loaded (or fails to load)
+// so that we can write the logs to the user's
+// configured output.
+logger, flush := bufferedLog()
+defer flush()
+
+// After
+// Hold the logs until the config says where they go.
+logger, flush := bufferedLog()
+defer flush()
+```
+
+### `body-history`
+
+Cut the story of the change, which belongs in the commit message, and keep
+the reason the code is written as it is.
+
+```go
+// Before
+// Copied rather than read into a full-size buffer. Read returns whatever
+// the body has to hand, and the previous code discarded that count and
+// appended the whole buffer, so everything past the first chunk arrived
+// as NUL bytes.
+
+// After
+// Read may return less than the entry, so copy exactly Size bytes.
+```
+
 ### `narrates`
 
 Delete the narration: the code already says what each step does. Keep a
@@ -238,12 +355,38 @@ if err != nil {
 }
 ```
 
+### `narrates-test`
+
+Each numbered step states a rule the test checks: make each a `t.Run`
+subtest named for its rule, so a failure names the rule that broke.
+
+```go
+// Before
+// 1. Workspace default applies when nothing overrides it.
+rec := checkout(req{})
+// 2. Task-level paths override the workspace default.
+register(task, paths)
+rec = checkout(req{})
+
+// After
+t.Run("workspace default applies when nothing overrides it", func(t *testing.T) {
+	rec := checkout(req{})
+	// ...
+})
+t.Run("task-level paths override the workspace default", func(t *testing.T) {
+	register(task, paths)
+	// ...
+})
+```
+
 ### `density`
 
-Start with the file the message names. Cut comments in function bodies
-that narrate the next lines, restate the code or recount history, and keep
-the ones that say why. Doc comments are not counted, so shortening them
-does not help.
+Start with the file the message names, and the lines it lists. Cut the
+comments that narrate the next line, restate the code or recount history.
+A long block explaining a section of a function moves, with the section,
+into a function whose doc comment carries the why: doc comments are not
+counted, and the long function gets shorter. Keep short comments that say
+why: a constraint, an invariant, a security reason.
 
 ## When an ignore is right
 
@@ -260,7 +403,8 @@ however true it is. An exemption is right when:
 
 One block that needs the room is exempted with a directive line inside it,
 and the reason is required: an escape with no reason is reported, and
-exempts nothing. It covers `length`, `field`, `inline` and `body`.
+exempts nothing. It covers `length`, `field`, `inline`, `body` and its
+cases.
 
 ```go
 // Grammar, one production per line:

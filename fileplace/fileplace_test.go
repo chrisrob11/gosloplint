@@ -30,7 +30,7 @@ func TestOffByDefaultRules(t *testing.T) {
 
 func TestCleanPackages(t *testing.T) {
 	a := fileplace.New(fileplace.Settings{Enable: fileplace.OffByDefault})
-	for _, pkg := range []string{"tinypass", "single", "helpers", "testonly"} {
+	for _, pkg := range []string{"tinypass", "single", "helpers", "testonly", "example.com/fork"} {
 		if got := diagnostics(t, a, pkg); len(got) != 0 {
 			t.Errorf("%s: %q, want none", pkg, got)
 		}

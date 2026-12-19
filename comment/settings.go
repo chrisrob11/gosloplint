@@ -20,10 +20,23 @@ const (
 	Body     = "body"
 	Narrates = "narrates"
 	Density  = "density"
+	// BodyDoc, BodyWhy and BodyHistory are long comments in a body whose
+	// fix is not to extract code: one opening a function, to move into its
+	// doc; one with nothing to extract below it, to trim to its why; one
+	// recounting history, to cut. Disabling body disables them too.
+	BodyDoc     = "body-doc"
+	BodyWhy     = "body-why"
+	BodyHistory = "body-history"
+	// NarratesTest is a run of numbered steps in a test, each stating a
+	// rule, to make subtests of. Disabling narrates disables it too.
+	NarratesTest = "narrates-test"
 )
 
 // Checks is every check.
-var Checks = []string{Length, Field, Inline, Body, Narrates, Density}
+var Checks = []string{Length, Field, Inline, Body, Narrates, Density, BodyDoc, BodyWhy, BodyHistory, NarratesTest}
+
+// parent is the check a case of it falls under.
+var parent = map[string]string{BodyDoc: Body, BodyWhy: Body, BodyHistory: Body, NarratesTest: Narrates}
 
 // The defaults a zero Settings field takes.
 const (
@@ -66,7 +79,9 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-func (s Settings) enabled(check string) bool { return !slices.Contains(s.Disable, check) }
+func (s Settings) enabled(check string) bool {
+	return !slices.Contains(s.Disable, check) && (parent[check] == "" || s.enabled(parent[check]))
+}
 
 func (s Settings) density() int { return cmp.Or(s.Density, DefaultDensity) }
 
