@@ -83,7 +83,7 @@
 // line 61
 package kinds
 
-// line 1 // want `length: type comment is 11 lines, limit 10: trim it to the contract: what it returns, its errors, what nil or the zero value does, whether it is safe for concurrent use; cut what restates the name or signature, narrates the body step by step or recounts history, and move reference detail to the package doc or a doc page, or exempt`
+// line 1 // want `length: type comment is 11 lines, limit 10: say what a value of it is, the invariant its fields keep together and what its zero value does; move what is about one field to that field's doc; cut what restates the fields or recounts history, and move reference detail to the package doc or a doc page, or exempt`
 // line 2
 // line 3
 // line 4
@@ -95,7 +95,7 @@ package kinds
 // line 10
 // line 11
 type T struct {
-	// line 1 // want `field: field comment is 5 lines, limit 4: say what the field holds, its unit and what its zero value means; move user-facing configuration docs \(syntax, examples, every accepted value\) to the type's doc or a doc page and link it, or exempt`
+	// line 1 // want `field: field comment is 5 lines, limit 4: say what the field holds, its unit, what its zero value means and the rule a writer of it must keep; move how the code uses it to that code, and what it has in common with other fields to the type's doc, or exempt`
 	// line 2
 	// line 3
 	// line 4
@@ -108,7 +108,7 @@ type T struct {
 	G int
 }
 
-// line 1 // want `length: func comment is 9 lines, limit 8`
+// line 1 // want `length: func comment is 9 lines, limit 8: trim it to the contract: what it changes; cut what restates the name or signature or recounts history, move why the body does a thing to the lines that do it, and reference detail to the package doc or a doc page, or exempt`
 // line 2
 // line 3
 // line 4
@@ -118,7 +118,7 @@ type T struct {
 // line 8
 // line 9
 func F() {
-	// line 1 // want `body: comment in a function body is 4 lines, limit 3: a long explanation above several statements says the code wants a name; move the lines it explains into a function whose name and doc comment carry it, and cut what narrates the next lines, or exempt the block with //gosloplint:comment-ok <reason>`
+	// line 1 // want `body-why: comment in a function body is 4 lines, limit 3: it sits above lines too few, or too tied to the code around them, to be a function: trim it to their why, the constraint or invariant they keep, and cut what narrates them, or exempt the block with //gosloplint:comment-ok <reason>`
 	// line 2
 	// line 3
 	// line 4
@@ -153,7 +153,7 @@ var Rows = []int{
 
 // Hook is a function literal: its body is a body, wherever it sits.
 var Hook = func() {
-	// line 1 // want `body: comment in a function body is 4 lines`
+	// line 1 // want `body-why: comment in a function body is 4 lines`
 	// line 2
 	// line 3
 	// line 4

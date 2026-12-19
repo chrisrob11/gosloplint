@@ -75,7 +75,7 @@ func cloudMode() bool                     { return false }
 // and the defer that undoes it; there is nothing to extract.
 func Run() {
 	_ = 0
-	// set up buffered logging for early startup // want `body-why: comment in a function body is 5 lines, limit 3: it sits above one statement, where there is nothing to extract: trim it to the why of that statement, the constraint or invariant it keeps, and cut what narrates it, or exempt`
+	// set up buffered logging for early startup // want `body-why: comment in a function body is 5 lines, limit 3: it sits above one statement, where there is nothing to extract: trim it to the why of that statement, the constraint or invariant it keeps, and cut what narrates it; what is true of every call of bufferedLog goes to bufferedLog's doc comment, or exempt`
 	// so that we can hold onto logs until after
 	// the config is loaded (or fails to load)
 	// so that we can write the logs to the user's
@@ -111,7 +111,7 @@ func (u *upstream) fillHost()        { u.host = true }
 // From caddy: the comment opening an undocumented function explains only
 // the branch below it, so it is that branch's why, not the function's doc.
 func provision(u *upstream, dynamic bool) bool {
-	// create or get the host representation for this upstream; dynamic // want `body: comment in a function body is 4 lines`
+	// create or get the host representation for this upstream; dynamic // want `body-why: comment in a function body is 4 lines, limit 3: it sits above lines too few, or too tied to the code around them, to be a function: trim it to their why, .*; what a caller of provision needs goes to its doc comment`
 	// upstreams are tracked in a separate map with last-seen timestamps
 	// so their health state persists across requests without being
 	// reference-counted (and thus discarded between requests).
@@ -130,7 +130,7 @@ func loadSettings() (int, int) { return 0, 0 }
 // From magpie: the comment says why two reads run in their order, the why
 // of the lines below it.
 func privacyState() (bool, int) {
-	// The move's state goes first, and the folder comes from the settings // want `body: comment in a function body is 4 lines`
+	// The move's state goes first, and the folder comes from the settings // want `body-why: comment in a function body is 4 lines, .*; what is true of every call of moveState goes to moveState's doc comment`
 	// read after it: a move saves the new folder before it says it is
 	// done, so done means the folder read after is the new one. Read the
 	// other way, a move ending in between said done with the old folder.

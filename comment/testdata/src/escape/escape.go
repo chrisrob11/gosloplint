@@ -64,7 +64,7 @@ func C() {}
 //lint:ignore X because
 func D() {}
 
-// E's blank lines between prose do count. // want `length: func comment is 9 lines`
+// E's blank lines between prose are not counted.
 //
 // line 1
 // line 2
