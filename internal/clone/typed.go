@@ -266,7 +266,10 @@ func (c *comparer) ident(x, y *ast.Ident, vx, vy *types.Var, up ast.Node) {
 	pkgX, ok := ox.(*types.PkgName)
 	if pkgY, isPkg := oy.(*types.PkgName); ok && isPkg {
 		px, py = pkgX.Imported().Path(), pkgY.Imported().Path()
-	} else if ox.Parent() != ox.Pkg().Scope() || oy.Parent() != oy.Pkg().Scope() {
+	} else if !topLevel(ox) || !topLevel(oy) {
+		if topLevel(ox) && vy != nil && !c.b.inside(vy) || topLevel(oy) && vx != nil && !c.a.inside(vx) {
+			c.note(place{line: c.b.line(y.Pos()), kind: value, here: y.Name, there: x.Name}, "decl\x00"+y.Name)
+		}
 		return
 	}
 	if px == py {
@@ -291,6 +294,10 @@ func (c *comparer) ident(x, y *ast.Ident, vx, vy *types.Var, up ast.Node) {
 	}
 	c.note(place{line: c.b.line(y.Pos()), kind: kind, here: y.Name, there: x.Name}, "decl\x00"+y.Name)
 }
+
+// topLevel reports whether o is a declaration of its package: a name one copy
+// takes from there and the other from its own parameters is two values.
+func topLevel(o types.Object) bool { return o.Parent() == o.Pkg().Scope() }
 
 // twoTypes notes that y, a name or a field of b, is of type ty where its
 // counterpart in a is of type tx.
@@ -350,6 +357,9 @@ func (c *comparer) selector(x, y *ast.SelectorExpr, up map[ast.Node]ast.Node) {
 			}
 			if c.deep = true; !slices.Contains(c.common, name) {
 				c.common = append(c.common, name)
+				if pins(t, nil) {
+					c.locks = append(c.locks, name)
+				}
 			}
 			return
 		case sx.Kind() == types.MethodVal:
@@ -374,6 +384,9 @@ func (c *comparer) selector(x, y *ast.SelectorExpr, up map[ast.Node]ast.Node) {
 		return // what the run sets on every way there is its own
 	}
 	c.reads = append(c.reads, name)
+	if pins(sy.Type(), nil) {
+		c.locks = append(c.locks, name)
+	}
 	if of != nil && c.b.inside(of) {
 		c.inner = append(c.inner, name)
 	}

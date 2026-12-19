@@ -20,6 +20,7 @@ const (
 // of their own: the variables it returns, and those it takes by pointer.
 type handover struct {
 	results  []*types.Var // returned: later statements read them
+	carried  []*types.Var // passed in and returned: some path leaves them as they were
 	pinned   []*types.Var // returned as a pointer: no copy may be used
 	shared   []*types.Var // returned, though a literal of the run goes on setting them
 	pointers []*types.Var // taken by pointer: the run changes them in place
@@ -69,11 +70,23 @@ func (r run) handover(follows bool) handover {
 			out.results = append(out.results, v)
 		case pins(v.Type(), nil) || needed && (how.inPlace || how.inLiteral):
 			out.pointers = append(out.pointers, v)
+		case needed && how.whole && r.first(v) != sets:
+			out.carried = append(out.carried, v)
 		case needed && how.whole:
 			out.results = append(out.results, v)
 		}
 	}
 	return out
+}
+
+// first is the first thing r does with v on every path through it.
+func (r run) first(v *types.Var) int {
+	for _, s := range r.stmts {
+		if u := r.use(s, v); u != nothing {
+			return u
+		}
+	}
+	return nothing
 }
 
 // setAnew reports whether a statement after r names v, which r declares,

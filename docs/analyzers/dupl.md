@@ -161,6 +161,8 @@ wrong. Read every part of it:
 | `the return at line 59 must still end each caller` | a `return` ends only the shared function once moved. One whose error is shown not to be nil there (`fmt.Errorf(...)`, a sentinel, `err` under `if err != nil`) is left out, as the caller checks it; `return c.replyError(...)`, nil once the reply is sent, is not |
 | `the continue at line 97 must stay in each caller` | a function cannot leave its caller's loop |
 | `return x and y, which later statements of the caller read` | variables the run sets and later code uses |
+| `pass failed in and return it, as these lines read its old value, or keep it on some path` | the variable is set before the range, and not on every path through it: a function that only returned its own would clear what an earlier pass found |
+| `the error returned at line 87 ends each caller, and err does not: return the two as two results` | one copy's error ends its caller and the other is passed on: in one result, the caller could not tell which it got |
 | `declare scope in each caller, whose later statements set it` | the range declares a variable that only later code fills, and the declaration moves away with the range |
 | `return a pointer to b` | its type must not be copied once used: a `strings.Builder` or `bytes.Buffer`, a lock or an atomic, or a struct holding one |
 | `pass a pointer to b, which these lines change in place` | the run sets a field of `b`, or calls a method with a pointer receiver on it (`annos.Add(err)` on a nil map), and the caller reads `b` after: a copy would keep the change to itself |
@@ -168,12 +170,13 @@ wrong. Read every part of it:
 | `call recover in each deferred function` | `recover` returns nil unless the deferred function itself calls it |
 | `the copies differ at line 57 (... here, ... there)` | merging them as they stand would give one caller the other's value; each difference is a parameter, or a drift to settle first; a call is a func parameter, and a type a type parameter. Strings that differ by one word, the same each time, are one parameter: the first is shown and the rest counted |
 | `each copy builds its own x509.Certificate{...}, to pass whole` | two long literals differ in several places: the function takes the value |
-| `each copy has its own ErrUsed` | each package, or type, declares its own under one name: pass it |
+| `each copy has its own ErrUsed` | each package, or type, declares its own under one name, or one copy takes from its caller what the other has from its package: pass it |
 | `move check with them, which both packages declare alike` | the two packages hold a copy of this function too, so it moves with its callers |
 | `pass the values of req.ID, as no type parameter can read a field` | the range reads a field of values of two types; the function takes the field's value, not the struct |
 | `take a pointer to it.histogramIterator, of a type both copies hold` | the two types embed one struct, or one embeds the other, and the fields used are that struct's |
 | `take d.cfg.Region, ... as one struct that each caller fills` | the same, for three fields or more |
 | `no type parameter can read req.ID, so pass a func that returns it` | the same, where the function holds the value itself: pass a getter, or share only the lines after the read |
+| `pass pointers to s.mu and s.cache, ...: s.mu must not be copied` | the range locks a field of values of two types: a copied lock guards nothing, and what it guards must be read while it is held, not by the caller beforehand |
 | `set cfg.Region in each caller, from a value the function returns` | the range sets a field of values of two types, which the function cannot |
 | `move x.buf and x.status into a struct that both types embed` | the same, for fields of two types the package declares: the shared lines become a method of the embedded struct, so what else reads the field meanwhile still sees it |
 | `a field of a value these lines make, ... as a func` | the field belongs to a variable of the range, or to a value it allocates, so no caller has its address: pass a func that reads or sets it |

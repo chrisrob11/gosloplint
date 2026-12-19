@@ -123,7 +123,7 @@ func (c *conn) subscribe(ids map[string]int, id string) error {
 }
 
 func (c *conn) unsubscribe(ids map[string]int, id string) error {
-	if id = strings.TrimSpace(id); id == "" { // want `; the returns at lines \d+ and \d+ must still end each caller, so return what is returned there too, and a bool each caller checks; return id and n, which`
+	if id = strings.TrimSpace(id); id == "" { // want `; the returns at lines \d+ and \d+ must still end each caller, so return what is returned there too, and a bool each caller checks; return n, which later statements of the caller read; pass id in and return it, as these lines read its old value, or keep it on some path`
 		return c.replyError("no session")
 	}
 	n, ok := ids[id]

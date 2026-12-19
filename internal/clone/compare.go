@@ -15,6 +15,7 @@ const (
 	field           // a field the run sets: a pointer parameter
 	accessor        // a value only the run can read: a func parameter
 	call            // a function called, with its arguments: a func parameter
+	locked          // a value that must not be copied: a pointer parameter
 	typ             // a type: a type parameter
 	other           // the statements do not match: nothing can be passed
 )
@@ -63,6 +64,8 @@ type comparison struct {
 	// copies, as written in the later one, and sets those assigned. inner
 	// are the reads of a value the run itself makes, which no caller has.
 	reads, sets, inner []string
+	// locks are those of reads and common that hold a lock or a buffer.
+	locks []string
 	// common are the structs both values embed, or one embeds and the other
 	// is, that hold the other fields the copies use.
 	common []string
@@ -263,6 +266,10 @@ func (c *comparer) leaf(x, y leaf, names map[token.Pos]bool) {
 		c.seen[word] = true
 	case names[y.pos]:
 		kind = typ
+	case c.mayNotCopy(y):
+		kind = locked
+	case c.innerName(c.b, y) || c.innerName(c.a, x):
+		kind = accessor // no caller has it to pass
 	case x.pkg && y.pkg && !c.la[x.text] && !c.lb[y.text]:
 		kind = call
 	case y.sel && c.fields[y.text] != value:
@@ -270,6 +277,25 @@ func (c *comparer) leaf(x, y leaf, names map[token.Pos]bool) {
 	}
 	p.kind = kind
 	c.note(p, p.there+"\x00"+p.here)
+}
+
+// mayNotCopy reports whether y names a variable or field that must not be
+// copied once used (see pins).
+func (c *comparer) mayNotCopy(y leaf) bool {
+	if !y.ident {
+		return false
+	}
+	v, ok := c.b.object(y.id).(*types.Var)
+	return ok && pins(v.Type(), nil)
+}
+
+// innerName reports whether x names a variable r itself declares.
+func (c *comparer) innerName(r run, x leaf) bool {
+	if !x.ident {
+		return false
+	}
+	v := r.variable(x.id)
+	return v != nil && r.inside(v)
 }
 
 // twoVars reports whether x and y are package variables of two types, which
@@ -312,6 +338,7 @@ func (c *comparer) sameName(x, y leaf) bool {
 	if x.id != nil && y.id != nil {
 		if vx, vy := c.a.variable(x.id), c.b.variable(y.id); vx != nil && vy != nil {
 			if c.a.inside(vx) && c.b.inside(vy) && x.text == y.text {
+				c.renamed[vx] = vy // so that one swapped for another later differs
 				return true
 			}
 			from, to = vx, vy

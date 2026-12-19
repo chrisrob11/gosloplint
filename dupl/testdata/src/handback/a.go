@@ -41,7 +41,7 @@ func encode(src, alt frames, quality int) (string, error) {
 	} else if alt != nil {
 		n := alt.count()
 		delays = make([]int, n)
-		for i := range n { // want `: move the shared statements into one function both call; return bounds, pixels and stride, which later statements of the caller read$`
+		for i := range n { // want `: move the shared statements into one function both call; pass bounds, pixels and stride in and return them, as these lines read their old values, or keep them on some path$`
 			p, s, b := alt.frame(i)
 			if i == 0 {
 				bounds, stride = b, s

@@ -31,14 +31,29 @@ func (p *plan) notes(rest bool) []string {
 		}
 		out = append(out, "the "+at+" must stay in each caller, so return a bool that says when to")
 	}
-	plain, pinned, shared := names(p.results), names(p.pinned), names(p.shared)
+	plain, carried, pinned, shared := names(p.results), names(p.carried), names(p.pinned), names(p.shared)
 	switch {
 	case rest:
-		if all := append(append(plain, pinned...), shared...); len(all) > 0 {
-			out = append(out, "pass "+list(all)+" to that func, which reads what these lines set")
+		all := slices.Concat(p.results, p.carried, p.pinned, p.shared)
+		if slices.SortStableFunc(all, inOrder); len(all) > 0 {
+			out = append(out, "pass "+list(names(all))+" to that func, which reads what these lines set")
 		}
 	case len(plain) > 0:
 		out = append(out, "return "+list(plain)+", which later statements of the caller read")
+	}
+	if !rest && len(carried) > 0 {
+		it, its := "it", "its old value"
+		if len(carried) > 1 {
+			it, its = "them", "their old values"
+		}
+		out = append(out, "pass "+list(carried)+" in and return "+it+", as these lines read "+its+", or keep "+it+" on some path")
+	}
+	if n := len(p.stops); n > 0 && !rest {
+		at := "line " + p.stops[0]
+		if n > 1 {
+			at = "lines " + list(p.stops)
+		}
+		out = append(out, "the error returned at "+at+" ends each caller, and "+p.errVar+" does not: return the two as two results")
 	}
 	if !rest && len(pinned) > 0 {
 		out = append(out, "return a pointer to "+list(pinned)+", which later statements of the caller read: its type must not be copied once used")
@@ -50,8 +65,8 @@ func (p *plan) notes(rest bool) []string {
 		out = append(out, "declare "+list(names(p.declared))+" in each caller, whose later statements set it")
 	}
 	pointers := names(p.pointers)
-	if p.embeds() {
-		// The method has those whose fields it sets.
+	if len(p.sets) > 0 {
+		// Of two types, so no one pointer: its fields are set apart.
 		pointers = slices.DeleteFunc(pointers, func(v string) bool {
 			return slices.ContainsFunc(p.sets, func(f string) bool { return strings.HasPrefix(f, v+".") })
 		})
@@ -61,6 +76,9 @@ func (p *plan) notes(rest bool) []string {
 	}
 	return out
 }
+
+// inOrder orders variables as declared, and errors last.
+func inOrder(a, b *types.Var) int { return cmp.Or(errorLast(a, b), cmp.Compare(a.Pos(), b.Pos())) }
 
 func names(vars []*types.Var) []string {
 	var out []string
@@ -109,6 +127,9 @@ func (p *plan) drift() string {
 	if has(field) {
 		as = append(as, "a field these lines set by pointer")
 	}
+	if has(locked) {
+		as = append(as, "a value that must not be copied by pointer")
+	}
 	if p.whole && has(typ) {
 		as = append(as, "a type as a type parameter")
 	}
@@ -140,6 +161,12 @@ func (p *plan) drift() string {
 		return strings.Join(append(out, "move "+list(all)+" into a struct that both types embed, and make the function its method: it sets fields of two types"), "; ")
 	}
 	switch {
+	case p.asStruct() && len(p.locks) > 0:
+		out = append(out, "take pointers to "+list(fields)+" as one struct that each caller fills, as they are fields of two types, "+p.lockNote())
+	case len(p.locks) > 0 && len(fields) > 0 && p.viaFunc():
+		out = append(out, "no type parameter can read "+list(fields)+", so pass a func that returns a pointer to each, "+p.lockNote())
+	case len(p.locks) > 0 && len(fields) > 0:
+		out = append(out, "pass pointers to "+list(fields)+", as no type parameter can read a field, "+p.lockNote())
 	case p.asStruct():
 		out = append(out, "take "+list(fields)+" as one struct that each caller fills, as they are fields of two types")
 	case len(fields) == 0:
@@ -155,6 +182,11 @@ func (p *plan) drift() string {
 		out = append(out, p.nilNote())
 	}
 	return strings.Join(out, "; ")
+}
+
+// lockNote says why a function takes pointers to the fields beside p's locks.
+func (p *plan) lockNote() string {
+	return "never the values: " + list(p.locks) + " must not be copied, and what a lock guards must be read while it is held"
 }
 
 // nilNote says how the function tests nilTest, of two types, for nil.
