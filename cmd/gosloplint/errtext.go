@@ -88,8 +88,9 @@ func runErrtext(args []string, stdout, stderr io.Writer) int {
 // or a package that matches the sentinel with errors.Is imports the
 // error's package or is it. Its errtext.Mixed: a package matches both
 // sentinels with errors.Is. reaches reports whether the package at from
-// imports the one at to, directly or not.
-func relation(pkgs []*packages.Package) (related errtext.Related, mixed errtext.Mixed, reaches func(from, to string) bool) {
+// imports the one at to, directly or not, and direct whether it does so
+// itself.
+func relation(pkgs []*packages.Package) (related errtext.Related, mixed errtext.Mixed, reaches, direct func(from, to string) bool) {
 	imports := map[string][]string{}
 	users := map[string][]string{}
 	matched := func(p *packages.Package, n ast.Node) {
@@ -156,7 +157,8 @@ func relation(pkgs []*packages.Package) (related errtext.Related, mixed errtext.
 	mixed = func(a, b errtext.Declared) bool {
 		return slices.ContainsFunc(users[a.Qualified()], func(u string) bool { return slices.Contains(users[b.Qualified()], u) })
 	}
-	return related, mixed, reaches
+	direct = func(from, to string) bool { return slices.Contains(imports[from], to) }
+	return related, mixed, reaches, direct
 }
 
 // duplicateSentinels is the duplicate sentinels of pkgs, in package
@@ -181,14 +183,14 @@ func duplicateSentinels(pkgs []*packages.Package) []errtext.Duplicate {
 		}
 	}
 	var out []errtext.Duplicate
-	related, mixed, reaches := relation(pkgs)
+	related, mixed, reaches, direct := relation(pkgs)
 	scanned := slices.Sorted(maps.Keys(seen))
 	for _, d := range errtext.Duplicates(all, related, mixed) {
 		if !slices.ContainsFunc(dirs, func(dir *ignore.Directive) bool {
 			return dir.Analyzer == errtext.Analyzer.Name && dir.Covers(fset, errtext.Dup, d.Pos)
 		}) {
 			if d.Keep = keep(d, reaches); d.Keep == "" {
-				d.Homes = homes(d, scanned, reaches)
+				d.Homes = homes(d, scanned, reaches, direct)
 			}
 			out = append(out, d)
 		}
@@ -215,16 +217,27 @@ func keep(d errtext.Duplicate, reaches func(from, to string) bool) string {
 // maxHomes is how many packages homes names: the choice is the author's.
 const maxHomes = 3
 
-// homes is the scanned packages that d's and each of its others' import, up
-// to maxHomes of them: those deepest in the import graph of the others
-// first, as the nearest to what the siblings share (tmux, under crew, dog
+// homes is the scanned packages that d's package and each of its others'
+// import themselves, up to maxHomes of them: the one they sit under in the
+// tree first (internal/storage, of internal/storage/uow and
+// internal/storage/dolt), then those deepest in the import graph of the
+// others, as the nearest to what the siblings share (tmux, under crew, dog
 // and polecat) rather than a leaf everything imports.
-func homes(d errtext.Duplicate, scanned []string, reaches func(from, to string) bool) []string {
+func homes(d errtext.Duplicate, scanned []string, reaches, direct func(from, to string) bool) []string {
+	all := func(ok func(pkg string) bool) bool {
+		return ok(d.Pkg) && !slices.ContainsFunc(d.Others, func(o errtext.Declared) bool { return !ok(o.Pkg) })
+	}
 	var out []string
 	for _, p := range scanned {
-		if reaches(d.Pkg, p) && !slices.ContainsFunc(d.Others, func(o errtext.Declared) bool { return !reaches(o.Pkg, p) }) {
+		if all(func(pkg string) bool { return direct(pkg, p) }) {
 			out = append(out, p)
 		}
+	}
+	above := func(p string) int {
+		if all(func(pkg string) bool { return strings.HasPrefix(pkg, p+"/") }) {
+			return len(p)
+		}
+		return 0
 	}
 	below := func(p string) int {
 		n := 0
@@ -235,6 +248,8 @@ func homes(d errtext.Duplicate, scanned []string, reaches func(from, to string) 
 		}
 		return n
 	}
-	slices.SortStableFunc(out, func(a, b string) int { return cmp.Compare(below(b), below(a)) })
+	slices.SortStableFunc(out, func(a, b string) int {
+		return cmp.Or(cmp.Compare(above(b), above(a)), cmp.Compare(below(b), below(a)))
+	})
 	return out[:min(len(out), maxHomes)]
 }

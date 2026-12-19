@@ -116,8 +116,8 @@ func TestErrtextNamesTheSentinelToKeep(t *testing.T) {
 	write(t, "storage/storage.go", "package storage\n\nimport \"errors\"\n\nvar ErrNotFound = errors.New(\"series not found in storage\")\n")
 	write(t, "record/record.go", "package record\n\nimport (\n\t\"errors\"\n\n\t_ \"example.com/m/storage\"\n)\n\n"+
 		"var ErrNotFound = errors.New(\"series not found in storage\")\n")
-	want := `storage/storage.go:5:5: ErrNotFound has the message "series not found in storage" of example.com/m/record.ErrNotFound: errors.Is against one never matches the other; keep this one, whose package the other's already imports, and have the other package return or wrap it instead of declaring its own` + "\n" +
-		`record/record.go:9:5: ErrNotFound has the message "series not found in storage" of example.com/m/storage.ErrNotFound: errors.Is against one never matches the other; keep example.com/m/storage.ErrNotFound, whose package this one already imports, and return or wrap it here instead of declaring ErrNotFound` + "\n"
+	want := `storage/storage.go:5:5: ErrNotFound has the message "series not found in storage" of example.com/m/record.ErrNotFound: errors.Is against one never matches the other; keep this one, whose package the other's already depends on, and have the other package return or wrap it instead of declaring its own` + "\n" +
+		`record/record.go:9:5: ErrNotFound has the message "series not found in storage" of example.com/m/storage.ErrNotFound: errors.Is against one never matches the other; keep example.com/m/storage.ErrNotFound, whose package this one already depends on, and return or wrap it here instead of declaring ErrNotFound` + "\n"
 	if code, out, errOut := errtextCmd("./..."); code != 1 || out != want {
 		t.Errorf("errtext ./... = %d, %q (stderr %q), want\n%s", code, out, errOut, want)
 	}
@@ -125,7 +125,8 @@ func TestErrtextNamesTheSentinelToKeep(t *testing.T) {
 
 // TestErrtextNamesAHomeForSiblings: crew and dog import tmux, and neither
 // the other: one cannot return the other's sentinel without a sideways
-// import, and tmux can hold it for both. From gastown's crew and dog.
+// import, and tmux can hold it for both, but not log, which they reach
+// through tmux alone. From gastown's crew and dog.
 func TestErrtextNamesAHomeForSiblings(t *testing.T) {
 	t.Chdir(t.TempDir())
 	write(t, "go.mod", "module example.com/m\n\ngo 1.22\n")
@@ -136,7 +137,28 @@ func TestErrtextNamesAHomeForSiblings(t *testing.T) {
 			"var ErrRunning = errors.New(\"session already running\")\n")
 	}
 	code, out, errOut := errtextCmd("./...")
-	want := "neither package imports the other, so declare it once in a package both already import (example.com/m/internal/tmux, example.com/m/internal/log) and have each return or wrap that one"
+	want := "neither package imports the other, so declare it once in a package both already import (example.com/m/internal/tmux) and have each return or wrap that one"
+	if code != 1 || strings.Count(out, want) != 2 {
+		t.Errorf("errtext ./... = %d, %q (stderr %q), want both told\n%s", code, out, errOut, want)
+	}
+}
+
+// TestErrtextPutsTheParentFirst: uow and dolt sit under storage, which both
+// import, so it is their home before schema, deeper in the import graph.
+// From beads's internal/storage.
+func TestErrtextPutsTheParentFirst(t *testing.T) {
+	t.Chdir(t.TempDir())
+	write(t, "go.mod", "module example.com/m\n\ngo 1.22\n")
+	write(t, "internal/log/log.go", "package log\n")
+	write(t, "internal/storage/storage.go", "package storage\n")
+	write(t, "internal/storage/schema/schema.go", "package schema\n\nimport _ \"example.com/m/internal/log\"\n")
+	for _, name := range []string{"uow", "dolt"} {
+		write(t, "internal/storage/"+name+"/"+name+".go", "package "+name+"\n\nimport (\n\t\"errors\"\n\n"+
+			"\t_ \"example.com/m/internal/log\"\n\t_ \"example.com/m/internal/storage\"\n\t_ \"example.com/m/internal/storage/schema\"\n)\n\n"+
+			"var ErrFence = errors.New(\"delete fence lock unavailable\")\n")
+	}
+	code, out, errOut := errtextCmd("./...")
+	want := "a package both already import (example.com/m/internal/storage, example.com/m/internal/storage/schema, example.com/m/internal/log)"
 	if code != 1 || strings.Count(out, want) != 2 {
 		t.Errorf("errtext ./... = %d, %q (stderr %q), want both told\n%s", code, out, errOut, want)
 	}
@@ -150,7 +172,7 @@ func TestErrtextNeverAsksForAnImportCycle(t *testing.T) {
 	write(t, "a/a.go", "package a\n\nimport \"errors\"\n\nvar errGone = errors.New(\"record gone\")\n")
 	write(t, "b/b.go", "package b\n\nimport (\n\t\"errors\"\n\n\t_ \"example.com/m/a\"\n)\n\nvar ErrGone = errors.New(\"record gone\")\n")
 	code, out, errOut := errtextCmd("./...")
-	if want := "its package already imports this one, so export this one and have that package return or wrap it"; code != 1 || !strings.Contains(out, want) {
+	if want := "its package already depends on this one, so export this one and have that package return or wrap it"; code != 1 || !strings.Contains(out, want) {
 		t.Errorf("errtext ./... = %d, %q (stderr %q), want %q", code, out, errOut, want)
 	}
 }

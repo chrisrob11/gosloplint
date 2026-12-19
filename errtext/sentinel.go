@@ -101,7 +101,7 @@ type Duplicate struct {
 	// the importer can return or wrap without an import cycle. "" when
 	// neither does.
 	Keep string
-	// Homes are packages that all of them already import, where one
+	// Homes are packages that each of them already imports, where one
 	// declaration would serve, when none imports another's.
 	Homes []string
 }
@@ -115,14 +115,14 @@ func (d Duplicate) Text() string {
 	fix := "return or wrap it (fmt.Errorf(\"...: %w\", " + names[0] + ")) instead of declaring a second"
 	switch {
 	case !d.Exported && d.Keep == d.Qualified():
-		fix = "its package already imports this one, so export this one and have that package return or wrap it " +
+		fix = "its package already depends on this one, so export this one and have that package return or wrap it " +
 			"instead of declaring its own"
 	case !d.Exported:
 	case d.Keep == d.Qualified():
-		fix = "keep this one, whose package the other's already imports, and have the other package return or wrap it " +
+		fix = "keep this one, whose package the other's already depends on, and have the other package return or wrap it " +
 			"instead of declaring its own"
 	case d.Keep != "":
-		fix = "keep " + d.Keep + ", whose package this one already imports, and return or wrap it here instead of declaring " + d.Name
+		fix = "keep " + d.Keep + ", whose package this one already depends on, and return or wrap it here instead of declaring " + d.Name
 	case len(d.Homes) > 0:
 		fix = "neither package imports the other, so declare it once in a package both already import (" + strings.Join(d.Homes, ", ") +
 			") and have each return or wrap that one"

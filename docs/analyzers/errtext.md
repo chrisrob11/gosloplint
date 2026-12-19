@@ -60,8 +60,11 @@ this order:
    text as a string constant (`plainError("budget_exhausted")`,
    `pkgerrors.Wrap(err, "open config")`), or an `Error` method. The fix is
    at that producer: a sentinel or error type, returned (wrapped with
-   `%w`), matched with `errors.Is` or `errors.As`. The shorter of the text
-   and the built part needs three words, unless the two are one code of 6
+   `%w`), matched with `errors.Is` or `errors.As`. One literal must hold
+   the whole text, of three words or more ("file not found: %s" says
+   nothing of a match on "executable file not found"), or open the text,
+   which goes on into the value formatted after it ("key not found:
+   repo_id" of "key not found: %s"), unless the two are one code of 6
    characters or more, a word joined by `_`, `-`, `.` or `/`
    (`external_read_budget_exhausted`; a plain word such as "removing" is
    not one), and a text two packages build names neither. In the package that
@@ -80,6 +83,13 @@ this order:
      whole message of a sentinel here and not a stock phrase;
    - the branch does not return a sentinel of the same words.
 
+   Where the call that set the error is not shown to reach that producer (a
+   parameter some caller fills from a subprocess, a func value), the
+   finding says so: "does not exist" is also what the OS and `docker
+   compose` say, and `errors.Is` against the new sentinel misses theirs.
+   Declare the sentinel, and keep the text match beside it in one `||`
+   chain, which errtext reads as a fallback and does not report.
+
    A producer in this module comes before the standard library:
    the package's own "workspace %d out of range" is what a match of "out
    of range" reads, not `strconv.ErrRange`.
@@ -97,10 +107,12 @@ this order:
    a call into the Kubernetes client (a package under `k8s.io/`, or a
    package of this module that imports one) or the Docker client
    (`github.com/docker/docker/client`, `github.com/moby/moby/client`, or a
-   package that imports it), and the text names a case the library's
-   predicate reports through any wrapping:
+   package that imports it), and the text is a case the library's
+   predicate reports through any wrapping, alone or after the `"` or `is`
+   the library writes before it (`pods "x" is forbidden`; "executable file
+   not found" is another program's):
 
-   | client | text holds | match it with |
+   | client | text | match it with |
    |---|---|---|
    | Kubernetes | `not found` | `apierrors.IsNotFound(err)` |
    | Kubernetes | `already exists` | `apierrors.IsAlreadyExists(err)` |
@@ -109,7 +121,11 @@ this order:
    | Kubernetes | `unauthorized` | `apierrors.IsUnauthorized(err)` |
    | Docker | `Cannot connect to the Docker daemon`, `Is the docker daemon running` | `client.IsErrConnectionFailed(err)` |
 
-   `apierrors` is `k8s.io/apimachinery/pkg/api/errors`.
+   `apierrors` is `k8s.io/apimachinery/pkg/api/errors`. When the package
+   called builds errors with the text itself (`fmt.Errorf("forbidden:
+   pods")` after its own access check) and hands back the library's too,
+   the predicate alone misses its own: declare a sentinel there, and match
+   either one.
 5. **The standard library carries it**: an exported sentinel of a
    standard library package whose whole message the text is
    (`sql.ErrNoRows` for "sql: no rows in result set"), or its message
@@ -127,11 +143,13 @@ this order:
    `errors.As` reaches it. Otherwise put the match in one named helper and
    call that everywhere. When the text is in fact built in this module (a
    short text such as "not found" is traced only through this package's own
-   functions), declare a sentinel there instead. Two texts name the type to
+   functions), declare a sentinel there instead. Three texts name the type to
    match, though a subprocess prints them too: `exit status 1` is
    `*exec.ExitError` with `ExitCode() == 1` (a search for the text also
    finds "exit status 128"), and `no such host` is `*net.DNSError` with
-   `IsNotFound`. `errors.As` finds either only where the producer wraps the
+   `IsNotFound`, and `executable file not found` is `exec.ErrNotFound`
+   where this process starts the program, but only a text where a container
+   runtime or a remote shell reports it. `errors.As` finds either only where the producer wraps the
    cause with `%w`.
 
 The standard library texts, each matched whole (case aside):
@@ -140,8 +158,9 @@ The standard library texts, each matched whole (case aside):
 |---|---|
 | `connection refused` | `errors.Is(err, syscall.ECONNREFUSED)` |
 | `connection reset by peer` | `errors.Is(err, syscall.ECONNRESET)` |
+| `input/output error` | `errors.Is(err, syscall.EIO)` |
 | `broken pipe` | `errors.Is(err, syscall.EPIPE)` |
-| `no such file or directory`, `file does not exist` | `errors.Is(err, fs.ErrNotExist)` |
+| `no such file or directory`, `no such file`, `file does not exist` | `errors.Is(err, fs.ErrNotExist)` |
 | `file exists`, `file already exists` | `errors.Is(err, fs.ErrExist)` |
 | `permission denied` | `errors.Is(err, fs.ErrPermission)` |
 | `file already closed` | `errors.Is(err, fs.ErrClosed)` |
@@ -154,7 +173,10 @@ The standard library texts, each matched whole (case aside):
 
 `syscall.Errno` matches the `fs` errors through its `Is` method, and
 `i/o timeout` is the text of both a deadline and a dial timeout, which
-`net.Error`'s `Timeout` covers. A search for `EOF` inside the text
+`net.Error`'s `Timeout` covers. Other programs print the operating system's
+texts too, and an error built from a subprocess's output wraps no
+`syscall.Errno`: for those the finding says to keep the text match beside
+the new one. A search for `EOF` inside the text
 (`strings.Contains(err.Error(), "EOF")`) is read as `io.EOF` only when a
 read (`Read`, `ReadString`, `Recv`, `Decode`, `Next`, `Scan`, `Copy`) last
 set the error: "unexpected EOF" in a template parser's message is part of
@@ -381,8 +403,9 @@ would be an import cycle: then export this one for that package to return.
 Of two exported ones, keep the one in the package the other already
 imports, directly or not. When neither imports the other, having one return
 the other's would tie two siblings together: declare it once in a package
-both already import, up to three of which the finding names
-(`internal/tmux` for `crew` and `dog`), or in a new one. A stock phrase
+both already import themselves, up to three of which the finding names, the
+one they sit under in the tree first (`internal/storage` for
+`internal/storage/uow` and `internal/storage/dolt`), or in a new one. A stock phrase
 that names no subject ("not found", "already exists") may be two
 conditions: if it is, the fix is to have each message name its own. Two
 unexported sentinels

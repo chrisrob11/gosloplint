@@ -41,9 +41,11 @@ const apiErrors = "k8s.io/apimachinery/pkg/api/errors"
 var dockerClients = []string{"github.com/docker/docker/client", "github.com/moby/moby/client"}
 
 // predicate is the fix naming a client library's predicate for text, when
-// the error call reads comes from that library: the call that last set
-// the error, in the function, is the library's or a package's that
-// imports it. "" otherwise.
+// the call that last set the error is the library's or a package's that
+// imports it, and "" otherwise. The text is the case alone, or ends in it
+// after the quote or the "is" the library writes before it (pods "x" is
+// forbidden). A package of this repository between the two that builds the
+// text too (fmt.Errorf("forbidden: pods")) gets a sentinel as well.
 func (c *checker) predicate(call *ast.CallExpr, src, text string) string {
 	p := c.origin(call)
 	if p == nil {
@@ -51,10 +53,19 @@ func (c *checker) predicate(call *ast.CallExpr, src, text string) string {
 	}
 	text = fold(text)
 	for _, cp := range clientPredicates {
-		if path := clientPath(p, cp.client); path != "" && strings.Contains(text, cp.text) {
-			return src + " comes from " + cp.client + ", whose errors carry this case in their type: match it with " +
-				cp.pred + "(" + src + "), from " + path
+		path := clientPath(p, cp.client)
+		if before, ok := strings.CutSuffix(text, cp.text); path == "" || !ok ||
+			before != "" && !strings.HasSuffix(before, `" `) && !strings.HasSuffix(before, "is ") {
+			continue
 		}
+		pred := cp.pred + "(" + src + "), from " + path
+		var m Messages
+		if c.pass.ImportPackageFact(p, &m) && m.Local && slices.ContainsFunc(m.Built, func(b string) bool { return wordOf(b, text) }) {
+			return fmt.Sprintf("package %s builds errors with this text and returns %s's too, so one match misses half: "+
+				"declare a sentinel where it builds its own, return it (wrapped with %%w), and match either, errors.Is(%s, that sentinel) || %s",
+				p.Path(), cp.client, src, pred)
+		}
+		return src + " comes from " + cp.client + ", whose errors carry this case in their type: match it with " + pred
 	}
 	return ""
 }

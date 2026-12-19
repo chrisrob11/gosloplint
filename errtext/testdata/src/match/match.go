@@ -1,4 +1,4 @@
-package match // want package:`sentinels \[ErrGone\] built \[\]`
+package match
 
 import (
 	"bufio"

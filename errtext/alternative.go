@@ -23,6 +23,8 @@ var stdTexts = map[string]struct{ name, match string }{
 	"connection reset by peer":         {"syscall.ECONNRESET", "errors.Is(%s, syscall.ECONNRESET)"},
 	"broken pipe":                      {"syscall.EPIPE", "errors.Is(%s, syscall.EPIPE)"},
 	"no such file or directory":        {"syscall.ENOENT", "errors.Is(%s, fs.ErrNotExist)"},
+	"no such file":                     {"syscall.ENOENT", "errors.Is(%s, fs.ErrNotExist)"},
+	"input/output error":               {"syscall.EIO", "errors.Is(%s, syscall.EIO)"},
 	"file does not exist":              {"fs.ErrNotExist", "errors.Is(%s, fs.ErrNotExist)"},
 	"file exists":                      {"syscall.EEXIST", "errors.Is(%s, fs.ErrExist)"},
 	"file already exists":              {"fs.ErrExist", "errors.Is(%s, fs.ErrExist)"},
@@ -35,6 +37,10 @@ var stdTexts = map[string]struct{ name, match string }{
 	"eof":                              {"io.EOF", "errors.Is(%s, io.EOF)"},
 	"unexpected eof":                   {"io.ErrUnexpectedEOF", "errors.Is(%s, io.ErrUnexpectedEOF)"},
 }
+
+// systemText follows the match on an error of the operating system, whose
+// words other programs print too.
+const systemText = ", and keep the text match beside it only for an error whose text comes from a subprocess or a remote system, which wraps nothing"
 
 // env is what a pass knows of the messages it may match against.
 type env struct {
@@ -117,6 +123,9 @@ func (e *env) alternative(text string, qual func(*types.Package) string, std boo
 		}
 	}
 	if t, ok := stdTexts[norm]; ok && std {
+		if strings.HasPrefix(t.name, "syscall.") || strings.HasPrefix(t.name, "fs.") {
+			return t.name, t.match + systemText
+		}
 		return t.name, t.match
 	}
 	if len(holding) == 1 {
@@ -159,18 +168,18 @@ func (e *env) carrier(text string) []string {
 	return names
 }
 
-// builder names where the module builds text: "this package", or the one
-// other package of the module, or of another module of the repository (a
-// main module, or one replaced by a directory), that does; "" when none or
-// several do, as a text several packages build says nothing of which error
-// it is.
-func (e *env) builder(text string) string {
+// builder is where the module builds text, in one literal that holds the
+// whole of it: this package, or the one other package of the module, or of
+// another module of the repository (a main module, or one replaced by a
+// directory), that does; nil when none or several do, as a text several
+// packages build says nothing of which error it is.
+func (e *env) builder(text string) *types.Package {
 	text = fold(text)
 	has := func(built []string) bool {
 		return slices.ContainsFunc(built, func(p string) bool { return builds(p, text) })
 	}
 	if has(e.built) || slices.ContainsFunc(e.formatted, func(p string) bool { return wordOf(p, text) }) {
-		return "this package"
+		return e.pass.Pkg
 	}
 	if e.module == nil {
 		e.module = map[*types.Package][]string{}
@@ -181,28 +190,50 @@ func (e *env) builder(text string) string {
 			}
 		}
 	}
-	var path string
+	var one *types.Package
 	for p, built := range e.module {
 		if !has(built) {
 			continue
 		}
-		if path != "" {
-			return ""
+		if one != nil {
+			return nil
 		}
-		path = p.Path()
+		one = p
 	}
-	if path == "" {
-		return ""
+	return one
+}
+
+// comesFrom reports whether the error call reads is shown to come from
+// where, the package that builds text: each function that may have set it is
+// of where, or is of this package and builds text, or calls where, itself
+// or through the functions of this package it calls.
+func (c *checker) comesFrom(call *ast.CallExpr, where *types.Package, text string) bool {
+	from := c.origins(call)
+	for _, fn := range from {
+		if fn.Pkg() == where && where != c.pass.Pkg {
+			continue
+		}
+		in := built{text: fold(text), seen: map[*types.Func]bool{}, sentinels: map[string]bool{}, pkgs: map[*types.Package]bool{}}
+		c.buildsIn(fn, &in)
+		if where == c.pass.Pkg && !in.words || where != c.pass.Pkg && !in.pkgs[where] {
+			return false
+		}
 	}
-	return "package " + path
+	return len(from) > 0
 }
 
 // typedText is the fix for a text an error type of the standard library
 // stands behind but a subprocess prints too, so the match stays fragile:
-// "no such host" and "exit status 1", which is also part of "exit status
+// "no such host", "executable file not found", which a container runtime
+// says as well, and "exit status 1", which is also part of "exit status
 // 128". "" for any other.
 func typedText(src, text string) string {
 	norm, match := Normalize(text), ""
+	if strings.HasPrefix(norm, "executable file not found") {
+		return "exec.ErrNotFound carries this text: where the error is of a program this process starts with os/exec, match it with errors.Is(" +
+			src + ", exec.ErrNotFound); where another system reports it (a container runtime, a remote shell), only the text says so: " +
+			"keep the match, in one named helper"
+	}
 	if code, ok := strings.CutPrefix(norm, "exit status "); ok {
 		if _, err := strconv.Atoi(code); err == nil {
 			match = "var ee *exec.ExitError; errors.As(" + src + ", &ee) && ee.ExitCode() == " + code
@@ -246,7 +277,7 @@ func (c *checker) ownWording(call *ast.CallExpr, text string) (own bool, sentine
 	names := map[string]bool{}
 	own = true
 	for _, fn := range from {
-		in := built{text: fold(text), seen: map[*types.Func]bool{}, sentinels: map[string]bool{}}
+		in := built{text: fold(text), seen: map[*types.Func]bool{}, sentinels: map[string]bool{}, pkgs: map[*types.Package]bool{}}
 		c.buildsIn(fn, &in)
 		own = own && (in.words || len(in.sentinels) > 0)
 		maps.Copy(names, in.sentinels)
@@ -255,12 +286,14 @@ func (c *checker) ownWording(call *ast.CallExpr, text string) (own bool, sentine
 }
 
 // built is what buildsIn finds of text in the functions it has seen: whether
-// one builds an error with it, and the sentinels holding it they use.
+// one builds an error with it, the sentinels holding it they use, and the
+// packages whose functions returning an error they call.
 type built struct {
 	text      string
 	seen      map[*types.Func]bool
 	words     bool
 	sentinels map[string]bool
+	pkgs      map[*types.Package]bool
 }
 
 // origins is the functions whose calls last set the error call reads: one
@@ -346,6 +379,9 @@ func (c *checker) buildsIn(fn *types.Func, in *built) {
 			callee, ok := typeutil.Callee(info, n).(*types.Func)
 			if !ok {
 				break
+			}
+			if r := callee.Signature().Results(); r.Len() > 0 && types.Implements(r.At(r.Len()-1).Type(), errorType) {
+				in.pkgs[callee.Pkg()] = true
 			}
 			if returnsAnError(callee.Signature()) {
 				for _, a := range n.Args {

@@ -243,7 +243,10 @@ func (c checker) fixedRegexp(fun ast.Expr) bool {
 const (
 	translate = "translate the producer's error once into a sentinel or typed error, and match it with errors.Is or errors.As"
 	atBuilder = " builds this text: declare a sentinel or error type there, return it (wrapped with %w), and match it with errors.Is or errors.As"
-	toHelper  = "no sentinel or error type in sight carries this text, so each match is a guess at wording that may change: " +
+	// elsewhere follows atBuilder when the error may have another source.
+	elsewhere = ". The error matched is not shown to come from there alone, and another producer (the OS, a library, a subprocess) " +
+		"may use the same words: keep the text match beside the new one for those"
+	toHelper = "no sentinel or error type in sight carries this text, so each match is a guess at wording that may change: " +
 		"if the producer's error type has a code or status that says the same, match that with errors.As; else put the match in one " +
 		"named helper, such as func isConnRefused(err error) bool, and call that everywhere " +
 		"(if this module builds the error, declare a sentinel where it does instead)"
@@ -368,9 +371,18 @@ func (c *checker) fix(call *ast.CallExpr, src string, others []ast.Expr) (string
 		if own, _ := c.ownWording(call, t); !own || c.translates(t) {
 			continue
 		}
-		if where := c.builder(t); where != "" {
-			return where + atBuilder, false
+		where := c.builder(t)
+		if where == nil {
+			continue
 		}
+		fix := "package " + where.Path() + atBuilder
+		if where == c.pass.Pkg {
+			fix = "this package" + atBuilder
+		}
+		if !c.comesFrom(call, where, t) {
+			fix += elsewhere
+		}
+		return fix, false
 	}
 	for _, t := range texts {
 		if msg := c.awsCode(src, t); msg != "" {
