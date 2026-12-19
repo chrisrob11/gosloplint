@@ -5,15 +5,22 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/chrisrob11/gosloplint/internal/camel"
 )
 
 const (
 	scenarioMsg = FakeLatency + ": the delay is the scenario (a deadline or a TTL to run out), so the test waits it out in real time and " +
 		"races it: when only Go's clock judges it, run the test inside synctest.Test, where the sleep is instant and exact; " +
 		"when something else judges it (a database's clock, a server), make the duration a setting the test sets to milliseconds, " +
-		"or give the code a now the test moves"
+		"or give the code a now the test moves; for a context that has already expired, set a past deadline " +
+		"(context.WithDeadline(ctx, time.Now().Add(-time.Second))) and drop the sleep"
 	secondMsg = Timestamp + ": a time.Sleep of just over a second only lets a clock of one-second resolution (a file's mtime, " +
 		"a DATETIME column, Unix seconds) tick between two steps, so the test spends a second each run: set the times the code " +
 		"compares explicitly (a timestamp field, a now func the test controls, os.Chtimes for a file)"
@@ -22,7 +29,7 @@ const (
 		"a channel) and assert on it"
 )
 
-// deadlineWords are words of a name that holds how long until something
+// deadlineWords start the words of a name that holds how long until something
 // runs out: a sleep for one is the scenario, not a wait for a result.
 var deadlineWords = []string{"ttl", "timeout", "deadline", "expir", "lease"}
 
@@ -32,9 +39,10 @@ func namesDeadline(call *ast.CallExpr) bool {
 	found := false
 	ast.Inspect(call.Args[0], func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok {
-			name := strings.ToLower(id.Name)
-			for _, w := range deadlineWords {
-				found = found || strings.Contains(name, w)
+			for _, word := range camel.Words(id.Name) {
+				found = found || slices.ContainsFunc(deadlineWords, func(w string) bool {
+					return strings.HasPrefix(strings.ToLower(word), w)
+				})
 			}
 		}
 		return !found
@@ -42,26 +50,37 @@ func namesDeadline(call *ast.CallExpr) bool {
 	return found
 }
 
-// deadlineBefore reports whether the function the sleep sits in sets a
-// deadline before it, with context.WithTimeout or context.WithDeadline:
-// the sleep burns it, so the next step runs out of time.
-func deadlineBefore(info *types.Info, stack []ast.Node, sleep token.Pos) bool {
+// burnsDeadline reports whether the sleep uses up the last timeout the
+// function it sits in set before it: a constant of half or more of
+// context.WithTimeout's constant. A longer timeout is a bound on the whole
+// test, and the sleep under it waits for something else.
+func burnsDeadline(info *types.Info, stack []ast.Node, sleep *ast.CallExpr) bool {
 	fn := innermostFunc(stack)
-	if fn == nil {
+	d, ok := constantDuration(info, sleep.Args[0])
+	if fn == nil || !ok {
 		return false
 	}
-	found := false
+	var limit time.Duration
 	ast.Inspect(fn, func(n ast.Node) bool {
-		if c, ok := n.(*ast.CallExpr); ok && c.Pos() < sleep {
-			if f := callee(info, c); f != nil && f.Pkg() != nil && f.Pkg().Path() == "context" &&
-				(f.Name() == "WithTimeout" || f.Name() == "WithDeadline") {
-				found = true
+		if c, ok := n.(*ast.CallExpr); ok && c.Pos() < sleep.Pos() && len(c.Args) == 2 {
+			if f := callee(info, c); f != nil && f.Pkg() != nil && f.Pkg().Path() == "context" && f.Name() == "WithTimeout" {
+				limit, _ = constantDuration(info, c.Args[1])
 			}
 		}
 		_, lit := n.(*ast.FuncLit)
-		return !found && (!lit || n == fn)
+		return !lit || n == fn
 	})
-	return found
+	return limit > 0 && 2*d >= limit
+}
+
+// constantDuration is the value of e, a constant duration.
+func constantDuration(info *types.Info, e ast.Expr) (time.Duration, bool) {
+	tv := info.Types[e]
+	if tv.Value == nil {
+		return 0, false
+	}
+	d, ok := constant.Int64Val(constant.ToInt(tv.Value))
+	return time.Duration(d), ok
 }
 
 // joined reports whether, after the last go statement before the sleep,
@@ -86,39 +105,67 @@ func joined(fn ast.Node, lastGo, sleep token.Pos) bool {
 	return found
 }
 
-// justOverASecond reports whether the sleep is a constant of one to two
-// seconds, as a test waits for a clock of one-second resolution to tick.
-func justOverASecond(info *types.Info, call *ast.CallExpr) bool {
-	tv := info.Types[call.Args[0]]
-	if tv.Value == nil {
+// secondWords say, in a comment on a sleep, that it waits for a coarse
+// clock: "DATETIME is second-granular", "persisted at second resolution".
+var secondWords = regexp.MustCompile(`(?i)resolution|granular|mtime|timestamp|creation time`)
+
+// letsSecondTick reports whether the sleep, a constant of just over one
+// second (1.5 at most), waits for a clock of one-second resolution: a
+// comment on its line or above it says so, or the statements around it make
+// an older and a newer value. Any other sleep of a second waits for
+// something, such as a port let go or an entry to expire.
+func letsSecondTick(pass *analysis.Pass, file *ast.File, stack []ast.Node, call *ast.CallExpr) bool {
+	d, ok := constantDuration(pass.TypesInfo, call.Args[0])
+	if !ok || d <= time.Second || d > 1500*time.Millisecond {
 		return false
 	}
-	d, ok := constant.Int64Val(constant.ToInt(tv.Value))
-	return ok && d > int64(time.Second) && d <= int64(2*time.Second)
+	line := func(p token.Pos) int { return pass.Fset.Position(p).Line }
+	for _, cg := range file.Comments {
+		if at := line(call.Pos()); (line(cg.Pos()) == at || line(cg.End()) == at-1) && secondWords.MatchString(cg.Text()) {
+			return true
+		}
+	}
+	list, i := neighbours(stack)
+	return i > 0 && i+1 < len(list) && assigns(list[i-1], "old") && assigns(list[i+1], "new")
+}
+
+// assigns reports whether s assigns a variable whose name starts with
+// prefix.
+func assigns(s ast.Stmt, prefix string) bool {
+	as, ok := s.(*ast.AssignStmt)
+	return ok && slices.ContainsFunc(as.Lhs, func(l ast.Expr) bool {
+		id, ok := l.(*ast.Ident)
+		return ok && strings.HasPrefix(strings.ToLower(id.Name), prefix)
+	})
 }
 
 // betweenStartAndStop reports whether the sleep is the statement between
-// x.Start...() and x.Stop() or x.Close() on one receiver: a smoke test
-// that the two run, which no sleep makes surer.
-func betweenStartAndStop(stack []ast.Node, call *ast.CallExpr) bool {
-	if len(stack) < 3 {
+// x.Start...() and x.Stop() or x.Close() on one receiver, with nothing
+// after them in the block: a smoke test that the two run. With something
+// after, the sleep may be what it checks (a timer's Duration).
+func betweenStartAndStop(stack []ast.Node) bool {
+	list, i := neighbours(stack)
+	if i < 1 || i+2 != len(list) {
 		return false
+	}
+	before, verbBefore := methodCall(list[i-1])
+	after, verbAfter := methodCall(list[i+1])
+	return before != "" && before == after && strings.HasPrefix(verbBefore, "Start") &&
+		(verbAfter == "Stop" || verbAfter == "Close")
+}
+
+// neighbours is the statements of the block the sleep atop stack is a
+// statement of, and its index there; nil, -1 when it is in none.
+func neighbours(stack []ast.Node) ([]ast.Stmt, int) {
+	if len(stack) < 3 {
+		return nil, -1
 	}
 	stmt, ok := stack[len(stack)-2].(*ast.ExprStmt)
 	block, ok2 := stack[len(stack)-3].(*ast.BlockStmt)
-	if !ok || !ok2 || stmt.X != call {
-		return false
+	if !ok || !ok2 {
+		return nil, -1
 	}
-	for i, s := range block.List {
-		if s != stmt || i == 0 || i+1 == len(block.List) {
-			continue
-		}
-		before, verbBefore := methodCall(block.List[i-1])
-		after, verbAfter := methodCall(block.List[i+1])
-		return before != "" && before == after && strings.HasPrefix(verbBefore, "Start") &&
-			(verbAfter == "Stop" || verbAfter == "Close")
-	}
-	return false
+	return block.List, slices.Index(block.List, ast.Stmt(stmt))
 }
 
 // methodCall is the receiver, as written, and the method of a statement

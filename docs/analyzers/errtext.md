@@ -40,8 +40,11 @@ this order:
      (`tagged(ErrInvalidProfileName, "profile name cannot contain '..'")`,
      `fmt.Errorf("%w: no such table", ErrSchema)`; match it with
      `errors.Is(err, profiles.ErrInvalidProfileName)`). The text is whole
-     words of the carried part, six characters or more, and a text two
-     carry names neither.
+     words of the carried part, three or more ("already exists" names
+     none). A text two carry names neither, nor
+     does one the same package also builds a plain error with, which the
+     match would miss. `fmt.Errorf` counts only
+     with `%w`.
 2. **This module builds it**: the package, or the one other package of
    its module or of another module of the repository (a main module, or
    one replaced by a directory, as etcd's `tests` module takes `pkg`),

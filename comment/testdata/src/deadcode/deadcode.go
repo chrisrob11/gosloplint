@@ -35,3 +35,55 @@ func run(s []sample) float64 {
 	// a skipped case rather than a failure, so no case is lost.
 	return total
 }
+
+// Store holds one connection open for a run, so that the checks of the run // want `length: type comment is 21 lines`
+// do not each open and close their own. From beads: the usage below is
+// documentation, not code left behind.
+//
+//	s := NewStore()
+//	defer s.Close()
+//	s.Check("a")
+//	s.Check("b")
+//	s.Check("c")
+//	s.Check("d")
+//	s.Check("e")
+//	s.Check("f")
+//	s.Check("g")
+//	s.Check("h")
+//	s.Check("i")
+//	s.Check("j")
+//	s.Check("k")
+//	s.Check("l")
+//	s.Check("m")
+//	s.Check("n")
+//	s.Check("o")
+type Store struct{} // the doc above is over the type limit either way
+
+// From prometheus: the script that wrote the fixture is kept to be read.
+func repair() int {
+	total := 0
+	println("repair")
+
+	// The broken index used in this test was written by this script. // want `body: comment in a function body is 7 lines`
+	//
+	// func main() {
+	// 	w := open("index")
+	// 	w.Add("a")
+	// 	w.Close()
+	// }
+	total++
+	return total
+}
+
+// From larkcli: a list of the forms read is prose, though each line parses.
+func forms() int {
+	total := 0
+	println("forms")
+
+	//   - "unknown flag: --tos" // want `body: comment in a function body is 4 lines`
+	//   - "unknown flag: --bogus=val"
+	//   - "unknown shorthand flag: 'X' in -Xyz"
+	//   - "unknown shorthand flag: 'Y' (in -Xyz)"
+	total++
+	return total
+}

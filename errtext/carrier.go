@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/types/typeutil"
 
@@ -34,7 +35,7 @@ type Carrier struct {
 // carriers is the carriers files declare: with exported set, only those of
 // exported names, which another package can name. Test and generated
 // files are not read.
-func carriers(fset *token.FileSet, files []*ast.File, info *types.Info, exported bool) []Carrier {
+func carriers(fset *token.FileSet, files []*ast.File, info *types.Info, pkg *types.Package, exported bool) []Carrier {
 	var out []Carrier
 	add := func(c Carrier, s string) {
 		for _, p := range pieces(s) {
@@ -67,7 +68,7 @@ func carriers(fset *token.FileSet, files []*ast.File, info *types.Info, exported
 				if !ok || !returnsAnError(fn.Signature()) {
 					break
 				}
-				name := sentinelArg(info, n)
+				name := sentinelArg(info, pkg, fn, n)
 				if name == "" {
 					break
 				}
@@ -101,15 +102,23 @@ func receiverCarrier(fd *ast.FuncDecl) (Carrier, bool) {
 	return Carrier{Name: id.Name, Pointer: ptr}, true
 }
 
-// sentinelArg is the name of the one argument of call that is a
-// package-level error variable of the package: the sentinel the error it
-// builds is returned with. "" when none or several are.
-func sentinelArg(info *types.Info, call *ast.CallExpr) string {
+// sentinelArg is the name of the one argument of call, a call of fn, that
+// is a package-level error variable of pkg: the sentinel the error it
+// builds is returned with. "" when none or several are, or when fn is
+// fmt.Errorf and its format wraps nothing (no %w), as errors.Is would then
+// never find the sentinel.
+func sentinelArg(info *types.Info, pkg *types.Package, fn *types.Func, call *ast.CallExpr) string {
+	if stdBuilder(fn) {
+		tv := info.Types[call.Args[0]]
+		if tv.Value == nil || !strings.Contains(constant.StringVal(tv.Value), "%w") {
+			return ""
+		}
+	}
 	name := ""
 	for _, a := range call.Args {
 		id := identOf(a)
 		v, ok := info.Uses[id].(*types.Var)
-		if !ok || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !types.Implements(v.Type(), errorType) {
+		if !ok || v.Pkg() != pkg || v.Parent() != pkg.Scope() || !types.Implements(v.Type(), errorType) {
 			continue
 		}
 		if name != "" {
@@ -123,10 +132,13 @@ func sentinelArg(info *types.Info, call *ast.CallExpr) string {
 // carriedBy is, for text matched in the error src, the one error type or
 // sentinel that carries it and how to match it; "" when none or several
 // do. The package's own carriers and those of the packages it imports are
-// read, the text being whole words of the piece carried, minText or more.
+// read, the text being whole words of the piece carried, minWords or more:
+// "already exists" is in the words of many errors, and names none. Nor
+// does a text its package also builds a plain error with, which the match
+// on the carrier would miss.
 func (e *env) carriedBy(src, text string, qual func(*types.Package) string) string {
 	text = fold(text)
-	if len(text) < minText {
+	if words(text) < minWords {
 		return ""
 	}
 	var found []string
@@ -134,6 +146,9 @@ func (e *env) carriedBy(src, text string, qual func(*types.Package) string) stri
 	for _, c := range e.carriers {
 		if !wordOf(c.Text, text) {
 			continue
+		}
+		if e.builtPlain(c.pkg, text) {
+			return ""
 		}
 		name := c.Name
 		if c.pkg != nil {
@@ -156,6 +171,20 @@ func (e *env) carriedBy(src, text string, qual func(*types.Package) string) stri
 		return ""
 	}
 	return match
+}
+
+// builtPlain reports whether pkg, nil for the package itself, builds text
+// in an error that is none of its carriers.
+func (e *env) builtPlain(pkg *types.Package, text string) bool {
+	built := e.built
+	if pkg != nil {
+		var m Messages
+		e.pass.ImportPackageFact(pkg, &m)
+		built = m.Built
+	}
+	return slices.ContainsFunc(built, func(p string) bool {
+		return wordOf(p, text) && !slices.ContainsFunc(e.carriers, func(c importedCarrier) bool { return c.pkg == pkg && c.Text == p })
+	})
 }
 
 // importedCarrier is a carrier of a package, nil for the package itself.

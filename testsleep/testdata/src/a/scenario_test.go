@@ -102,3 +102,47 @@ func TestSpinnerStartsAndStops(t *testing.T) {
 	time.Sleep(10 * time.Millisecond) // want `wait: time.Sleep between Start and Stop only gives the background work a moment to run`
 	s.Stop()
 }
+
+// From larkcli: the timeout bounds the whole test; the sleep waits for the
+// hub to see the connection go, so polling for that is the fix.
+func TestHubSeesDisconnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	time.Sleep(100 * time.Millisecond) // want `time.Sleep waits a fixed time, not for the condition`
+	if snapshot(ctx) != nil {
+		t.Error("expired")
+	}
+}
+
+// From beads: the comment says which clock must tick.
+func TestClaimKeepsStart(t *testing.T) {
+	first := writeSession()
+	time.Sleep(1100 * time.Millisecond) // DATETIME is second-granular // want `timestamp: a time.Sleep of just over a second`
+	if writeSession() == first {
+		t.Fatal("same start")
+	}
+}
+
+// From magpie: a second, but for a port to be let go, not for a clock.
+func TestPortIsLetGo(t *testing.T) {
+	writeSession()
+	time.Sleep(1200 * time.Millisecond) // want `time.Sleep waits a fixed time, not for the condition`
+	writeSession()
+}
+
+// From prometheus: the timer measures the sleep, so it is no smoke test.
+func TestTimerMeasures(t *testing.T) {
+	s := &spinner{}
+	s.Start()
+	time.Sleep(20 * time.Millisecond) // want `time.Sleep waits a fixed time, not for the condition`
+	s.Stop()
+	if *s != (spinner{}) {
+		t.Error("changed")
+	}
+}
+
+// A release is no lease.
+func TestRelease(t *testing.T) {
+	const releaseDelay = 50 * time.Millisecond
+	time.Sleep(releaseDelay) // want `time.Sleep waits a fixed time, not for the condition`
+}

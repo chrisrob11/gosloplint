@@ -66,7 +66,7 @@ func newEnv(pass *analysis.Pass) *env {
 		e.own[Normalize(s.Message)] = append(e.own[Normalize(s.Message)], s.Name)
 	}
 	exportMessages(pass, sentinels, e.built)
-	for _, c := range carriers(pass.Fset, pass.Files, pass.TypesInfo, false) {
+	for _, c := range carriers(pass.Fset, pass.Files, pass.TypesInfo, pass.Pkg, false) {
 		e.carriers = append(e.carriers, importedCarrier{nil, c})
 	}
 	for _, p := range pass.Pkg.Imports() {

@@ -162,7 +162,7 @@ func words(s string) int { return len(strings.Fields(s)) }
 func exportMessages(pass *analysis.Pass, sentinels []Sentinel, built []string) {
 	m := &Messages{Module: modulePath(pass), Local: localModule(pass)}
 	if !stdPackage(pass.Pkg) {
-		m.Carriers = carriers(pass.Fset, pass.Files, pass.TypesInfo, true)
+		m.Carriers = carriers(pass.Fset, pass.Files, pass.TypesInfo, pass.Pkg, true)
 	}
 	for _, s := range sentinels {
 		if s.Exported {

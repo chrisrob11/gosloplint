@@ -21,7 +21,8 @@ Reported, each under the check whose fix fits it:
   joined (a `Wait()` call, or a receive `<-done` as a statement, after the
   last `go`) is not what the sleep waits for, and the sleep is judged as
   if no goroutine were started. Also a sleep between `x.Start...()` and
-  `x.Stop()` or `x.Close()` on one receiver: a smoke test that the two
+  `x.Stop()` or `x.Close()` on one receiver, the last two statements of
+  their block: a smoke test that the two
   run, which the sleep makes no surer (drop it, or wait on a signal the
   work gives and assert on it);
 - `fake-latency`: a sleep inside a fake, that is a method, or an HTTP handler
@@ -35,16 +36,20 @@ Reported, each under the check whose fix fits it:
   handler too (`handler := func(ctx context.Context, req any) (any,
   error)`). Also, wherever it sits, a sleep that is the scenario: one whose
   duration names a TTL, a timeout, a deadline, an expiry or a lease
-  (`time.Sleep(ttl + 1500*time.Millisecond)`), or one after
-  `context.WithTimeout` or `context.WithDeadline` in the same function,
-  burning the deadline the next step runs out of;
+  (`time.Sleep(ttl + 1500*time.Millisecond)`), or one that
+  uses up half or more of the last `context.WithTimeout` set before it in
+  the same function, both constants. Under a longer timeout, a bound on
+  the whole test, the sleep waits for something else and is judged as any
+  other;
 - `timestamp`: a sleep of a constant 10ms or less in straight-line test
   code (no loop around it, not in a goroutine). Too short to wait for
   anything real, it only lets the clock tick so two timestamps differ. A
-  constant sleep of just over one second and at most two, outside a
-  goroutine (`time.Sleep(1100 * time.Millisecond)`), lets a clock of
-  one-second resolution tick (an mtime, a `DATETIME` column, Unix
-  seconds), and is told so;
+  constant sleep of just over one second, 1.5 at most, is told it lets a
+  clock of one-second resolution tick (an mtime, a `DATETIME` column, Unix
+  seconds) when a comment on it says so (resolution, granular, mtime,
+  timestamp, creation time) or it sits between statements making an
+  `older` and a `newer` value. Any other sleep of a second is the core
+  case;
 - any other sleep in a test or test helper (the core case, with no
   category): wait for the condition, not for a fixed time.
 
@@ -270,11 +275,15 @@ request's context would hang such a test, since nothing cancels it. When
 the fake only has to hold until the caller gives up or the test lets it go,
 block instead. A handler whose sleep names a timeout
 (`time.Sleep(fetchTimeout + 500*time.Millisecond)`), or that sits in a
-test named for a timeout or a deadline (`TestSendWebhookTimeout`), is told
-this first:
-it sleeps so the client gives up, so block on `r.Context().Done()`, which
-returns once the client hangs up; `synctest` does not help there, as it
-cannot advance time past a goroutine blocked on a real socket.
+test named for a timeout or a deadline (`TestSendWebhookTimeout`), gets
+its own message, as which fix is right depends on the client. When the
+client is meant to give up, block on `r.Context().Done()`, which returns
+once it hangs up. Read the body first: the server notices a hang-up only
+after the body is read, so a handler of a POST that does not read it
+blocks for good and `srv.Close` with it. When the client is meant to
+outlast the sleep, keep the reply, and shorten the timeout both are set
+from. `synctest` helps with neither, as it cannot advance time past a
+goroutine blocked on a real socket.
 
 ```go
 // Before: every request to the fake costs a second of wall-clock time.
@@ -313,7 +322,10 @@ func (r *slowRunner) Run(ctx context.Context, args []string) error {
 A sleep that is the scenario, a TTL or a deadline to run out, runs inside
 `synctest.Test` when only Go's clock judges it. When something else judges
 it (a database's clock, a server), make the duration a setting the test
-sets to milliseconds, or give the code a `now` the test moves.
+sets to milliseconds, or give the code a `now` the test moves. For a
+context that has already expired, set a past deadline
+(`context.WithDeadline(ctx, time.Now().Add(-time.Second))`) and drop the
+sleep.
 
 ```go
 // Before: waits out a real one-second deadline.

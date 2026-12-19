@@ -192,10 +192,14 @@ func bridged(pass *analysis.Pass, stack []ast.Node) bool {
 	return found
 }
 
-// isFunc reports whether t is a func type, as a cancel func is.
+// isFunc reports whether t is a func type, as a cancel func is; a nil t,
+// the type of a blank _, is not.
 func isFunc(t types.Type) bool {
-	_, ok := types.Unalias(t).Underlying().(*types.Signature)
-	return t != nil && ok
+	if t == nil {
+		return false
+	}
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
 }
 
 // returned reports whether the function literal at stack[i] is returned

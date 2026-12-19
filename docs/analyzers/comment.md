@@ -103,13 +103,16 @@ Checks:
   of its blocks over the `inline` limit, to move with the code they explain
   into a function whose doc comment carries the why.
 
-- `dead-code`: a comment over its limit that is mostly commented-out Go: a
-  run of three lines or more, half the comment or more, that parses as
-  statements, declarations or a composite literal's elements (`// {`,
-  `// 	name: "v=rand-steps",`), allowing up to three lines of prose before
-  or after it. It is code to delete, which git keeps, or to restore, not
-  prose to trim to its why, so it takes the place of the `length`,
-  `inline` or `body` finding the comment would get.
+- `dead-code`: a comment over its limit, in a body or attached to no
+  declaration, that is mostly commented-out Go: a run of three lines or
+  more, half the comment or more, that parses as statements, declarations
+  or a composite literal's elements and holds a call, an assignment, a
+  function or a literal. Up to three lines of prose may sit against it. It
+  is code to delete, which git keeps, or to restore, not prose to trim, so
+  it takes the place of the `length`, `inline` or `body` finding the
+  comment would get. A declaration's doc is never dead code (a usage
+  example is documentation), nor is code that a blank line sets off from
+  the prose introducing it, such as the script that wrote a fixture.
 
 Each finding carries its check as its category (`comment:length`,
 `comment:field`, `comment:inline`, `comment:body`, `comment:body-doc`,

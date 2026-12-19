@@ -210,15 +210,15 @@ func (slowStore) Get(ctx context.Context, key string) string {
 }
 
 func slowHandler(w http.ResponseWriter, r *http.Request) {
-	tm.Sleep(tm.Second) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: .* block on r.Context\(\).Done\(\) or a channel the test closes`
+	tm.Sleep(tm.Second) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: .* block on a channel the test closes, or r.Context\(\).Done\(\) once the body is read`
 }
 
 func TestSlowUpstream(t *testing.T) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tm.Sleep(tm.Second) // want `fake-latency: .* block on r.Context\(\).Done\(\)`
+		tm.Sleep(tm.Second) // want `fake-latency: .* block on a channel the test closes, or r.Context\(\).Done\(\) once the body is read`
 	})
 	rt := func(r *http.Request) (*http.Response, error) {
-		tm.Sleep(tm.Second) // want `fake-latency: .* block on r.Context\(\).Done\(\)`
+		tm.Sleep(tm.Second) // want `fake-latency: .* block on a channel the test closes, or r.Context\(\).Done\(\) once the body is read`
 		return nil, nil
 	}
 	_, _, _ = h, rt, slowHandler

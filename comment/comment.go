@@ -147,7 +147,7 @@ func length(pass *analysis.Pass, f *ast.File, s Settings, lists []stmtList) {
 		if n <= limit {
 			continue
 		}
-		if code := deadCode(cg); code > 0 {
+		if code := deadCode(cg); code > 0 && (kind == KindFile || kind == KindInline) {
 			if s.enabled(DeadCode) {
 				pass.Report(analysis.Diagnostic{Pos: cg.Pos(), Category: DeadCode, Message: fmt.Sprintf(
 					"%s: comment is %d lines, %d of them commented-out Go code: delete the code (git keeps it), or restore it if it "+

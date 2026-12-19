@@ -13,7 +13,7 @@ const fetchTimeout = 50 * time.Millisecond
 // gives up; blocking on the request's context ends when the client does.
 func TestFetchTimesOut(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(fetchTimeout + 500*time.Millisecond) // want `fake-latency: this handler sleeps past a timeout so the client gives up first: block on r.Context\(\).Done\(\) instead`
+		time.Sleep(fetchTimeout + 500*time.Millisecond) // want `fake-latency: this handler sleeps against a client's timeout: when the client is meant to give up, read the body .* and block on r.Context\(\).Done\(\).*; when the client is meant to outlast the sleep, keep the reply`
 	}))
 	defer srv.Close()
 	c := &http.Client{Timeout: fetchTimeout}
@@ -25,7 +25,7 @@ func TestFetchTimesOut(t *testing.T) {
 // From pinchtab: the test is named for the timeout the handler outlasts.
 func TestSendWebhookTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(100 * time.Millisecond) // want `fake-latency: this handler sleeps past a timeout so the client gives up first`
+		time.Sleep(100 * time.Millisecond) // want `fake-latency: this handler sleeps against a client's timeout: when the client is meant to give up, read the body .* and block on r.Context\(\).Done\(\).*; when the client is meant to outlast the sleep, keep the reply`
 		w.WriteHeader(200)
 	}))
 	defer srv.Close()
