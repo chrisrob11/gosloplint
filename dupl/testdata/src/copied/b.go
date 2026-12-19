@@ -1,7 +1,7 @@
 package fixture
 
 func second(in input) (int, error) {
-	a := in.x + in.y*2 // want `lines 4-21 duplicate lines 8-25 of a.go \(first\)`
+	a := in.x + in.y*2 // want `lines 4-22 duplicate lines 8-26 of a.go \(first\)`
 	if a > 10 {
 		return a, nil
 	}

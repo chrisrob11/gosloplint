@@ -1,6 +1,7 @@
 package clone
 
 import (
+	"cmp"
 	"fmt"
 	"go/token"
 	"slices"
@@ -18,6 +19,10 @@ const (
 	Test = "test"
 )
 
+// Below is the Home of a function two packages share when neither imports
+// the other.
+const Below = "a package both already import or a new internal one (neither of the two imports the other)"
+
 // Clone is two runs of statements with the same shape. A is the earlier
 // occurrence, by file name and then line; B, the later, is where a clone is
 // reported.
@@ -31,6 +36,11 @@ type Clone struct {
 	// more are further copies of A in B's declaration, each in a block of
 	// its own: the other closures of a list of them.
 	more []Clone
+	// Home is where a function shared across packages can go without an
+	// import cycle, "" when the caller of Clones has not said.
+	Home string
+	// advice is what moving the statements into one function must keep.
+	advice advice
 }
 
 // addMore folds c, a pair of other blocks than the clone's, into more:
@@ -87,7 +97,8 @@ func (c Clone) Check(cross bool) string {
 }
 
 // Message is the finding of check reported at c.B, naming the fix that
-// check needs. file is how to name c.A's file: its base name within one
+// check needs and what a literal move of the statements would change (see
+// advice). file is how to name c.A's file: its base name within one
 // package, a relative path across packages. Copies that differ in one call
 // alone are told so first: one of the two calls is often the wrong one.
 func (c Clone) Message(file, check string) string {
@@ -96,16 +107,27 @@ func (c Clone) Message(file, check string) string {
 	switch check {
 	case Cross:
 		prefix, lines = Cross+": ", lines+", in another package"
-		fix = "move the shared statements into one function of a package both import (the earlier copy's, or a new " +
-			"internal package), and call it from both"
+		home := cmp.Or(c.Home, Below)
+		fix = "move the shared statements into one function in " + home + ", and call it from both"
+		if c.advice.cut != "" {
+			fix = c.advice.cut + "; put that function in " + home
+		}
 	case Test:
 		prefix = Test + ": "
 		fix = "make the two one table-driven test, a case per value that differs, or move the shared steps into a " +
 			"helper that calls t.Helper()"
+		if c.advice.cut != "" {
+			fix = "make the two one table-driven test, a case per value that differs, or " + c.advice.cut
+		}
+	default:
+		fix = cmp.Or(c.advice.cut, fix)
+	}
+	if len(c.advice.notes) > 0 {
+		fix += "; " + strings.Join(c.advice.notes, "; ")
 	}
 	if a, b, ok := c.diff.oneCall(); ok {
 		return prefix + lines + ", but for one call, " + b + " here and " + a + " there: a near-copy that differs in " +
-			"one call is where a mismatch hides, so check each copy calls the one it needs, then " + fix
+			"one call is where a mismatch hides, so check each copy calls the one it needs, then " + fix + "; if both are right, pass that call in as a func"
 	}
 	return prefix + lines + ": " + fix
 }

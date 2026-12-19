@@ -43,11 +43,15 @@ of the check `dupl:test`, as the analyzer reports it.
 
 ## How to fix
 
-A `dupl:cross` copy names the earlier copy's file and function. Move the
-shared statements into one function of a package both copies can import:
-the earlier copy's package when the later one may import it, else a new
-internal package for the concept the statements share. Then call it from
-both places, passing what differs as parameters.
+A `dupl:cross` copy names the earlier copy's file and function, and where
+the shared function can go without an import cycle: the package of the two
+that the other already imports, or, when neither imports the other, one both
+already import or a new internal package for the concept the statements
+share. A copy in a `_test.go` file needs a package of test helpers, since no
+package can import a `_test.go` file. Call the function from both places,
+passing what differs as parameters, and keep what the rest of the message
+says a literal move would break (a `defer`, an early `return`, a value read
+later): see [dupl](analyzers/dupl.md) for each part.
 
 ```go
 // Before: handler/lark.go and handler/dingtalk.go each redeem a binding

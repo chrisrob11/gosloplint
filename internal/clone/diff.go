@@ -2,6 +2,7 @@ package clone
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/printer"
 	"go/token"
@@ -22,6 +23,7 @@ const (
 // leaf is a name, literal or opaque node of a run, in the order shape
 // reads them: two runs of one shape have their leaves in step.
 type leaf struct {
+	pos    token.Pos
 	text   string
 	ident  bool
 	called bool // the name of the function a call calls
@@ -84,6 +86,89 @@ func (d *difference) add(fset *token.FileSet, a, b Span) {
 			d.called[key] = true
 		}
 	}
+}
+
+// place is a line of the later copy where the two differ; said is how, ""
+// when the statements there are of two shapes.
+type place struct {
+	line int
+	said string
+}
+
+// drift is the note naming what copies a and b, which a shared function must
+// be told apart by, spell differently: "" when that is only the names of
+// each function's own variables, one for one, which are its arguments.
+func drift(a, b run) string {
+	if len(a.stmts) != len(b.stmts) {
+		return "the copies do not match statement for statement, so diff them first and leave what only one does in that one"
+	}
+	places := differences(a, b)
+	if len(places) == 0 {
+		return ""
+	}
+	where := fmt.Sprintf("line %d", places[0].line)
+	if places[0].said != "" {
+		where += " (" + places[0].said + ")"
+	}
+	switch n := len(places) - 1; n {
+	case 0:
+	case 1:
+		where += " and one more place"
+	default:
+		where += fmt.Sprintf(" and %d more places", n)
+	}
+	return "the copies differ at " + where + ": take each as a parameter, never one copy's for both"
+}
+
+// differences lists where a and b, of as many statements, differ in more
+// than each function's own names, each pair of spellings once.
+func differences(a, b run) []place {
+	la, lb := locals(a.fd), locals(b.fd)
+	renamed := map[string]string{}
+	seen := map[string]bool{}
+	var out []place
+	for i := range a.stmts {
+		xs, ys := leaves(a.fset, a.stmts[i:i+1]), leaves(b.fset, b.stmts[i:i+1])
+		ha, _ := shape(a.stmts[i])
+		hb, _ := shape(b.stmts[i])
+		if ha != hb || len(xs) != len(ys) {
+			out = append(out, place{line: b.line(b.stmts[i].Pos())})
+			continue
+		}
+		for k, x := range xs {
+			y := ys[k]
+			same := x.text == y.text
+			if x.ident && y.ident && !x.sel && !y.sel && la[x.text] && lb[y.text] {
+				was, ok := renamed[x.text]
+				if !ok {
+					renamed[x.text], was = y.text, y.text
+				}
+				same = was == y.text
+			}
+			if key := x.text + "\x00" + y.text; !same && !seen[key] {
+				seen[key] = true
+				out = append(out, place{b.line(y.pos), "`" + brief(y.text) + "` here, `" + brief(x.text) + "` there"})
+			}
+		}
+	}
+	return out
+}
+
+// locals are the names fd declares: its receiver, parameters, results and
+// variables.
+func locals(fd *ast.FuncDecl) map[string]bool {
+	out := declared(fd.Body.List)
+	for _, l := range []*ast.FieldList{fd.Recv, fd.Type.Params, fd.Type.Results} {
+		if l == nil {
+			continue
+		}
+		for _, f := range l.List {
+			for _, n := range f.Names {
+				out[n.Name] = true
+			}
+		}
+	}
+	return out
 }
 
 // middles is the pair of what strings a and b hold between the prefix and
@@ -218,15 +303,15 @@ func leaves(fset *token.FileSet, stmts []ast.Stmt) []leaf {
 		ast.Inspect(s, func(x ast.Node) bool {
 			switch x := x.(type) {
 			case *ast.Ident:
-				out = append(out, leaf{text: x.Name, ident: true, called: called[x], field: fields[x], sel: sels[x] && !called[x]})
+				out = append(out, leaf{pos: x.Pos(), text: x.Name, ident: true, called: called[x], field: fields[x], sel: sels[x] && !called[x]})
 			case *ast.BasicLit:
-				out = append(out, leaf{text: x.Value, str: x.Kind == token.STRING})
+				out = append(out, leaf{pos: x.Pos(), text: x.Value, str: x.Kind == token.STRING})
 			case *ast.CompositeLit:
-				out = append(out, leaf{text: source(fset, x)})
+				out = append(out, leaf{pos: x.Pos(), text: source(fset, x)})
 				return false
 			case *ast.BlockStmt:
 				if tables[x] {
-					out = append(out, leaf{text: source(fset, x)})
+					out = append(out, leaf{pos: x.Pos(), text: source(fset, x)})
 					return false
 				}
 			}

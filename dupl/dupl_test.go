@@ -13,7 +13,7 @@ import (
 )
 
 func TestCopiesAreReportedAtTheLaterOccurrence(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), dupl.Analyzer, "copied", "renamed", "bare", "clauses", "calls", "blocks", "wrapped", "onecall")
+	analysistest.Run(t, analysistest.TestData(), dupl.Analyzer, "copied", "renamed", "bare", "clauses", "calls", "blocks", "wrapped", "onecall", "defers")
 }
 
 // TestCopiesOneFunctionCannotShareAreClean: copies over two declared types

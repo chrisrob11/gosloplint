@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -115,10 +116,14 @@ func duplicates(pkgs []*packages.Package, cfg clone.Config) []duplicate {
 			dirs = append(dirs, ignore.Parse(fset, f)...)
 		}
 	}
+	imports := importGraph(pkgs)
 	d.GroupBy(func(file string) string { return pkgOf[file] })
 	var out []duplicate
 	for _, c := range d.Clones() {
 		check := c.Check(pkgOf[c.A.File] != pkgOf[c.B.File])
+		if check == clone.Cross {
+			c.Home = home(imports, c, pkgOf[c.A.File], pkgOf[c.B.File])
+		}
 		if !slices.ContainsFunc(dirs, func(dir *ignore.Directive) bool {
 			return dir.Analyzer == dupl.Analyzer.Name && dir.Covers(fset, check, c.B.Pos)
 		}) {
@@ -126,6 +131,63 @@ func duplicates(pkgs []*packages.Package, cfg clone.Config) []duplicate {
 		}
 	}
 	return out
+}
+
+// importGraph maps each of pkgs to the import paths its files name, those of
+// a test file left out: only a package's own files can make a cycle.
+func importGraph(pkgs []*packages.Package) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for _, p := range pkgs {
+		if out[p.PkgPath] == nil {
+			out[p.PkgPath] = map[string]bool{}
+		}
+		for _, f := range p.Syntax {
+			if strings.HasSuffix(p.Fset.File(f.Pos()).Name(), "_test.go") {
+				continue
+			}
+			for _, im := range f.Imports {
+				if path, err := strconv.Unquote(im.Path.Value); err == nil {
+					out[p.PkgPath][path] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// reaches reports whether package from imports to, through any number of
+// the packages of graph.
+func reaches(graph map[string]map[string]bool, from, to string) bool {
+	seen, next := map[string]bool{from: true}, []string{from}
+	for len(next) > 0 {
+		p := next[0]
+		next = next[1:]
+		if graph[p][to] {
+			return true
+		}
+		for q := range graph[p] {
+			if !seen[q] && graph[q] != nil {
+				seen[q] = true
+				next = append(next, q)
+			}
+		}
+	}
+	return false
+}
+
+// home is where the function c's copies, in packages a and b, share can
+// live: the one of the two the other imports already, or a package below
+// both. No package imports what a _test.go file declares.
+func home(graph map[string]map[string]bool, c clone.Clone, a, b string) string {
+	switch {
+	case strings.HasSuffix(c.A.File, "_test.go") || strings.HasSuffix(c.B.File, "_test.go"):
+		return "a package of test helpers both import, in a file not named _test.go"
+	case reaches(graph, b, a):
+		return "package " + a + ", which this one already imports"
+	case reaches(graph, a, b):
+		return "this package, which " + a + " already imports"
+	}
+	return clone.Below
 }
 
 // load loads patterns (default ./...) with mode, and their tests if tests is

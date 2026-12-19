@@ -48,7 +48,7 @@ func TestClonesAcrossFilesNameGenericReceivers(t *testing.T) {
 	if c.A.File != "a.go" || c.A.Decl != "pair.get" || c.B.File != "z.go" || c.B.Decl != "stack.push" {
 		t.Errorf("clone = %+v, want a.go pair.get before z.go stack.push", c)
 	}
-	want := "lines 4-12 duplicate lines 4-12 of a.go (pair.get): move the shared statements into one function both call"
+	want := "lines 4-13 duplicate lines 4-13 of a.go (pair.get): move the shared statements into one function both call"
 	if msg := c.Message("a.go", c.Check(false)); msg != want {
 		t.Errorf("Message = %q, want %q", msg, want)
 	}
@@ -74,7 +74,7 @@ func TestARunIsTheSizeOfItsCopy(t *testing.T) {
 	if a, b := c.A.End-c.A.Start, c.B.End-c.B.Start; a != b {
 		t.Errorf("clone %d-%d of %d-%d: the later run is %d lines, its copy %d", c.B.Start, c.B.End, c.A.Start, c.A.End, b, a)
 	}
-	if msg := c.Message("m.go", ""); !strings.HasPrefix(msg, "lines 18-26 and 30-38 duplicate lines 6-14 of m.go (migrations)") {
+	if msg := c.Message("m.go", ""); !strings.HasPrefix(msg, "lines 18-27 and 30-39 duplicate lines 6-15 of m.go (migrations)") {
 		t.Errorf("Message = %q, want the third closure named as one more copy", msg)
 	}
 }

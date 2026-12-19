@@ -38,8 +38,8 @@ Checks, each with its own fix:
 | `dupl:cross` | a copy across packages, reported by [`gosloplint dupl`](../dupl-command.md) alone | one function in a package both import |
 
 A clone is reported once per pair of functions, at the later occurrence (by
-file name, then line), naming the lines of the earlier one: `lines 31-48
-duplicate lines 8-25 of totals.go (Totals.Weekly)`. Each copy is reported
+file name, then line), naming the lines of the earlier one: `lines 31-49
+duplicate lines 8-26 of totals.go (Totals.Weekly)`. Each copy is reported
 once, against the earliest copy before it, so a run copied into twelve
 functions makes eleven findings, not one for every two of them. Each side's lines cover
 every run the pair shares in step: in the same two statement blocks, as
@@ -116,6 +116,19 @@ A copy that differs in one call alone, the same steps calling
 in the other, says so in its finding: a near-copy that differs in one call
 is where a mismatch hides, so check each copy calls the one it needs before
 sharing the statements.
+
+A message names the fix that a literal move of the lines would not get
+wrong. Read every part of it:
+
+| message says | why |
+|---|---|
+| `move lines 54-63 ..., and leave` a `defer` `in each copy` | the run holds a `defer` with statements after it that need what it releases; in a shared function the unlock or close would run when that function returns, before them |
+| `takes what follows them in each copy as a func` | the same, when no side of the `defer` is worth a function of its own |
+| `the return at line 59 must still end each caller` | a `return` with no error in it ends only the shared function once moved |
+| `the continue at line 97 must stay in each caller` | a function cannot leave its caller's loop |
+| `return x and y, which later statements of the caller read` | variables the run sets and later code uses |
+| `call recover in each deferred function` | `recover` returns nil unless the deferred function itself calls it |
+| `the copies differ at line 57 (... here, ... there)` | merging them as they stand would give one caller the other's value; each difference is a parameter, or a drift to settle first |
 
 Why three: a run is the shortest that reaches the minimum size, so three
 or more statements of one shape are each under half of it, one or a few
@@ -196,13 +209,47 @@ if !ok {
 }
 ```
 
+A run with a `defer` in it: the lock must outlast the write after the run,
+so the `defer` stays where it is and the rest is shared.
+
+```go
+// Before: setPending is setRun with the field changed.
+func (m *manifest) setRun(class string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.frozen {
+		return errFrozen
+	}
+	// ... more checks of m.run
+	m.run = &failure{class}
+	return nil
+}
+
+// After. Moving the two mu lines into checkFailure would unlock before
+// m.run is written.
+func (m *manifest) setRun(class string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if done, err := m.checkFailure(m.run, class); done || err != nil {
+		return err
+	}
+	m.run = &failure{class}
+	return nil
+}
+```
+
+When the run is little but the acquire and its `defer`, the shared function
+takes the rest as a func and calls it last, with the resource held:
+`withStore(path, func(s *Store) error { ... })`.
+
 ### `test`
 
 Two tests that differ in an input and its expected result are one test
 with two cases: make it table-driven, a case per value that differs, and
 run each case in `t.Run`. When the copies are setup steps rather than
 cases, move them into a helper that takes `t` and calls `t.Helper()`, so a
-failure is reported at the test's line.
+failure is reported at the test's line, and register what they `defer` with
+`t.Cleanup`: a defer would run when the helper returns, not when the test does.
 
 ```go
 // Before: TestParseLong is TestParseShort with "ab" and 2 changed.

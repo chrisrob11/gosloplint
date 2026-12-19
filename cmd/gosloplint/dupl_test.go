@@ -64,12 +64,37 @@ func duplCmd(args ...string) (int, string, string) {
 func TestDuplReportsCopiesAcrossPackages(t *testing.T) {
 	module(t)
 	code, out, errOut := duplCmd("./...")
-	want := "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function of a package both import (the earlier copy's, or a new internal package), and call it from both\n"
+	want := "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function in a package both already import or a new internal one (neither of the two imports the other), and call it from both\n"
 	if code != 1 || out != want {
 		t.Fatalf("dupl ./... = %d, %q (stderr %q), want 1, %q", code, out, errOut, want)
 	}
 	if code, out, _ := duplCmd(); code != 1 || out != want {
 		t.Errorf("dupl with no packages = %d, %q, want ./..., %q", code, out, want)
+	}
+}
+
+// TestACopyAcrossPackagesNamesAHomeWithoutACycle: the shared function goes
+// into the package the other imports already, through another or not, and
+// never into a _test.go file.
+func TestACopyAcrossPackagesNamesAHomeWithoutACycle(t *testing.T) {
+	for _, tc := range []struct{ file, src, want string }{
+		{"a/uses.go", "package a\n\nimport _ \"example.com/m/b\"\n", "in this package, which example.com/m/a already imports,"},
+		{"b/uses.go", "package b\n\nimport _ \"example.com/m/c\"\n", "in package example.com/m/a, which this one already imports,"},
+		{"b/b_test.go", "package b\n\nimport _ \"example.com/m/a\"\n", "in a package both already import or a new internal one"},
+	} {
+		module(t)
+		write(t, "c/uses.go", "package c\n")
+		if tc.file == "b/uses.go" {
+			write(t, "c/uses.go", "package c\n\nimport _ \"example.com/m/a\"\n")
+		}
+		write(t, tc.file, tc.src)
+		if code, out, errOut := duplCmd("./..."); code != 1 || !strings.Contains(out, tc.want) {
+			t.Errorf("%s: dupl ./... = %d, %q (stderr %q), want %q", tc.file, code, out, errOut, tc.want)
+		}
+	}
+	module(t)
+	if _, out, _ := duplCmd("-tests", "./a", "./c"); !strings.Contains(out, "in a package of test helpers both import, in a file not named _test.go,") {
+		t.Errorf("-tests ./a ./c = %q, want a package of test helpers", out)
 	}
 }
 
@@ -136,7 +161,7 @@ func TestDuplBaselineHoldsEachKey(t *testing.T) {
 	const (
 		b      = "example.com/m/b"
 		within = "b/b3.go:4:2: lines 4-16 duplicate lines 8-20 of b/b.go (Second): move the shared statements into one function both call\n"
-		across = "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function of a package both import (the earlier copy's, or a new internal package), and call it from both\n"
+		across = "b/b.go:8:2: cross: lines 8-20 duplicate lines 8-20 of a/a.go (First), in another package: move the shared statements into one function in a package both already import or a new internal one (neither of the two imports the other), and call it from both\n"
 	)
 	if code, out, _ := duplCmd("./..."); code != 1 || out != across+within {
 		t.Fatalf("no baseline = %d, %q, want 1 and b's two copies, each once: b.go against a.go, b3.go against b.go in its own package", code, out)

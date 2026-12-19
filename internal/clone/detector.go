@@ -124,6 +124,7 @@ func (d *Detector) Clones() []Clone {
 	out = slices.DeleteFunc(out, func(c Clone) bool { return !c.shareable() || c.perType(d.fset) })
 	for i := range out {
 		out[i].settleMore()
+		d.advise(&out[i])
 	}
 	slices.SortFunc(out, func(p, q Clone) int {
 		return cmp.Or(p.B.compare(q.B), p.A.compare(q.A))
