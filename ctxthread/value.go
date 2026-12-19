@@ -79,8 +79,63 @@ func classifyKey(pass *analysis.Pass, key ast.Expr) keyInfo {
 	return k
 }
 
+// keyUses counts the reads and writes of one context key in the files
+// ctxthread checks.
+type keyUses struct{ reads, writes int }
+
+// contextKeyUses maps each context key files use, by its declaration, to
+// how often they read and write it.
+func contextKeyUses(pass *analysis.Pass, files []*ast.File) map[types.Object]*keyUses {
+	out := map[types.Object]*keyUses{}
+	of := func(key ast.Expr) *keyUses {
+		id := keyIdentity(pass, key)
+		if out[id] == nil {
+			out[id] = &keyUses{}
+		}
+		return out[id]
+	}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			switch {
+			case !ok:
+			case isContextFunc(pass, call, "WithValue") && len(call.Args) == 3:
+				of(call.Args[1]).writes++
+			case isContextValue(pass, call) && len(call.Args) == 1:
+				of(call.Args[0]).reads++
+			}
+			return true
+		})
+	}
+	return out
+}
+
+// keyIdentity is the declaration a context key is told by: its constant or
+// variable, else its named type, or nil.
+func keyIdentity(pass *analysis.Pass, key ast.Expr) types.Object {
+	if obj := keyDecl(pass, key); obj != nil {
+		return obj
+	}
+	t := types.Unalias(pass.TypesInfo.TypeOf(key))
+	if p, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(p.Elem())
+	}
+	if n, ok := t.(*types.Named); ok {
+		return n.Obj()
+	}
+	return nil
+}
+
+// besideKey reports whether a call with key is the key's one use of its
+// kind (n of them in the package) and sits in the file that declares it: a
+// helper for one call beside the key would spread nothing less.
+func besideKey(pass *analysis.Pass, call *ast.CallExpr, key ast.Expr, n int) bool {
+	id := keyIdentity(pass, key)
+	return n == 1 && id != nil && id.Pkg() == pass.Pkg && pass.Fset.File(id.Pos()) == pass.Fset.File(call.Pos())
+}
+
 // checkValue checks call, a ctx.Value call enclosed by stack.
-func checkValue(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, keys map[types.Object]bool) {
+func checkValue(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, st *state) {
 	key := call.Args[0]
 	recv := "ctx"
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
@@ -90,16 +145,16 @@ func checkValue(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, keys 
 	k := classifyKey(pass, key)
 	switch {
 	case k.kind == basicKey:
-		reportBasicKey(pass, call, key, what, k.typ, keys)
-	case !helper(pass, stack, nil):
+		reportBasicKey(pass, call, key, what, k.typ, st.keys)
+	case !helper(pass, stack, nil) && !besideKey(pass, call, key, st.keyUses[keyIdentity(pass, key)].reads):
 		report(pass, call, ValueOutsideAccessor, what+" outside an accessor spreads the key and its type assertion: add a small func "+k.where+" that does the read (xFromContext(ctx) (T, bool)) and call it")
 	case k.kind == exportedKey:
-		reportExportedKey(pass, call, k, keys)
+		reportExportedKey(pass, call, k, st.keys)
 	}
 }
 
 // checkWithValue checks call, a context.WithValue call enclosed by stack.
-func checkWithValue(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, keys map[types.Object]bool) {
+func checkWithValue(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, st *state) {
 	if reflectOnly(pass, stack) {
 		return
 	}
@@ -108,14 +163,14 @@ func checkWithValue(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, k
 	k := classifyKey(pass, key)
 	switch {
 	case k.kind == basicKey:
-		reportBasicKey(pass, call, key, what, k.typ, keys)
+		reportBasicKey(pass, call, key, what, k.typ, st.keys)
 	case k.kind == foreignKey:
 		// Another module's key, set as its owner documents (an SDK's
 		// auth key): a setter around the one call would add nothing.
-	case !helper(pass, stack, pass.TypesInfo.TypeOf(call)):
+	case !helper(pass, stack, pass.TypesInfo.TypeOf(call)) && !besideKey(pass, call, key, st.keyUses[keyIdentity(pass, key)].writes):
 		report(pass, call, WithValueOutsideSetter, "context.WithValue outside a setter spreads the key and its value's type: add a small func "+k.where+" (withX(ctx, v) context.Context) and call it. A value the callee needs to do its job is a parameter, not a context value")
 	case k.kind == exportedKey:
-		reportExportedKey(pass, call, k, keys)
+		reportExportedKey(pass, call, k, st.keys)
 	}
 }
 
@@ -130,7 +185,7 @@ func reportBasicKey(pass *analysis.Pass, call *ast.CallExpr, key ast.Expr, what,
 	if obj == nil {
 		fix := unexportedKeyFix
 		if existing != "" {
-			fix = "use the key type " + existing + " the code already has"
+			fix = "use the key type " + existing + " the code already has" + together
 		}
 		report(pass, call, BasicKey, what+" uses a key of type "+typ+collides+fix)
 		return
@@ -155,7 +210,11 @@ func reportBasicKey(pass *analysis.Pass, call *ast.CallExpr, key ast.Expr, what,
 	pass.Report(analysis.Diagnostic{Pos: pos, Category: BasicKey, Message: BasicKey + ": " + msg})
 }
 
-const unexportedKeyFix = "declare an unexported key type (type ctxKey struct{}) and use it; if other packages must set the value, export a setter (WithX(ctx, v) context.Context) instead of sharing the raw key"
+const unexportedKeyFix = "declare an unexported key type (type ctxKey struct{}) and use it; if other packages must set the value, export a setter (WithX(ctx, v) context.Context) instead of sharing the raw key" + together
+
+// together warns that the type of a key is part of it: a read by the old
+// type finds nothing written by the new one, and no compiler says so.
+const together = ". Switch every WithValue and Value of this key in the same change, as a key of another type no longer matches"
 
 // keyDecl returns the package-level constant or variable key names, or nil
 // for a literal or a local.
@@ -218,7 +277,7 @@ func reportExportedKey(pass *analysis.Pass, call *ast.CallExpr, k keyInfo, seen 
 		pos = k.named.Pos()
 	}
 	pass.Report(analysis.Diagnostic{Pos: pos, Category: ExportedKey, Message: ExportedKey + ": " + k.typ +
-		" is an exported context key type, so any package can read or overwrite the value its accessor and setter guard: unexport the key type and keep the accessor and setter as the only way in"})
+		" is an exported context key type, so any package can read or overwrite its value: make an exported setter and accessor (WithX, XFromContext) the only way in, move any use in another package to them, then unexport the key type"})
 }
 
 // helper reports whether the innermost function in stack is small and

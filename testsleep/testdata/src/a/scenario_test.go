@@ -52,7 +52,8 @@ func TestLeasesExpire(t *testing.T) {
 	wg.Add(1)
 	go func() { defer wg.Done() }()
 	wg.Wait()
-	time.Sleep(ttl + 1500*time.Millisecond) // want `fake-latency: the delay is the scenario \(a deadline or a TTL to run out\)`
+	time.Sleep(ttl + 1500*time.Millisecond) // want `fake-latency: the delay is the scenario \(a deadline or a TTL to run out\), .* make the duration a setting the test sets to milliseconds, or give the code a now func the test moves, or, when only Go's clock judges it, run the test inside synctest.Test`
+	writeSession()
 }
 
 func snapshot(ctx context.Context) error { return ctx.Err() }
@@ -145,4 +146,5 @@ func TestTimerMeasures(t *testing.T) {
 func TestRelease(t *testing.T) {
 	const releaseDelay = 50 * time.Millisecond
 	time.Sleep(releaseDelay) // want `time.Sleep waits a fixed time, not for the condition`
+	writeSession()
 }

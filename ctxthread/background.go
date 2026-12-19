@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"go/version"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -11,102 +13,302 @@ import (
 	"golang.org/x/tools/go/types/typeutil"
 )
 
+// maker is one context.Background or context.TODO call: what the check
+// for it and its message depend on.
+type maker struct {
+	pass *analysis.Pass
+	st   *state
+	call *ast.CallExpr
+	// stack is the nodes enclosing call, outermost first, ending with it.
+	stack []ast.Node
+	// name is the call as written: context.Background.
+	name string
+	// why says why the work must not end with the caller's context, or is "".
+	why string
+}
+
 // backgroundCase returns the check and message for call, a
 // context.Background or context.TODO call enclosed by stack, or "" for
 // none: the fix depends on what the code around it already has.
 func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, st *state) (check, msg string) {
-	name := "context." + typeutil.Callee(pass.TypesInfo, call).Name()
+	m := &maker{pass: pass, st: st, call: call, stack: stack, name: "context." + typeutil.Callee(pass.TypesInfo, call).Name()}
 	if inCleanup(pass, stack) || boundsShutdown(pass, stack) {
 		return "", ""
 	}
 	fn := innermostFunc(stack)
 	if fn < 0 {
-		switch {
-		case reflectOnly(pass, stack) || sentinelDecl(pass, stack, st.sentinels):
-			return "", ""
-		case lifetimeRoot(pass, stack):
-			return BackgroundGlobal, name + " in a package-level variable" + lifetimeFix
-		}
-		return BackgroundGlobal, name + " in a package-level variable makes a context at import, which no caller can cancel: delete the variable and take ctx as the first parameter where it is used"
+		return m.global()
 	}
 	ctxType := pass.TypesInfo.TypeOf(call)
+	if holderGuarded(pass, stack) {
+		return "", ""
+	}
 	if x, ok := nilGuarded(pass, stack, ctxType); ok {
 		if optionalContext(pass, stack, x) || !isParam(pass, stack, x) {
 			return "", ""
 		}
-		return BackgroundNilFallback, name + " replaces a nil " + types.ExprString(x) + ": the context package says never to pass a nil Context, so drop the fallback and require a ctx from the caller"
+		return BackgroundNilFallback, m.name + " replaces a nil " + types.ExprString(x) + ": the context package says never to pass a nil Context. " +
+			"First have every caller, tests included, pass one (context.TODO() where none is at hand), then delete the fallback: " +
+			"deleted while a caller still passes nil, it becomes a panic"
 	}
 	if fieldReported(pass, stack, st.fieldReported) || bridged(pass, stack) {
 		return "", ""
 	}
 	if decl, ok := stack[fn].(*ast.FuncDecl); ok {
 		if inner, ok := wrapped(pass, decl, call); ok {
-			if deprecated(decl.Doc) || satisfiesInterface(pass, decl) || callersLackContext(pass, decl, ctxType, st.files) {
-				return "", ""
-			}
-			f := decl.Name.Name
-			msg := f + " only calls " + inner + " with " + name + ": two names for one function. Have callers pass their ctx to " + inner + " and delete " + f
-			if decl.Name.IsExported() {
-				msg += ", or mark " + f + " Deprecated: if it must stay for compatibility"
-			}
-			return BackgroundWrapper, msg
+			return m.wrapper(decl, inner, ctxType)
 		}
 	}
-	if p, ok := callbackParam(pass, stack, ctxType); ok {
-		if p == "_" {
-			return BackgroundInScope, name + " ignores the context this callback is given: name its context parameter (now _) and use it, since the callback may run after the call that set it up returns, when that call's ctx is done"
-		}
-		return BackgroundInScope, name + " ignores " + p + ", the context this callback is given: use " + p + ", since the callback may run after the call that set it up returns, when that call's ctx is done"
-	}
-	why := outlives(pass, stack)
-	threaded := func(v *types.Var) bool { return implements(v.Type(), ctxType) && !rootedLocal(pass, stack, v) }
-	if v := visibleVar(pass, call.Pos(), stack, threaded); v != "" {
-		return BackgroundInScope, inScope(name, v, why)
-	}
-	if v := visibleVar(pass, call.Pos(), stack, func(v *types.Var) bool { return isRequest(v.Type()) }); v != "" {
-		return BackgroundInScope, inScope(name, v+".Context()", why)
-	}
-	if v, ok := param(pass, stack, isCobraCommand, "cmd"); ok {
-		if why != "" {
-			return BackgroundCobra, name + " inside a cobra command, " + why + ": use context.WithoutCancel(" + v + ".Context()), which keeps the command's values and trace but is not cut short when a signal cancels the command"
-		}
-		return BackgroundCobra, name + " inside a cobra command: use " + v + ".Context(), the context the root command was run with, so a signal cancels the work (run the root with ExecuteContext and signal.NotifyContext)"
-	}
-	if v, ok := param(pass, stack, isTestingTB, "t"); ok {
-		if handsToCleanupWaiter(pass, stack, st.funcs) {
-			return "", ""
-		}
-		where := "a test helper"
-		if inTestBody(pass, stack) {
-			where = "a test"
-		}
-		return BackgroundTest, name + " in " + where + ": use " + v + ".Context(), which is cancelled when the test ends"
-	}
-	if d, ok := stack[outermostFunc(stack)].(*ast.FuncDecl); ok && d.Recv == nil && d.Name.Name == "init" {
-		switch {
-		case lifetimeRoot(pass, stack):
-			return BackgroundInit, name + " in init" + lifetimeFix
-		case installsDefault(pass, call, stack):
-			return "", ""
-		}
-		return BackgroundInit, name + " in init: init runs on import with no caller to cancel or bound what it starts. Move the work to a function that takes ctx and call it from main or a constructor"
-	}
-	if decl, ok := stack[outermostFunc(stack)].(*ast.FuncDecl); ok && cleanupHelper(decl) {
-		return Background, name + " in " + decl.Name.Name + ", a helper for cleanup: take ctx and derive from context.WithoutCancel(ctx), which keeps the caller's values but still runs once the caller's context (a t.Context(), a request's) is cancelled, as cleanup must"
-	}
-	if cancelOwned(pass, stack) {
+	owner := cancelOwner(pass, stack)
+	if owner == ownedByValue {
 		return "", ""
 	}
-	return Background, name + " creates a context from nothing: take ctx as the first parameter from the caller"
+	if p, ok := callbackParam(pass, stack, ctxType); ok {
+		return m.callback(p, stack[fn:])
+	}
+	m.why = outlives(pass, stack)
+	threaded := func(v *types.Var) bool {
+		return implements(v.Type(), ctxType) && !rootedLocal(pass, stack, v) && !ended(pass, stack, v) && !unset(pass, stack, v)
+	}
+	if v := visibleVar(pass, call.Pos(), stack, threaded); v != nil {
+		ctx := v.Name()
+		if pointsTo(v.Type(), "github.com/gin-gonic/gin", "Context") {
+			// A *gin.Context is reused for the next request; the request's
+			// own context is not.
+			ctx += ".Request.Context()"
+		}
+		return m.inScope(ctx)
+	}
+	if v := visibleVar(pass, call.Pos(), stack, func(v *types.Var) bool { return isRequest(v.Type()) }); v != nil {
+		return m.inScope(v.Name() + ".Context()")
+	}
+	if v, ok := param(pass, stack, isCobraCommand, "cmd"); ok {
+		return m.cobra(v)
+	}
+	if v, ok := param(pass, stack, isTestingTB, "t"); ok {
+		return m.test(v)
+	}
+	decl, ok := stack[outermostFunc(stack)].(*ast.FuncDecl)
+	if ok && decl.Recv == nil && decl.Name.Name == "init" {
+		return m.init()
+	}
+	if owner != notOwned && m.why != whyUndo || blockingLock(pass, stack) {
+		return "", ""
+	}
+	if !ok {
+		return m.fromCaller("this function", false)
+	}
+	if why := noRoom(pass, decl, st); why != "" {
+		if bounded(pass, stack) || adapts(pass, decl, call) {
+			return "", ""
+		}
+		return Background, m.name + " in " + decl.Name.Name + ", " + why + ", so do not add a ctx parameter: bound the call with " +
+			"context.WithTimeout when its work has a known limit, else run it under a context its owner keeps beside the cancel func, " +
+			"made in the constructor or Start and cancelled in Close or Stop"
+	}
+	return m.fromCaller(decl.Name.Name, exportedAPI(pass, decl))
 }
 
-// cleanupHelper reports whether decl builds a context for cleanup or
-// teardown, by its name or its doc comment: CleanupContext,
-// teardownCtx, "returns a context for teardown".
-func cleanupHelper(decl *ast.FuncDecl) bool {
-	text := strings.ToLower(decl.Name.Name + " " + decl.Doc.Text())
-	return strings.Contains(text, "cleanup") || strings.Contains(text, "teardown") || strings.Contains(text, "tear down")
+// global is the case of a call outside any function.
+func (m *maker) global() (check, msg string) {
+	switch {
+	case reflectOnly(m.pass, m.stack) || sentinelDecl(m.pass, m.stack, m.st.sentinels):
+		return "", ""
+	case lifetimeRoot(m.pass, m.stack):
+		return BackgroundGlobal, m.name + " in a package-level variable" + lifetimeFix
+	}
+	return BackgroundGlobal, m.name + " in a package-level variable makes a context at import, which no caller can cancel: delete the variable and take ctx as the first parameter where it is used"
 }
+
+// wrapper is the case of decl only calling its context variant, inner.
+func (m *maker) wrapper(decl *ast.FuncDecl, inner string, ctxType types.Type) (check, msg string) {
+	if deprecated(decl.Doc) || satisfiesInterface(m.pass, decl) || callersLackContext(m.pass, decl, ctxType, m.st.files) ||
+		noRoom(m.pass, decl, m.st) != "" {
+		return "", ""
+	}
+	f := decl.Name.Name
+	msg = f + " only calls " + inner + " with " + m.name + ": two names for one function. Have callers pass their ctx to " + inner + " and delete " + f
+	if decl.Name.IsExported() {
+		msg += ", or mark " + f + " Deprecated: if it must stay for compatibility"
+	}
+	return BackgroundWrapper, msg
+}
+
+// callback is the case of a function literal handed on to run later, given
+// the context p ("_" when unnamed); inner is the stack from that literal.
+func (m *maker) callback(p string, inner []ast.Node) (check, msg string) {
+	msg = m.name + " ignores " + p + ", the context this callback is given: "
+	if p == "_" {
+		p = "ctx"
+		msg = m.name + " ignores the context this callback is given: name that parameter ctx (now _) and "
+	}
+	if why := outlives(m.pass, inner); why != "" || !propagated(m.pass, m.stack) {
+		if !m.has("go1.21") {
+			return "", ""
+		}
+		if why == "" {
+			why = "in a callback that may run once " + p + " is done"
+		}
+		return BackgroundInScope, msg + "use " + m.detached(p, why) + ": " + p + " itself would cut the work short, " + why
+	}
+	return BackgroundInScope, msg + "use " + p + ", so that cancelling it stops the call and comes back as the error the callback returns"
+}
+
+// inScope is the case of a context made from nothing beside ctx, one in
+// scope.
+func (m *maker) inScope(ctx string) (check, msg string) {
+	msg = m.name + " ignores " + ctx + ", a context already in scope"
+	switch {
+	case m.why != "":
+		if !m.has("go1.21") {
+			return "", ""
+		}
+		return BackgroundInScope, msg + ", " + m.why + ": use " + m.detached(ctx, m.why) + ", so the work is not cut short when " + ctx + " ends"
+	case propagated(m.pass, m.stack):
+		return BackgroundInScope, msg + ": pass " + ctx + ", so that cancelling it stops the call and comes back as the error this function returns" +
+			m.unless(ctx) + m.pausing(ctx)
+	}
+	keep := "use context.WithoutCancel(" + ctx + "), which keeps its values and trace and, like " + m.name + ", is never cancelled"
+	if !m.has("go1.21") {
+		keep = "keep " + m.name + " and say why in a comment (context.WithoutCancel needs Go 1.21)"
+	}
+	return BackgroundInScope, msg + ", and drops its deadline, cancellation and values: pass " + ctx +
+		" if this work should stop when the caller gives up; if it must finish, or you cannot tell, " + keep + m.pausing(ctx)
+}
+
+// cobra is the case of a call in a cobra command, whose parameter is v.
+func (m *maker) cobra(v string) (check, msg string) {
+	const unrun = ". That context is nil until the root command is executed: a test that calls this function directly must pass a command " +
+		"it gave one with SetContext, never nil"
+	ctx := v + ".Context()"
+	switch m.why {
+	case "":
+	case whyCallback, whyReturned, whyKept:
+		return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + ", so a signal cancels the work" + m.unless(ctx) + unrun
+	default:
+		if !m.has("go1.21") {
+			return "", ""
+		}
+		return BackgroundCobra, m.name + " inside a cobra command, " + m.why + ": use " + m.detached(ctx, m.why) +
+			", so the work is not cut short when a signal cancels the command" + unrun
+	}
+	return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + ", the context the root command was run with, so a signal cancels " +
+		"the work (run the root with ExecuteContext and signal.NotifyContext)" + m.pausing(ctx) + unrun
+}
+
+// test is the case of a call in a test or a test helper, whose testing
+// parameter is v.
+func (m *maker) test(v string) (check, msg string) {
+	if handsToCleanupWaiter(m.pass, m.stack, m.st.funcs) {
+		return "", ""
+	}
+	body := inTestBody(m.pass, m.stack)
+	where := " in a test helper"
+	if body {
+		where = " in a test"
+	}
+	if !m.has("go1.24") {
+		if bounded(m.pass, m.stack) {
+			return "", ""
+		}
+		return BackgroundTest, m.name + where + ", which nothing cancels when the test ends: use ctx, cancel := context.WithCancel(" + m.name +
+			"()) and " + v + ".Cleanup(cancel) (" + v + ".Context() needs Go 1.24)"
+	}
+	msg = m.name + where + ": use " + v + ".Context(), which is cancelled when the test ends"
+	if !body {
+		msg += ", just before its Cleanup functions run; where a Cleanup function calls this helper, use context.WithoutCancel(" + v + ".Context())"
+	}
+	return BackgroundTest, msg
+}
+
+// init is the case of a call in an init function.
+func (m *maker) init() (check, msg string) {
+	switch {
+	case lifetimeRoot(m.pass, m.stack):
+		return BackgroundInit, m.name + " in init" + lifetimeFix
+	case installsDefault(m.pass, m.call, m.stack):
+		return "", ""
+	}
+	return BackgroundInit, m.name + " in init: init runs on import with no caller to cancel or bound what it starts. Move the work to a function that takes ctx and call it from main or a constructor"
+}
+
+// fromCaller is the case of a call with no context in scope, in the
+// function f, whose signature is free to take one; api says other modules
+// may call f.
+func (m *maker) fromCaller(f string, api bool) (check, msg string) {
+	take := "add ctx as the first parameter of " + f
+	if api {
+		take += " (if code outside this module calls " + f + ", add a variant that takes ctx instead and mark " + f + " Deprecated:)"
+	}
+	if m.why != "" {
+		if !m.has("go1.21") {
+			return "", ""
+		}
+		return Background, m.name + " creates a context from nothing, " + m.why + ": " + take + " and use " + m.detached("ctx", m.why) +
+			". Do not use ctx itself here: the work would be cut short when the caller's context ends"
+	}
+	return Background, m.name + " creates a context from nothing, so no caller can cancel or bound this work: " + take +
+		", pass it here, and have each caller pass the one it has" + m.unless("ctx") + m.pausing("ctx")
+}
+
+// has reports whether the Go version of the file has an API added in since.
+func (m *maker) has(since string) bool { return goHas(m.pass, m.call.Pos(), since) }
+
+// detached is the context to use for work that must not end with ctx for
+// the reason why, and what else that work needs.
+func (m *maker) detached(ctx, why string) string {
+	out := "context.WithoutCancel(" + ctx + ")"
+	switch why {
+	case whyFailed, whyEnded, whyDeferred, whyUndo, whyShutdown:
+		if !bounded(m.pass, m.stack) {
+			out += " under a context.WithTimeout"
+		}
+	}
+	return out + ", which keeps its values and trace but not its cancellation"
+}
+
+// unless offers the detached context beside a message that says to pass
+// ctx.
+func (m *maker) unless(ctx string) string {
+	if !m.has("go1.21") {
+		return ""
+	}
+	return "; for work that must finish even after the caller gives up (saving state, undoing a step), pass context.WithoutCancel(" + ctx + ") instead"
+}
+
+// pausing is what a loop around the call needs once ctx can end: a
+// time.Sleep between tries would keep retrying a cancelled call.
+func (m *maker) pausing(ctx string) string {
+	if !sleepingLoop(m.pass, m.stack) {
+		return ""
+	}
+	return ". This loop must then stop when " + ctx + " ends: replace its time.Sleep(d) with select { case <-" + ctx + ".Done(): return; case <-time.After(d): }"
+}
+
+// exportedAPI reports whether other modules can call decl: an exported
+// function, or method of an exported type, of a package outside internal.
+func exportedAPI(pass *analysis.Pass, decl *ast.FuncDecl) bool {
+	if !decl.Name.IsExported() || slices.Contains(strings.Split(pass.Pkg.Path(), "/"), "internal") {
+		return false
+	}
+	if decl.Recv == nil {
+		return true
+	}
+	named := receiverNamed(pass, decl)
+	return named != nil && named.Obj().Exported()
+}
+
+// cleanupHelper reports whether decl's work is cleanup, by its name
+// (CleanupContext, teardownCtx, rollbackTx), or it builds a context for
+// cleanup, by its doc ("returns a context for teardown").
+func cleanupHelper(decl *ast.FuncDecl) bool {
+	name := strings.ToLower(decl.Name.Name)
+	return strings.Contains(name, "cleanup") || strings.Contains(name, "teardown") || undoes(name) || cleanupDoc.MatchString(decl.Doc.Text())
+}
+
+// cleanupDoc matches a doc comment that says the function makes a context
+// for cleanup.
+var cleanupDoc = regexp.MustCompile(`(?i)\b(context|ctx)\b[^.]*\b(clean-?up|teardown|tear down)`)
 
 // isParam reports whether x, the nil context a fallback replaces, is a
 // parameter of a function in stack, directly or through the local it is
@@ -260,7 +462,7 @@ func handsToCleanupWaiter(pass *analysis.Pass, stack []ast.Node, funcs map[*type
 // idiom, a bounded stop that must run after the caller's context is done.
 func boundsShutdown(pass *analysis.Pass, stack []ast.Node) bool {
 	parent, ok := parentCall(stack)
-	if !ok || len(stack) < 3 || !isContextFunc(pass, parent, "WithTimeout", "WithDeadline", "WithTimeoutCause", "WithDeadlineCause") {
+	if !ok || len(stack) < 3 || !timed(pass, parent) {
 		return false
 	}
 	assign, ok := stack[len(stack)-3].(*ast.AssignStmt)
@@ -276,7 +478,7 @@ func boundsShutdown(pass *analysis.Pass, stack []ast.Node) bool {
 	found := false
 	ast.Inspect(stack[fn], func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if ok && stops(call.Fun) {
+		if ok && stops(call) {
 			for _, a := range call.Args {
 				if ai, ok := a.(*ast.Ident); ok && pass.TypesInfo.Uses[ai] == ctx {
 					found = true
@@ -288,24 +490,23 @@ func boundsShutdown(pass *analysis.Pass, stack []ast.Node) bool {
 	return found
 }
 
-// stops reports whether fun is named for stopping something: Stop,
+// stops reports whether call calls something named for stopping something: Stop,
 // Shutdown, Close, Drain, Terminate, GracefulStop, Exit, Quit and their
 // longer forms.
-func stops(fun ast.Expr) bool {
-	var name string
-	switch f := fun.(type) {
-	case *ast.SelectorExpr:
-		name = f.Sel.Name
-	case *ast.Ident:
-		name = f.Name
-	}
+func stops(call *ast.CallExpr) bool {
+	return startsWith(calleeName(call), "stop", "shutdown", "close", "drain", "terminate", "graceful", "exit", "quit")
+}
+
+// undoes reports whether name is that of a function that takes back or lets
+// go of what earlier work did or holds: rollback, unlock, releaseLease.
+func undoes(name string) bool {
+	return startsWith(name, "cleanup", "teardown", "rollback", "abort", "release", "unlock", "revert", "undo", "discard", "revoke", "deregister", "unregister")
+}
+
+// startsWith reports whether name starts with one of words, case aside.
+func startsWith(name string, words ...string) bool {
 	l := strings.ToLower(name)
-	for _, p := range []string{"stop", "shutdown", "close", "drain", "terminate", "graceful", "exit", "quit"} {
-		if strings.HasPrefix(l, p) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(words, func(w string) bool { return strings.HasPrefix(l, w) })
 }
 
 // reflectOnly reports whether the call atop stack sits in an argument of
@@ -392,15 +593,6 @@ func inTestBody(pass *analysis.Pass, stack []ast.Node) bool {
 	return false
 }
 
-// inScope is the message for a context made from nothing beside ctx, one
-// in scope; why says why the work must outlive ctx, or is "".
-func inScope(name, ctx, why string) string {
-	if why != "" {
-		return name + " ignores " + ctx + ", a context already in scope, " + why + ": use context.WithoutCancel(" + ctx + "), which keeps its values and trace but not its cancellation, so the work is not cut short when " + ctx + " ends"
-	}
-	return name + " ignores " + ctx + ", a context already in scope: pass " + ctx + ", or context.WithoutCancel(" + ctx + ") for work that must outlive it"
-}
-
 // innermostFunc returns the index in stack of the innermost FuncDecl or
 // FuncLit, or -1.
 func innermostFunc(stack []ast.Node) int {
@@ -433,19 +625,7 @@ func funcType(n ast.Node) *ast.FuncType {
 // a context variant of itself (F calls FContext, FCtx or FWithContext) with
 // call as an argument: the database/sql shape of Query and QueryContext.
 func wrapped(pass *analysis.Pass, decl *ast.FuncDecl, call *ast.CallExpr) (string, bool) {
-	if decl.Body == nil || len(decl.Body.List) != 1 {
-		return "", false
-	}
-	var expr ast.Expr
-	switch s := decl.Body.List[0].(type) {
-	case *ast.ReturnStmt:
-		if len(s.Results) == 1 {
-			expr = s.Results[0]
-		}
-	case *ast.ExprStmt:
-		expr = s.X
-	}
-	outer, ok := expr.(*ast.CallExpr)
+	outer, ok := onlyCall(decl)
 	if !ok || !slices.Contains(outer.Args, ast.Expr(call)) {
 		return "", false
 	}
@@ -461,6 +641,24 @@ func wrapped(pass *analysis.Pass, decl *ast.FuncDecl, call *ast.CallExpr) (strin
 	return "", false
 }
 
+// onlyCall returns the call that is decl's whole body.
+func onlyCall(decl *ast.FuncDecl) (*ast.CallExpr, bool) {
+	if decl.Body == nil || len(decl.Body.List) != 1 {
+		return nil, false
+	}
+	var expr ast.Expr
+	switch s := decl.Body.List[0].(type) {
+	case *ast.ReturnStmt:
+		if len(s.Results) == 1 {
+			expr = s.Results[0]
+		}
+	case *ast.ExprStmt:
+		expr = s.X
+	}
+	call, ok := expr.(*ast.CallExpr)
+	return call, ok
+}
+
 // deprecated reports whether doc has a paragraph starting "Deprecated:".
 func deprecated(doc *ast.CommentGroup) bool {
 	if doc == nil {
@@ -474,10 +672,10 @@ func deprecated(doc *ast.CommentGroup) bool {
 	return false
 }
 
-// visibleVar returns the name of the innermost local variable visible at
-// pos that satisfies want, or "". The named results of the functions in
+// visibleVar returns the innermost local variable visible at pos that
+// satisfies want, or nil. The named results of the functions in
 // stack do not count: they hold nothing yet.
-func visibleVar(pass *analysis.Pass, pos token.Pos, stack []ast.Node, want func(*types.Var) bool) string {
+func visibleVar(pass *analysis.Pass, pos token.Pos, stack []ast.Node, want func(*types.Var) bool) *types.Var {
 	results := map[types.Object]bool{}
 	for _, n := range stack {
 		if ft := funcType(n); ft != nil && ft.Results != nil {
@@ -494,11 +692,11 @@ func visibleVar(pass *analysis.Pass, pos token.Pos, stack []ast.Node, want func(
 		for _, name := range s.Names() {
 			_, obj := inner.LookupParent(name, pos)
 			if v, ok := obj.(*types.Var); ok && v.Parent() == s && !results[v] && want(v) {
-				return name
+				return v
 			}
 		}
 	}
-	return ""
+	return nil
 }
 
 // param returns the name of the innermost parameter, of the functions in
@@ -553,4 +751,17 @@ func namedIn(t types.Type, path, name string) bool {
 	}
 	obj := n.Obj()
 	return obj.Pkg() != nil && obj.Pkg().Path() == path && obj.Name() == name
+}
+
+// goHas reports whether the Go version the file at pos is written for (its
+// build constraint's, else its go.mod's) has an API added in since, such as
+// "go1.24". A package loaded with no version is taken as current.
+func goHas(pass *analysis.Pass, pos token.Pos, since string) bool {
+	v := pass.Pkg.GoVersion()
+	for _, f := range pass.Files {
+		if f.FileStart <= pos && pos < f.FileEnd && version.IsValid(pass.TypesInfo.FileVersions[f]) {
+			v = pass.TypesInfo.FileVersions[f]
+		}
+	}
+	return !version.IsValid(v) || version.Compare(v, since) >= 0
 }

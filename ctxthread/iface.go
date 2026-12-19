@@ -23,27 +23,30 @@ func satisfiesInterface(pass *analysis.Pass, decl *ast.FuncDecl) bool {
 		return false
 	}
 	pkgs := append(slices.Clone(pass.Pkg.Imports()), pass.Pkg)
-	return implementsIn(pkgs, named, func(iface *types.Interface) bool {
-		for m := range iface.Methods() {
-			if m.Name() == decl.Name.Name {
-				return true
-			}
-		}
-		return false
-	})
+	return implementsIn(pkgs, named, func(iface *types.Interface) bool { return hasMethod(iface, decl.Name.Name) }) != nil
 }
 
 // implementsForeign reports whether named, or a pointer to it, implements a
 // non-empty interface declared in a package this one imports for which
 // accept holds.
 func implementsForeign(pass *analysis.Pass, named *types.Named, accept func(*types.Interface) bool) bool {
-	return implementsIn(pass.Pkg.Imports(), named, accept)
+	return implementsIn(pass.Pkg.Imports(), named, accept) != nil
 }
 
-// implementsIn reports whether named, or a pointer to it, implements a
-// non-empty exported interface declared in one of pkgs for which accept
-// holds.
-func implementsIn(pkgs []*types.Package, named *types.Named, accept func(*types.Interface) bool) bool {
+// hasMethod reports whether iface has a method called name.
+func hasMethod(iface *types.Interface, name string) bool {
+	for m := range iface.Methods() {
+		if m.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// implementsIn returns a non-empty exported interface, declared in one of
+// pkgs, that named or a pointer to it implements and for which accept
+// holds, or nil.
+func implementsIn(pkgs []*types.Package, named *types.Named, accept func(*types.Interface) bool) *types.TypeName {
 	ptr := types.NewPointer(named)
 	for _, imp := range pkgs {
 		if imp.Path() == "context" {
@@ -66,11 +69,11 @@ func implementsIn(pkgs []*types.Package, named *types.Named, accept func(*types.
 				continue
 			}
 			if types.Implements(named, iface) || types.Implements(ptr, iface) {
-				return true
+				return tn
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 // noRoomForContext returns whether an interface has a method in uses (the

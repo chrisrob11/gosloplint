@@ -93,7 +93,7 @@ func tenant(ctx context.Context) string {
 
 // TraceKey is exported, so any package can bypass the setter and accessor.
 // It is reported once, at its declaration, not at each accessor and setter.
-type TraceKey struct{} // want `exported-key: TraceKey is an exported context key type, so any package can read or overwrite the value its accessor and setter guard: unexport the key type and keep the accessor and setter as the only way in`
+type TraceKey struct{} // want `exported-key: TraceKey is an exported context key type, so any package can read or overwrite its value: make an exported setter and accessor \(WithX, XFromContext\) the only way in, move any use in another package to them, then unexport the key type`
 
 // WithTrace stores a trace id.
 func WithTrace(ctx context.Context, id string) context.Context {

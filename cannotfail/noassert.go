@@ -48,6 +48,11 @@ func noAsserts(c *checker, f *ast.File) {
 			// keeps its shape, which fails the build when it changes.
 			continue
 		}
+		if !runsCode(c, fd.Body) {
+			c.report(fd.Name, NoAssert, fd.Name.Name+" runs no code under test, so it passes whatever the code does: call the code its name "+
+				"promises to check and assert on the result, or delete the test")
+			continue
+		}
 		c.report(fd.Name, NoAssert, fd.Name.Name+" calls no t.Error, t.Fatal or assertion, directly or through a helper, so it passes "+
 			"whatever the code does: assert on a result"+panicEscape(c, fd.Type, fd.Body))
 	}
@@ -80,10 +85,36 @@ func emptySubtests(c *checker, f *ast.File, body *ast.BlockStmt) {
 			}
 			name += " " + b.Value
 		}
+		if !runsCode(c, lit.Body) {
+			c.report(call, EmptySubtest, name+" runs no code under test, so it passes whatever the code does: call the code its name "+
+				"promises to check and assert on the result, or delete it")
+			return true
+		}
 		c.report(call, EmptySubtest, name+" calls no t.Error, t.Fatal or assertion, directly or through a helper, so it passes "+
 			"whatever the code does: assert on a result, or drop it"+panicEscape(c, lit.Type, lit.Body))
 		return true
 	})
+}
+
+// runsCode reports whether body calls anything but the testing package,
+// fmt and log: a body that is empty, or only logs, has no result to assert
+// on.
+func runsCode(c *checker, body *ast.BlockStmt) bool {
+	info := c.pass.TypesInfo
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || found {
+			return !found
+		}
+		if tv := info.Types[call.Fun]; tv.IsType() || tv.IsBuiltin() {
+			return true
+		}
+		fn, ok := typeutil.Callee(info, call).(*types.Func)
+		found = !ok || fn.Pkg() == nil || !slices.Contains([]string{"testing", "fmt", "log"}, fn.Pkg().Path())
+		return !found
+	})
+	return found
 }
 
 // panicEscape is how a test with its one parameter ft says it only checks

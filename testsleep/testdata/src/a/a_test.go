@@ -11,7 +11,7 @@ import (
 // Reported: a fixed wait, found through an aliased import and in a subtest.
 func TestSleeps(t *testing.T) {
 	time := tm.Millisecond
-	tm.Sleep(time) // want `time.Sleep waits a fixed time, not for the condition, so the test is slow when it passes and flaky on a loaded machine: poll the condition with a deadline \(require.Eventually, or a loop on time.Now\), wait on a channel or sync.WaitGroup the code signals, or, if the delay is what the test checks, run the test inside synctest.Test so it runs instantly and deterministically`
+	tm.Sleep(time) // want `time.Sleep waits a fixed time, not for the condition, so the test is slow when it passes and flaky on a loaded machine: poll the condition with a deadline \(a loop on time.Now, or require.Eventually where the module already uses testify\), or wait on a channel or sync.WaitGroup the code signals, or, if the delay is what the test checks, run the test inside synctest.Test, where time.Sleep is instant and deterministic \(everything it calls must stay in memory: fake any network, process or file-watch dependency first, as a goroutine blocked on real I/O stops the bubble's clock and the test hangs\)\. If the sleep shows that something does not happen, polling would pass at once`
 	t.Run("nested", func(t *testing.T) {
 		tm.Sleep(tm.Second) // want `time.Sleep waits a fixed time`
 	})
@@ -150,7 +150,7 @@ func TestWaitsForAGoroutine(t *testing.T) {
 		defer close(done)
 		send()
 	}()
-	tm.Sleep(100 * tm.Millisecond) // want `wait: time.Sleep after starting a goroutine waits a fixed time for it, not for its result, so the test is slow when it passes and flaky on a loaded machine: have the goroutine close a channel or call wg.Done and wait on that, or run the test inside synctest.Test and call synctest.Wait`
+	tm.Sleep(100 * tm.Millisecond) // want `wait: time.Sleep after starting a goroutine waits a fixed time for it, not for its result, so the test is slow when it passes and flaky on a loaded machine: have the goroutine close a channel or call wg.Done and wait on that, or, run the test inside synctest.Test and call synctest.Wait`
 	<-done
 }
 
@@ -205,7 +205,7 @@ var _ = runSlowExitServer
 type slowStore struct{}
 
 func (slowStore) Get(ctx context.Context, key string) string {
-	tm.Sleep(50 * tm.Millisecond) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: when the delay is the scenario, run the test inside synctest.Test, where the sleep is instant and exact, or make the delay a field only the tests that need it set; when the fake only has to hold, block on a channel the test closes \(or ctx.Done\(\) when it is given a context\)`
+	tm.Sleep(50 * tm.Millisecond) // want `fake-latency: time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: when the fake only has to hold, block on a channel the test closes \(or ctx.Done\(\) when it is given a context\); when the delay is the scenario, make it a field or parameter only the tests that need it set, as short as they can bear, or, run the test inside synctest.Test`
 	return key
 }
 

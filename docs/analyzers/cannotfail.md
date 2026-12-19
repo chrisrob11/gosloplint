@@ -188,6 +188,28 @@ func TestCacheWarmEmpty(t *testing.T) {
 }
 ```
 
+`no-assert` on a test that runs no code under test (an empty body, a
+`TODO`, only `t.Log`): there is no result to assert on. Write the test its
+name promises, or delete it.
+
+```go
+// Before
+func TestFeatureGateOverrideDefault(t *testing.T) {
+	// TODO: write this test.
+}
+
+// After
+func TestFeatureGateOverrideDefault(t *testing.T) {
+	gate := newGate(t)
+	if err := gate.OverrideDefault("Widget", true); err != nil {
+		t.Fatal(err)
+	}
+	if !gate.Enabled("Widget") {
+		t.Error("Widget is off after its default was overridden to on")
+	}
+}
+```
+
 `no-assert` on a compile-time interface check: move the line beside the
 type, where it documents the contract and fails the build.
 
