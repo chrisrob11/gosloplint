@@ -32,11 +32,18 @@ func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, 
 		}
 		for _, id := range field.Names {
 			v, _ := pass.TypesInfo.Defs[id].(*types.Var)
-			if root := made[v]; root != "" {
-				reported[v] = true
-				report(pass, id, StructField, name.Name()+" keeps "+root+" in its field "+id.Name+
-					", so its methods run under a context no caller can cancel or bound: take ctx as the first parameter of each method that needs it and delete the field")
+			root := made[v]
+			if root == "" {
+				continue
 			}
+			reported[v] = true
+			msg := name.Name() + " keeps " + root + " in its field " + id.Name +
+				", so its methods run under a context no caller can cancel or bound: take ctx as the first parameter of each method that needs it and delete the field"
+			if importable(pass) {
+				msg += ". Other modules can import this package: if code outside this one calls such an exported method, keep its signature, " +
+					"add a variant that takes ctx, have the old method call it with context.Background(), and mark the old one Deprecated:"
+			}
+			report(pass, id, StructField, msg)
 		}
 	}
 }

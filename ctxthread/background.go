@@ -59,6 +59,11 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 			return m.wrapper(decl, inner, ctxType)
 		}
 	}
+	decl, isDecl := stack[outermostFunc(stack)].(*ast.FuncDecl)
+	inInit := isDecl && decl.Recv == nil && decl.Name.Name == "init"
+	if !inInit && packageLifetime(pass, stack) {
+		return Background, m.name + m.lifetime()
+	}
 	owner := cancelOwner(pass, stack)
 	if owner == ownedByValue {
 		return "", ""
@@ -67,6 +72,11 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 		return m.callback(p, stack[fn:])
 	}
 	m.why = outlives(pass, stack)
+	if found, timer := besideDone(pass, stack); timer {
+		return "", ""
+	} else if found && m.why == "" {
+		m.why = whySelect
+	}
 	threaded := func(v *types.Var) bool {
 		return implements(v.Type(), ctxType) && !rootedLocal(pass, stack, v) && !ended(pass, stack, v) && !unset(pass, stack, v)
 	}
@@ -79,7 +89,7 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 		}
 		return m.inScope(ctx)
 	}
-	if v := visibleVar(pass, call.Pos(), stack, func(v *types.Var) bool { return isRequest(v.Type()) }); v != nil {
+	if v := visibleVar(pass, call.Pos(), stack, func(v *types.Var) bool { return isRequest(v.Type()) && !builtRequest(pass, stack, v) }); v != nil {
 		return m.inScope(v.Name() + ".Context()")
 	}
 	if v, ok := param(pass, stack, isCobraCommand, "cmd"); ok {
@@ -88,15 +98,18 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 	if v, ok := param(pass, stack, isTestingTB, "t"); ok {
 		return m.test(v)
 	}
-	decl, ok := stack[outermostFunc(stack)].(*ast.FuncDecl)
-	if ok && decl.Recv == nil && decl.Name.Name == "init" {
+	if inInit {
 		return m.init()
+	}
+	fnObj, _ := enclosing(pass, stack).(*types.Func)
+	if st.runs.inOnce(call) || fnObj != nil && onceOnly(pass, fnObj, st) {
+		return "", ""
 	}
 	if owner != notOwned && m.why != whyUndo || blockingLock(pass, stack) {
 		return "", ""
 	}
-	if !ok {
-		return m.fromCaller("this function", false)
+	if !isDecl {
+		return m.fromCaller(nil)
 	}
 	if why := noRoom(pass, decl, st); why != "" {
 		if bounded(pass, stack) || adapts(pass, decl, call) {
@@ -106,7 +119,7 @@ func backgroundCase(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, s
 			"context.WithTimeout when its work has a known limit, else run it under a context its owner keeps beside the cancel func, " +
 			"made in the constructor or Start and cancelled in Close or Stop"
 	}
-	return m.fromCaller(decl.Name.Name, exportedAPI(pass, decl))
+	return m.fromCaller(decl)
 }
 
 // global is the case of a call outside any function.
@@ -115,7 +128,7 @@ func (m *maker) global() (check, msg string) {
 	case reflectOnly(m.pass, m.stack) || sentinelDecl(m.pass, m.stack, m.st.sentinels):
 		return "", ""
 	case lifetimeRoot(m.pass, m.stack):
-		return BackgroundGlobal, m.name + " in a package-level variable" + lifetimeFix
+		return BackgroundGlobal, m.name + " in a package-level variable" + m.lifetime()
 	}
 	return BackgroundGlobal, m.name + " in a package-level variable makes a context at import, which no caller can cancel: delete the variable and take ctx as the first parameter where it is used"
 }
@@ -180,11 +193,12 @@ func (m *maker) inScope(ctx string) (check, msg string) {
 func (m *maker) cobra(v string) (check, msg string) {
 	const unrun = ". That context is nil until the root command is executed: a test that calls this function directly must pass a command " +
 		"it gave one with SetContext, never nil"
+	const root = ", the context the root command was run with, so a signal cancels the work (run the root with ExecuteContext and signal.NotifyContext)"
 	ctx := v + ".Context()"
 	switch m.why {
 	case "":
 	case whyCallback, whyReturned, whyKept:
-		return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + ", so a signal cancels the work" + m.unless(ctx) + unrun
+		return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + root + m.unless(ctx) + unrun
 	default:
 		if !m.has("go1.21") {
 			return "", ""
@@ -192,8 +206,7 @@ func (m *maker) cobra(v string) (check, msg string) {
 		return BackgroundCobra, m.name + " inside a cobra command, " + m.why + ": use " + m.detached(ctx, m.why) +
 			", so the work is not cut short when a signal cancels the command" + unrun
 	}
-	return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + ", the context the root command was run with, so a signal cancels " +
-		"the work (run the root with ExecuteContext and signal.NotifyContext)" + m.pausing(ctx) + unrun
+	return BackgroundCobra, m.name + " inside a cobra command: use " + ctx + root + m.pausing(ctx) + unrun
 }
 
 // test is the case of a call in a test or a test helper, whose testing
@@ -225,19 +238,24 @@ func (m *maker) test(v string) (check, msg string) {
 func (m *maker) init() (check, msg string) {
 	switch {
 	case lifetimeRoot(m.pass, m.stack):
-		return BackgroundInit, m.name + " in init" + lifetimeFix
+		return BackgroundInit, m.name + " in init" + m.lifetime()
 	case installsDefault(m.pass, m.call, m.stack):
 		return "", ""
 	}
 	return BackgroundInit, m.name + " in init: init runs on import with no caller to cancel or bound what it starts. Move the work to a function that takes ctx and call it from main or a constructor"
 }
 
-// fromCaller is the case of a call with no context in scope, in the
-// function f, whose signature is free to take one; api says other modules
-// may call f.
-func (m *maker) fromCaller(f string, api bool) (check, msg string) {
+// fromCaller is the case of a call with no context in scope, in a function
+// whose signature is free to take one: decl, or a function literal when decl
+// is nil.
+func (m *maker) fromCaller(decl *ast.FuncDecl) (check, msg string) {
+	f := "this function"
+	obj := enclosing(m.pass, m.stack)
+	if obj != nil {
+		f = obj.Name()
+	}
 	take := "add ctx as the first parameter of " + f
-	if api {
+	if decl != nil && exportedAPI(m.pass, decl) {
 		take += " (if code outside this module calls " + f + ", add a variant that takes ctx instead and mark " + f + " Deprecated:)"
 	}
 	if m.why != "" {
@@ -248,7 +266,31 @@ func (m *maker) fromCaller(f string, api bool) (check, msg string) {
 			". Do not use ctx itself here: the work would be cut short when the caller's context ends"
 	}
 	return Background, m.name + " creates a context from nothing, so no caller can cancel or bound this work: " + take +
-		", pass it here, and have each caller pass the one it has" + m.unless("ctx") + m.pausing("ctx")
+		", pass it here, and have each caller pass the one it has" + m.handing(f, obj) + m.pausing("ctx") + m.unused(f, obj)
+}
+
+// handing says which context the callers of obj, the function f, are to
+// pass. One started with go may outlive its caller, so not that caller's own.
+func (m *maker) handing(f string, obj types.Object) string {
+	if !m.st.runs.gone[obj] {
+		return m.unless("ctx")
+	}
+	out := ". A goroutine runs " + f + " and may outlive the code that starts it: pass it there the context of the server or component that ends it"
+	if m.has("go1.21") {
+		out += ", or context.WithoutCancel(ctx)"
+	}
+	return out + ", never a request's own"
+}
+
+// unused is said of obj, the function f, when nothing in the package uses it
+// and other modules cannot: it may be dead code, and then a parameter is no
+// fix.
+func (m *maker) unused(f string, obj types.Object) string {
+	fn, ok := obj.(*types.Func)
+	if !ok || m.st.uses[fn] != nil || fn.Exported() && importable(m.pass) {
+		return ""
+	}
+	return ". Nothing in this package calls " + f + ": if nothing else in the module does, delete it instead"
 }
 
 // has reports whether the Go version of the file has an API added in since.
@@ -288,7 +330,7 @@ func (m *maker) pausing(ctx string) string {
 // exportedAPI reports whether other modules can call decl: an exported
 // function, or method of an exported type, of a package outside internal.
 func exportedAPI(pass *analysis.Pass, decl *ast.FuncDecl) bool {
-	if !decl.Name.IsExported() || slices.Contains(strings.Split(pass.Pkg.Path(), "/"), "internal") {
+	if !decl.Name.IsExported() || !importable(pass) {
 		return false
 	}
 	if decl.Recv == nil {
@@ -387,8 +429,24 @@ func callbackParam(pass *analysis.Pass, stack []ast.Node, ctxType types.Type) (s
 	return "", false
 }
 
-// lifetimeFix is the message for a package-level context and cancel func.
-const lifetimeFix = " roots a package-level context and its cancel func: a process-lifetime context that any code can end and no caller owns. Own the lifetime in a server struct: keep ctx and cancel as its fields, set by its Start(ctx) from the ctx main passes and ended by its Stop"
+// lifetime is the message for a package-level context and cancel func. One
+// the code ends and makes anew has no Start to set it once.
+func (m *maker) lifetime() string {
+	msg := " roots a package-level context and its cancel func: a process-lifetime context that any code can end and no caller owns. Own the lifetime in a server struct: keep ctx and cancel as its fields, "
+	var ctx types.Object
+	switch s := m.stack[len(m.stack)-3].(type) {
+	case *ast.AssignStmt:
+		if id, ok := s.Lhs[0].(*ast.Ident); ok {
+			ctx = m.pass.TypesInfo.ObjectOf(id)
+		}
+	case *ast.ValueSpec:
+		ctx = m.pass.TypesInfo.Defs[s.Names[0]]
+	}
+	if f := reassignedBy(m.pass, ctx, m.st.files); f != "" {
+		return msg + "made in its constructor, and make " + f + ", which replaces them, a method that ends the old one and sets the new one under the struct's lock; its Stop ends the last"
+	}
+	return msg + "set by its Start(ctx) from the ctx main passes and ended by its Stop"
+}
 
 // lifetimeRoot reports whether the call atop stack is the parent of
 // context.WithCancel or WithCancelCause: a cancellable root, not a context

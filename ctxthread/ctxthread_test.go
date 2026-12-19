@@ -11,7 +11,7 @@ import (
 )
 
 func TestAnalyzer(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), ctxthread.Analyzer, "a", "mainpkg", "keys", "exportedkey")
+	analysistest.Run(t, analysistest.TestData(), ctxthread.Analyzer, "a", "mainpkg", "keys", "exportedkey", "recipe", "a/internal/scene")
 }
 
 // TestGoVersion checks that a message names only what the module's Go

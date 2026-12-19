@@ -16,13 +16,17 @@ Reported, each under the check (the finding's category, the word after
     itself a root made from nothing (`ctx, cancel :=
     context.WithCancel(context.Background())`) does not count: the fix
     goes past it, to the command's, test's or caller's context. Nor does one
-    whose cancel func has just been called, or a `var ctx` nothing has set.
+    whose cancel func has just been called, or a `var ctx` nothing has set,
+    or a request the function built itself (`http.NewRequest`,
+    `http.ReadRequest`, `httptest.NewRequest`), whose context is
+    `context.Background()` too.
     The message depends on what the code shows:
     - the work must not end with `ctx`: it is in a closure the function
       returns, a goroutine, a callback it hands on, a value it returns or
       keeps (an `exec.Cmd`, a stream) and does not close itself, deferred
       cleanup, a call that stops, rolls back, unlocks or releases something,
-      the branch of `err != nil`, or after `<-ctx.Done()`. It says to use
+      the branch of `err != nil`, after `<-ctx.Done()`, or beside a `select`
+      that already has a case for it. It says to use
       `context.WithoutCancel(ctx)`, since `ctx` itself would cut the work
       short;
     - the function returns the error of every call the context goes to: it
@@ -57,14 +61,21 @@ Reported, each under the check (the finding's category, the word after
     (`io.Writer`'s `Write`), the function is handed on as a func value
     (not a test seam, `var probe = probeTCP`, whose type follows the
     function's), or every caller is such a function, it says to bound the
-    call or to run it under a context its owner keeps;
+    call or to run it under a context its owner keeps. Where the package only
+    starts the function with `go`, it says to pass the context of the server
+    or component that ends the goroutine, never a request's own. Where
+    nothing in the package calls it, it says to delete it if nothing else in
+    the module does. A context and its cancel func that a function sets in
+    package-level variables get the message of `background-global`;
 - each use of a package-level variable initialised by one of them:
   `background-global`;
 - `struct-field`: a struct field of type `context.Context`, named, of an
   exported type, that the package fills with a context made from
   nothing (`context.TODO()`, `context.Background()`, a package-level
   variable holding one), in a struct literal or an assignment: a
-  long-lived value whose methods run under a context no caller can cancel;
+  long-lived value whose methods run under a context no caller can cancel.
+  In a package other modules can import, the message keeps the exported
+  functions' signatures and adds a variant that takes `ctx`;
 - `basic-key`: `context.WithValue` and `ctx.Value` with a key of a built-in
   or unnamed type; a key declared as a package-level constant or variable is
   reported once, at its declaration (or at its first use when another
@@ -83,7 +94,11 @@ result, or whose whole body is one statement
 (`if f, ok := ctx.Value(k).(F); ok { f() }`), or a function literal of at
 most 8 statements with a result, bound to a local name. A setter is a
 function declaration of at most 8 statements whose results include a
-`context.Context` (or a type implementing it) or an `*http.Request`. The
+`context.Context` (or a type implementing it) or an `*http.Request`. A
+function of any length that does nothing but read and write one key's value
+(a table of variables kept in the context) is the key's accessor too. Where
+the package already has an accessor or a setter for the key, the message
+names it. The
 accessor for a key of another package of the module belongs beside the
 key, for every package to share; for a key of another module, in the
 package that reads it.
@@ -138,6 +153,12 @@ library write:
   context is nil (`if cmd != nil { ctx = cmd.Context() }` after it);
 - work that must outlive `ctx` in a module below Go 1.21, which has no
   `context.WithoutCancel`;
+- `context.Background()` that only a `sync.Once`, `sync.OnceFunc` or
+  `sync.OnceValue` runs, with no context in scope: the result is every
+  caller's, and tying it to the first caller's context would keep that
+  caller's cancellation for all;
+- a timer (`context.WithTimeout(context.Background(), d)`) that a `select`
+  waits on beside `ctx.Done()`: the caller's context already ends the wait;
 - the one read, or the one write, of a key in the file that declares it: a
   helper for a single call would spread nothing less;
 - `context.WithCancel(context.Background())` whose cancel the function
@@ -239,6 +260,22 @@ func (s *Service) Generate(ctx context.Context, task Task) {
 	}()
 }
 ```
+
+A function the package runs only as a goroutine (`go s.drain()`) needs the
+context of whatever ends that goroutine: the server's or the component's. A
+request's own ends while the goroutine still runs.
+
+```go
+// Before
+go copyOutput(proc)
+
+// After: ctx is the server's, which Shutdown cancels.
+go copyOutput(s.ctx, proc)
+```
+
+A function nothing in the package calls may have no caller at all. Look in the
+rest of the module, and delete it if there is none, rather than give it a
+parameter nobody passes.
 
 A loop that sleeps between tries must stop when the new `ctx` ends, or it
 goes on calling with a cancelled context until its own limit:
@@ -423,7 +460,8 @@ func (d *DB) InsertLog(level, tag, text string) (int64, error) {
 
 `cmd.Context()` is the context the root command was
 run with. Run the root with `ExecuteContext(signal.NotifyContext(...))` and
-Ctrl-C cancels every command's work. `cmd.Context()` is nil until the root
+Ctrl-C cancels every command's work; with a plain `Execute` it is
+`context.Background()` still, so make both changes. `cmd.Context()` is nil until the root
 command is executed, so a test that calls the function directly must pass a
 command it gave a context (`cmd := &cobra.Command{};
 cmd.SetContext(t.Context())`), never a nil command.
@@ -521,6 +559,11 @@ func (b *Backend) Start(ctx context.Context) { b.ctx, b.cancel = context.WithCan
 func (b *Backend) Stop()                    { b.cancel() }
 ```
 
+When a function replaces the pair while the process runs (a context switch
+that cancels what is under way and starts afresh), make it a method of that
+struct, made in its constructor: it ends the old context and stores the new
+one under the struct's lock.
+
 ### `struct-field`
 
 Pass the context to each method that needs it, as the context package
@@ -548,6 +591,20 @@ type PriorityQueue struct {
 }
 
 func (q *PriorityQueue) Dequeue(ctx context.Context) (string, error) { return q.dequeue(ctx) }
+```
+
+In a package that code outside the module can import, a new parameter breaks
+its callers. Keep each exported signature, add a variant that takes `ctx`, and
+mark the old one `Deprecated:`:
+
+```go
+// DequeueContext removes the first item, waiting until ctx ends.
+func (q *PriorityQueue) DequeueContext(ctx context.Context) (string, error) { return q.dequeue(ctx) }
+
+// Dequeue removes the first item, waiting until there is one.
+//
+// Deprecated: use DequeueContext.
+func (q *PriorityQueue) Dequeue() (string, error) { return q.DequeueContext(context.Background()) }
 ```
 
 ### `basic-key`
@@ -582,7 +639,21 @@ const MatcherNameCtxKey caddy.CtxKey = "matcher_name"
 
 An exported key other packages set stays exported with a named type, or
 becomes unexported behind an exported setter (`WithScene(ctx, s)`), so
-embedders do not need the raw string.
+embedders do not need the raw string. When the package only reads the key, or
+only writes it, the other half is somewhere else, and may use the raw string:
+read the new key first and fall back to the raw one until every writer is
+known to have moved.
+
+```go
+// After: callers that still set "scene" are read as before.
+func sceneFrom(ctx context.Context) string {
+	if s, ok := ctx.Value(sceneKey{}).(string); ok {
+		return s
+	}
+	s, _ := ctx.Value("scene").(string)
+	return s
+}
+```
 
 ### `value-outside-accessor` and `withvalue-outside-setter`
 
@@ -634,7 +705,10 @@ next.ServeHTTP(w, r.WithContext(NewContext(r.Context(), u)))
 Give other packages an exported setter and accessor where they lack one and
 move their uses to them, then unexport the key type, so the two are the only
 way in and out. The finding sits on the type's declaration, once, however many
-accessors and setters use it.
+accessors and setters use it. In a package that code outside the module can
+import, unexporting the type breaks whoever uses it: mark it `Deprecated:`,
+pointing at the setter and accessor, and unexport it only when you know
+nobody does.
 
 ```go
 // Before

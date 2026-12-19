@@ -35,7 +35,7 @@
 // Package main and tests are where a context legitimately starts, so they
 // are skipped, and so are shapes where the Go is already right (Background
 // in t.Cleanup or a bounded Shutdown, a wrapper an imported interface
-// requires, a context its type gives out): docs/analyzers/ctxthread.md
+// requires, a context its type gives out, work only a sync.Once runs): docs/analyzers/ctxthread.md
 // lists them.
 //
 // # Another capability
@@ -209,11 +209,13 @@ func run(pass *analysis.Pass, s *Settings) {
 		funcs:    funcDecls(pass, files),
 		keys:     map[types.Object]bool{},
 		keyUses:  contextKeyUses(pass, files),
-		uses:     functionUses(pass, files),
+		runs:     howRun(pass, files),
+		helpers:  keyHelpers(pass, files),
 		visiting: map[*types.Func]bool{},
 
 		fieldReported: map[*types.Var]bool{},
 	}
+	st.uses = functionUses(pass, files, st.runs)
 	st.sentinels = sentinels(pass, files, st.standins)
 	names := structNames(pass, files)
 	sent := sentOnChannels(pass)
@@ -249,6 +251,11 @@ type state struct {
 	// keyUses counts how often the package reads and writes each context
 	// key.
 	keyUses map[types.Object]*keyUses
+	// helpers are the accessors and setters the package has for each
+	// context key, by its declaration and by its named type.
+	helpers map[types.Object]*helperNames
+	// runs is how the package runs its functions: once, or with go.
+	runs *runs
 	// uses are the places the package uses each of its functions, and
 	// visiting those noRoom is now judging, so mutual callers end.
 	uses     map[*types.Func]*uses

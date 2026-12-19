@@ -12,7 +12,7 @@ func query(ctx context.Context, q string) error { return ctx.Err() }
 
 // Nothing in scope to thread: the plain case.
 func load(q string) error {
-	return query(context.Background(), q) // want `background: context.Background creates a context from nothing, so no caller can cancel or bound this work: add ctx as the first parameter of load, pass it here, and have each caller pass the one it has; for work that must finish even after the caller gives up \(saving state, undoing a step\), pass context.WithoutCancel\(ctx\) instead$`
+	return query(context.Background(), q) // want `background: context.Background creates a context from nothing, so no caller can cancel or bound this work: add ctx as the first parameter of load, pass it here, and have each caller pass the one it has; for work that must finish even after the caller gives up \(saving state, undoing a step\), pass context.WithoutCancel\(ctx\) instead\. Nothing in this package calls load: if nothing else in the module does, delete it instead$`
 }
 
 // The variable a call initialises is not in scope at the call.
