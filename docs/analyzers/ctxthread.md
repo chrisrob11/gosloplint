@@ -15,14 +15,24 @@ Reported, each under the check (the finding's category, the word after
     `*http.Request`, whose `r.Context()` is the one to use. A local that is
     itself a root made from nothing (`ctx, cancel :=
     context.WithCancel(context.Background())`) does not count: the fix
-    goes past it, to the command's, test's or caller's context. When the
-    work must outlive the call (a closure the function returns, a callback
-    or goroutine it hands on, a value it returns or keeps such as an
-    `exec.Cmd` or a stream, deferred cleanup, a call that stops or exits
-    what the context belongs to), the message leads with
-    `context.WithoutCancel(ctx)`, since passing `ctx` itself would cut the
-    work short. In a callback that is given a context of its own, the
-    message names that parameter;
+    goes past it, to the command's, test's or caller's context. Nor does one
+    whose cancel func has just been called, or a `var ctx` nothing has set.
+    The message depends on what the code shows:
+    - the work must not end with `ctx`: it is in a closure the function
+      returns, a goroutine, a callback it hands on, a value it returns or
+      keeps (an `exec.Cmd`, a stream) and does not close itself, deferred
+      cleanup, a call that stops, rolls back, unlocks or releases something,
+      the branch of `err != nil`, or after `<-ctx.Done()`. It says to use
+      `context.WithoutCancel(ctx)`, since `ctx` itself would cut the work
+      short;
+    - the function returns the error of every call the context goes to: it
+      says to pass `ctx`, as a cancelled call then reaches the caller;
+    - neither: it says what decides (should the work stop when the caller
+      gives up?) and that `context.WithoutCancel(ctx)` is the safe choice.
+
+    In a callback that is given a context of its own, the message names
+    that parameter. For a `*gin.Context` it names `c.Request.Context()`, as
+    gin reuses `c` for the next request;
   - `background-nil-fallback` where a context parameter is nil: in the
     body of `if ctx == nil`, in the else of `if ctx != nil`, or a default
     the next `if ctx != nil { v = ... }` replaces. Passing `ctx` there would
@@ -34,12 +44,20 @@ Reported, each under the check (the finding's category, the word after
     pointing to `context.WithoutCancel(cmd.Context())` for deferred
     cleanup and telemetry;
   - `background-test` in a function with a `testing.TB`, `*testing.T`,
-    `*testing.B` or `*testing.F` parameter (a helper in a testutil package);
+    `*testing.B` or `*testing.F` parameter (a helper in a testutil package).
+    Below Go 1.24, which has no `t.Context()`, it names
+    `context.WithCancel` with `t.Cleanup(cancel)`;
   - `background-init` in `init`;
   - `background-global` in a package-level variable;
-  - `background` otherwise, and in a helper that builds a context for
-    cleanup or teardown (by its name or doc), pointing to
-    `context.WithoutCancel(ctx)`;
+  - `background` otherwise. It says to take `ctx` as the first parameter
+    only where the signature is free, and to derive
+    `context.WithoutCancel(ctx)` from it where the work must not end with
+    the caller's context, as above (a goroutine, cleanup). Where an
+    interface of another module sets the method's signature
+    (`io.Writer`'s `Write`), the function is handed on as a func value
+    (not a test seam, `var probe = probeTCP`, whose type follows the
+    function's), or every caller is such a function, it says to bound the
+    call or to run it under a context its owner keeps;
 - each use of a package-level variable initialised by one of them:
   `background-global`;
 - `struct-field`: a struct field of type `context.Context`, named, of an
@@ -55,6 +73,10 @@ Reported, each under the check (the finding's category, the word after
 - `context.WithValue` outside a setter: `withvalue-outside-setter`;
 - `exported-key`: in an accessor or a setter, a key of an exported type
   declared in the package, reported once per type, at its declaration.
+
+A read outside an accessor, or a write outside a setter, is reported from
+the key's second read (or second write) in the package's non-test files, or
+when the key is declared in another file or package.
 
 An accessor is a function declaration of at most 8 statements with a
 result, or whose whole body is one statement
@@ -97,12 +119,27 @@ library write:
   context.WithCancel(context.Background())`): the nil is the type's unset
   state, not a caller's mistake, and dropping the fallback would pass nil
   where it is unset;
-- a context rooted in `context.Background()` with no context in scope
-  whose cancel func the function stores in a field, a map or a struct
-  literal, or returns, directly or through a struct literal and a call
-  (`NewContextWithCause(Context{Context: context.Background()})`): the
-  holder owns the lifetime, and taking one caller's context would tie a
-  shared lifetime to whichever caller came first;
+- a context rooted in `context.Background()` whose cancel func the function
+  stores in a field or a struct literal, or hands with the context to one
+  call (`s.installPTY(ctx, cancel, ...)`): a value owns the lifetime and
+  ends it, as a `grpc.ClientConn` does, also when the function has a `ctx`
+  for its own dial. With no context in scope, also one whose cancel func it
+  keeps in a map or returns. Taking one caller's context would tie a shared
+  lifetime to whichever caller came first;
+- a function whose signature is set elsewhere (see `background`) when the
+  context already ends with the call (a timeout, or a deferred cancel func),
+  or when its whole body hands the context to a function of the module, as
+  an interface's `Get` beside `getContext` does: there is nothing better to
+  write;
+- `context.Background()` handed to a `Lock` or `Acquire` whose error the
+  function drops and cannot return: the call must wait for the lock, as a
+  cancelled context would let the code go on without it;
+- `context.Background()` where the command or request that holds the
+  context is nil (`if cmd != nil { ctx = cmd.Context() }` after it);
+- work that must outlive `ctx` in a module below Go 1.21, which has no
+  `context.WithoutCancel`;
+- the one read, or the one write, of a key in the file that declares it: a
+  helper for a single call would spread nothing less;
 - `context.WithCancel(context.Background())` whose cancel the function
   hands to `context.AfterFunc(ctx, cancel)`: the caller's context is
   already joined for as long as the function wants it (a handshake), and
@@ -159,7 +196,9 @@ on the `context.Context` method, so an unrelated `Value` method is not.
 
 ### `background`
 
-Take the context from the caller, as the first parameter.
+Take the context from the caller, as the first parameter, when the
+signature is yours to change and the work should stop when the caller gives
+up. Change the callers in the same edit, each passing the context it has.
 
 ```go
 // Before
@@ -177,7 +216,78 @@ func runGitOutput(ctx context.Context, dir string, args ...string) (string, erro
 }
 ```
 
-A helper that builds a cleanup context is the exception: its callers pass
+In a goroutine the work outlives the call, and in a request handler the
+caller's context ends as soon as the handler returns. Take `ctx` for its
+values and trace, and drop its cancellation:
+
+```go
+// Before
+func (s *Service) Generate(task Task) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		s.generate(ctx, task)
+	}()
+}
+
+// After
+func (s *Service) Generate(ctx context.Context, task Task) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		s.generate(ctx, task)
+	}()
+}
+```
+
+A loop that sleeps between tries must stop when the new `ctx` ends, or it
+goes on calling with a cancelled context until its own limit:
+
+```go
+// Before
+for range 30 {
+	if ping(context.Background(), addr) == nil {
+		return nil
+	}
+	time.Sleep(time.Second)
+}
+
+// After
+for range 30 {
+	if ping(ctx, addr) == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Second):
+	}
+}
+```
+
+When something else sets the signature (an interface of another module, a
+func type the function is stored as), there is no parameter to add. Bound
+the call when its work has a known limit, or run it under a context the type
+owns:
+
+```go
+// Before
+func (c *conn) Write(p []byte) (int, error) {
+	return len(p), c.ws.Write(context.Background(), p)
+}
+
+// After: made in the constructor, ended by Close.
+func newConn(ws *websocket.Conn) *conn {
+	c := &conn{ws: ws}
+	c.ctx, c.cancel = context.WithCancel(context.Background())
+	return c
+}
+
+func (c *conn) Write(p []byte) (int, error) { return len(p), c.ws.Write(c.ctx, p) }
+func (c *conn) Close() error                { c.cancel(); return c.ws.CloseNow() }
+```
+
+A helper that builds a cleanup context also needs a detached one: its callers pass
 `t.Context()` or a request's context, which is cancelled before cleanup
 runs. Take `ctx` and derive from `context.WithoutCancel(ctx)`:
 
@@ -195,10 +305,12 @@ func CleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 ### `background-in-scope`
 
-Use the context in hand. For cleanup that must run
-after the caller is cancelled (a rollback, an unlock, a detached
-goroutine), `context.WithoutCancel` keeps its values and trace and drops
-only the cancellation.
+Use the context in hand. For work that must run after the caller is
+cancelled (a rollback, an unlock, a detached goroutine, anything on the path
+of a failure that may be the cancellation), `context.WithoutCancel` keeps its
+values and trace and drops only the cancellation. When you cannot tell which
+it is, `context.WithoutCancel(ctx)` is safe: like `context.Background()` it
+is never cancelled. Cleanup that could hang also gets a timeout.
 
 ```go
 // Before
@@ -230,8 +342,10 @@ undo := func() {
 return undo, nil
 ```
 
-A callback that is given its own context should use it: the call that set
-the callback up has likely returned, and its `ctx` is done, when it runs.
+A callback that is given its own context should derive from that one: the
+call that set the callback up has likely returned, and its `ctx` is done,
+when it runs. The callback's own may be done too, unless it returns the
+error of the call to whoever cancelled it, so detach it.
 
 ```go
 // Before
@@ -242,7 +356,7 @@ cb := func(_ context.Context, result *ToolResult) {
 
 // After
 cb := func(ctx context.Context, result *ToolResult) {
-	pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	...
 }
 ```
@@ -261,8 +375,9 @@ ctx, cancel := context.WithCancel(cmd.Context())
 ### `background-nil-fallback`
 
 The context package says never to pass a nil
-`Context`. Drop the fallback; a caller with nothing better passes
-`context.Background()` itself, where it can be seen.
+`Context`. Fix the callers first, tests included: one with nothing better
+passes `context.TODO()` itself, where it can be seen. Then drop the
+fallback. In the other order a caller that still passes nil panics.
 
 ```go
 // Before
@@ -308,7 +423,10 @@ func (d *DB) InsertLog(level, tag, text string) (int64, error) {
 
 `cmd.Context()` is the context the root command was
 run with. Run the root with `ExecuteContext(signal.NotifyContext(...))` and
-Ctrl-C cancels every command's work.
+Ctrl-C cancels every command's work. `cmd.Context()` is nil until the root
+command is executed, so a test that calls the function directly must pass a
+command it gave a context (`cmd := &cobra.Command{};
+cmd.SetContext(t.Context())`), never a nil command.
 
 ```go
 // Before
@@ -339,7 +457,10 @@ defer func() { telemetry.RecordDone(context.WithoutCancel(cmd.Context()), status
 ends, so a hung migration or server stops with it. The message says "in a
 test" for a test or subtest body and "in a test helper" for a helper.
 Inside `t.Cleanup` keep `context.Background()`: the test's context is
-already cancelled there.
+already cancelled there. A helper that a Cleanup function calls derives from
+`context.WithoutCancel(t.Context())` for the same reason. In a module below
+Go 1.24, make the context with `context.WithCancel(context.Background())` and
+end it with `t.Cleanup(cancel)`.
 
 ```go
 // Before
@@ -434,7 +555,9 @@ func (q *PriorityQueue) Dequeue(ctx context.Context) (string, error) { return q.
 A key of a built-in type collides with any other package's
 key of the same type and value (staticcheck's SA1029). The finding sits on
 the key's declaration, once, since that is where the fix goes. Declare an
-unexported key type.
+unexported key type, and change every `WithValue` and `Value` of it in the
+same edit: a read by the old type finds nothing the new one wrote, and the
+compiler does not say so.
 
 ```go
 // Before
@@ -508,8 +631,9 @@ next.ServeHTTP(w, r.WithContext(NewContext(r.Context(), u)))
 
 ### `exported-key`
 
-Unexport the key type, so the accessor and setter are the only way in and
-out. The finding sits on the type's declaration, once, however many
+Give other packages an exported setter and accessor where they lack one and
+move their uses to them, then unexport the key type, so the two are the only
+way in and out. The finding sits on the type's declaration, once, however many
 accessors and setters use it.
 
 ```go

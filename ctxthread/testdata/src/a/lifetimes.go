@@ -47,7 +47,7 @@ func serveBili() error {
 // as the call's ctx is likely done when it runs.
 func executeTools(ctx context.Context, run func(cb func(context.Context, string))) {
 	callback := func(_ context.Context, result string) {
-		_ = query(context.Background(), result) // want `background-in-scope: context.Background ignores the context this callback is given: name its context parameter \(now _\) and use it`
+		_ = query(context.Background(), result) // want `background-in-scope: context.Background ignores the context this callback is given: name that parameter ctx \(now _\) and use context.WithoutCancel\(ctx\), which keeps its values and trace but not its cancellation: ctx itself would cut the work short, in a callback that may run once ctx is done`
 	}
 	run(callback)
 	_ = ctx
@@ -74,7 +74,7 @@ func newSSE(ctx context.Context, url string) (*http.Request, func(), error) {
 
 // CleanupContext returns a bounded context for teardown operations.
 func CleanupContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), time.Minute) // want `background: context.Background in CleanupContext, a helper for cleanup: take ctx and derive from context.WithoutCancel\(ctx\)`
+	return context.WithTimeout(context.Background(), time.Minute) // want `background: context.Background creates a context from nothing, in cleanup, which must run even once the caller's context ends: add ctx as the first parameter of CleanupContext .* and use context.WithoutCancel\(ctx\), which keeps its values and trace but not its cancellation\. Do not use ctx itself here`
 }
 
 // Not reported: the root of a config generation, whose cancel lives with
@@ -104,7 +104,8 @@ const handleResponseKey ctxkeys.Key = "handle_response"
 
 func handleResponse(w http.ResponseWriter, r *http.Request, next http.Handler, hrc string) {
 	ctx := r.Context()
-	ctx = context.WithValue(ctx, handleResponseKey, hrc) // want `withvalue-outside-setter: context.WithValue outside a setter spreads the key and its value's type: add a small func beside the key's declaration \(withX`
+	ctx = context.WithValue(ctx, handleResponseKey, hrc)     // want `withvalue-outside-setter: context.WithValue outside a setter spreads the key and its value's type: add a small func beside the key's declaration \(withX`
+	ctx = context.WithValue(ctx, handleResponseKey, hrc+"!") // want `withvalue-outside-setter: context.WithValue outside a setter`
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
 

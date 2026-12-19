@@ -9,8 +9,7 @@
 // Reported, in non-test files of non-main packages, skipping generated files,
 // each under the check (the finding's category) whose fix fits it:
 //   - a call to context.Background or context.TODO: background-in-scope
-//     when a context (or an *http.Request) is already in scope, leading
-//     with context.WithoutCancel when the work outlives the call,
+//     when a context (or an *http.Request) is already in scope,
 //     background-nil-fallback where the context in scope is nil (`if ctx
 //     == nil`, the else of `if ctx != nil`), background-wrapper for a
 //     function F that only calls FContext with one (unless F is marked
@@ -29,6 +28,7 @@
 //     type: basic-key;
 //   - ctx.Value outside a small accessor: value-outside-accessor;
 //     context.WithValue outside a small setter: withvalue-outside-setter.
+//     The one read, or write, of a key beside its declaration is neither.
 //     In either, a key of an exported type of this package is exported-key,
 //     once per type.
 //
@@ -208,6 +208,9 @@ func run(pass *analysis.Pass, s *Settings) {
 		methods:  methodDecls(pass, files),
 		funcs:    funcDecls(pass, files),
 		keys:     map[types.Object]bool{},
+		keyUses:  contextKeyUses(pass, files),
+		uses:     functionUses(pass, files),
+		visiting: map[*types.Func]bool{},
 
 		fieldReported: map[*types.Var]bool{},
 	}
@@ -243,6 +246,13 @@ type state struct {
 	files []*ast.File
 	// funcs are the package's function and method declarations.
 	funcs map[*types.Func]*ast.FuncDecl
+	// keyUses counts how often the package reads and writes each context
+	// key.
+	keyUses map[types.Object]*keyUses
+	// uses are the places the package uses each of its functions, and
+	// visiting those noRoom is now judging, so mutual callers end.
+	uses     map[*types.Func]*uses
+	visiting map[*types.Func]bool
 	// standins are the package-level variables initialised by
 	// context.Background or context.TODO; sentinels are those of them only
 	// ever compared, never used as a context.
@@ -365,9 +375,9 @@ func checkCall(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, st *st
 			report(pass, call, check, msg)
 		}
 	case isContextFunc(pass, call, "WithValue") && len(call.Args) == 3:
-		checkWithValue(pass, call, stack, st.keys)
+		checkWithValue(pass, call, stack, st)
 	case isContextValue(pass, call) && len(call.Args) == 1:
-		checkValue(pass, call, stack, st.keys)
+		checkValue(pass, call, stack, st)
 	}
 }
 

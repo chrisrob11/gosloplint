@@ -51,6 +51,7 @@ func use() {
 func g(ctx c.Context, x v) {
 	_ = ctx.Value(key{})                 // want `value-outside-accessor: ctx.Value\(key\{\}\) outside an accessor`
 	_ = c.WithValue(ctx, key{}, 1)       // want `withvalue-outside-setter: context.WithValue outside a setter`
+	_ = c.WithValue(ctx, key{}, 2)       // want `withvalue-outside-setter: context.WithValue outside a setter`
 	_ = c.TODO()                         // want `background-in-scope: context.TODO ignores ctx`
 	_ = x.Value()                        // a Value method that is not a context's
 	_ = embeds{ctx}.Value(key{})         // want `value-outside-accessor: embeds\{…\}.Value\(key\{\}\) outside an accessor`

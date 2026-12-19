@@ -61,7 +61,7 @@ func exitProcess(ctx context.Context) { _ = ctx }
 
 // Deferred cleanup must run even when ctx is cancelled.
 func withTx(ctx context.Context) error {
-	defer rollback(context.Background()) // want `background-in-scope: context.Background ignores ctx, a context already in scope, in deferred cleanup, which must run even once the work is cancelled: use context.WithoutCancel\(ctx\)`
+	defer rollback(context.Background()) // want `background-in-scope: context.Background ignores ctx, a context already in scope, in cleanup, which must run even once the caller's context ends: use context.WithoutCancel\(ctx\) under a context.WithTimeout`
 	return query(ctx, "tx")
 }
 

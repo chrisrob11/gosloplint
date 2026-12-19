@@ -1,6 +1,7 @@
 package ctxthread_test
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +12,14 @@ import (
 
 func TestAnalyzer(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), ctxthread.Analyzer, "a", "mainpkg", "keys", "exportedkey")
+}
+
+// TestGoVersion checks that a message names only what the module's Go
+// version has: t.Context is in 1.24, context.WithoutCancel in 1.21.
+func TestGoVersion(t *testing.T) {
+	for _, module := range []string{"go120", "go123"} {
+		analysistest.Run(t, filepath.Join(analysistest.TestData(), module), ctxthread.Analyzer, "./...")
+	}
 }
 
 // TestEveryCheckIsReportedUnderItsName checks that each check has a fixture
