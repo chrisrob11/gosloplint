@@ -267,3 +267,18 @@ func resume(load func(string) (string, error)) string {
 	}
 	return session
 }
+
+// From multica: lockSession is generated from its query, so its doc is no
+// place for the comment's text.
+func send(q *queries) int {
+	// Lock the session before its tasks are read: a second message that // want `body-why: comment in a function body is 4 lines, .* and cut what narrates it; what a caller of send needs goes to its doc comment, or exempt the block`
+	// arrives while the first is being queued would otherwise see no task
+	// and queue one of its own, and the two would answer in either order.
+	// The lock is let go when the transaction ends.
+	n := q.lockSession()
+	if n == 0 {
+		return -1
+	}
+	n++
+	return n
+}

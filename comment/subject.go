@@ -123,7 +123,7 @@ func (b body) constant(stmts []ast.Stmt) string {
 	for _, s := range stmts {
 		several := anyNode(s, func(id *ast.Ident) bool {
 			c, ok := b.pass.TypesInfo.Uses[id].(*types.Const)
-			if !ok || c.Pkg() != b.pass.Pkg || c.Parent() != c.Pkg().Scope() || !isNumber(c) {
+			if !ok || c.Pkg() != b.pass.Pkg || c.Parent() != c.Pkg().Scope() || !isNumber(c) || inGenerated(b.pass.Fset, c) {
 				return false
 			}
 			other := name != "" && name != c.Name()

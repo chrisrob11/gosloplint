@@ -484,7 +484,7 @@ func cachePermissions(j *job) error {
 There is nothing to extract: trim the comment to the why of the lines it
 sits on, the constraint or invariant they keep, and cut what narrates them.
 What is true of every call of a function, and not of this one alone, goes to
-that function's doc. A comment above a setup often explains the lines past the
+that function's doc, unless the function is generated. A comment above a setup often explains the lines past the
 blank line as well, and stays where it is; one about those lines alone goes
 above them. A subtest's name already says what it checks: cut what
 the name says, or move it into the name. A comment on a closure is its doc:

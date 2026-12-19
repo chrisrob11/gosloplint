@@ -3,6 +3,7 @@ package comment
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"regexp"
@@ -423,7 +424,7 @@ func (b body) callee(step []ast.Stmt) string {
 		return ""
 	}
 	fn := typeutil.StaticCallee(b.pass.TypesInfo, call)
-	if fn == nil || fn.Pkg() == nil || !b.ours(fn.Pkg()) {
+	if fn == nil || fn.Pkg() == nil || !b.ours(fn.Pkg()) || inGenerated(b.pass.Fset, fn) {
 		return ""
 	}
 	if recv := fn.Signature().Recv(); recv != nil {
@@ -436,6 +437,13 @@ func (b body) callee(step []ast.Stmt) string {
 		}
 	}
 	return fn.Name()
+}
+
+// inGenerated reports whether obj is declared in a generated file, where the
+// next run of its generator would undo an edit of its doc.
+func inGenerated(fset *token.FileSet, obj types.Object) bool {
+	f, err := parser.ParseFile(token.NewFileSet(), fset.Position(obj.Pos()).Filename, nil, parser.PackageClauseOnly|parser.ParseComments)
+	return err == nil && ast.IsGenerated(f)
 }
 
 // ours reports whether pkg is of the module being read, whose docs its
