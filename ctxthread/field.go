@@ -9,32 +9,98 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
-// checkStruct reports each context.Context field of st, whose declared
-// name is name (nil for an unnamed struct), unless st holds a cancel func
-// too, so it owns the context's lifetime, or is in sent, the types sent on
-// a channel: a work item carries its context with it, as http.Request does.
-// A named struct whose context is its product, a fluent builder, or one
-// implementing an interface with no room for a context is not reported
-// either (see storesByDesign).
-func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, sent map[*types.TypeName]bool, methods map[*types.TypeName][]*ast.FuncDecl) {
-	if (name != nil && sent[name]) || holdsCancel(pass, st) {
+// checkStruct reports each named context.Context field of st, of the
+// exported type name, that made says the package fills with a context made
+// from nothing: its methods run under a context no caller can cancel.
+// Options, a struct holding its cancel func or sent on a channel (sent),
+// one embedding a Context (a context type of its own, as caddy.Context
+// is), and one that stores by design (see storesByDesign) are skipped.
+func checkStruct(pass *analysis.Pass, st *ast.StructType, name *types.TypeName, sent map[*types.TypeName]bool, methods map[*types.TypeName][]*ast.FuncDecl, made map[*types.Var]string) {
+	if name == nil || !name.Exported() || optionsName(name.Name()) || sent[name] || holdsCancel(pass, st) {
 		return
 	}
-	if name != nil && storesByDesign(pass, st, name, methods[name]) {
+	if storesByDesign(pass, st, name, methods[name]) {
 		return
 	}
-	const msg = "context.Context stored in a struct: pass ctx as the first parameter of each method that needs it instead, as the context package asks"
 	for _, field := range st.Fields.List {
 		if !isContextType(pass.TypesInfo.TypeOf(field.Type)) {
 			continue
 		}
 		if len(field.Names) == 0 {
-			report(pass, field, StructField, msg)
+			return
 		}
 		for _, id := range field.Names {
-			report(pass, id, StructField, msg)
+			v, _ := pass.TypesInfo.Defs[id].(*types.Var)
+			if root := made[v]; root != "" {
+				report(pass, id, StructField, name.Name()+" keeps "+root+" in its field "+id.Name+
+					", so its methods run under a context no caller can cancel or bound: take ctx as the first parameter of each method that needs it and delete the field")
+			}
 		}
 	}
+}
+
+// madeFromNothing maps each struct field the package fills with a context
+// made from nothing, in a struct literal or an assignment, to what made
+// it: context.Background or context.TODO, directly or through context's
+// With functions, or a package-level variable holding one.
+func madeFromNothing(pass *analysis.Pass, files []*ast.File, standins map[*types.Var]bool) map[*types.Var]string {
+	out := map[*types.Var]string{}
+	root := func(e ast.Expr) string {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			if v, ok := pass.TypesInfo.Uses[id].(*types.Var); ok && standins[v] {
+				return id.Name + ", a context made at import,"
+			}
+		}
+		return rootOf(pass, e)
+	}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CompositeLit:
+				st, ok := types.Unalias(pass.TypesInfo.TypeOf(x)).Underlying().(*types.Struct)
+				if !ok {
+					return true
+				}
+				for i, e := range x.Elts {
+					field, value := fieldOf(pass, st, i, e)
+					if r := root(value); field != nil && r != "" {
+						out[field] = r
+					}
+				}
+			case *ast.AssignStmt:
+				if len(x.Lhs) != len(x.Rhs) {
+					return true
+				}
+				for i, l := range x.Lhs {
+					sel, ok := l.(*ast.SelectorExpr)
+					if !ok || pass.TypesInfo.Selections[sel] == nil {
+						continue
+					}
+					if v, ok := pass.TypesInfo.Selections[sel].Obj().(*types.Var); ok && v.IsField() {
+						if r := root(x.Rhs[i]); r != "" {
+							out[v] = r
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	return out
+}
+
+// fieldOf returns the field of st the i-th element e of a struct literal
+// sets, and the value it sets it to.
+func fieldOf(pass *analysis.Pass, st *types.Struct, i int, e ast.Expr) (*types.Var, ast.Expr) {
+	if kv, ok := e.(*ast.KeyValueExpr); ok {
+		id, _ := kv.Key.(*ast.Ident)
+		v, _ := pass.TypesInfo.Uses[id].(*types.Var)
+		return v, kv.Value
+	}
+	if i < st.NumFields() {
+		return st.Field(i), e
+	}
+	return nil, e
 }
 
 // storesByDesign reports whether the type named name must hold its

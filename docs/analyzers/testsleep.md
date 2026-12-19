@@ -11,8 +11,11 @@ Reported, each under the check whose fix fits it:
   waits for a condition (`for !ready() { ... }`,
   `for { if ready() { break } ... }`). When the condition never holds, the
   test hangs until `go test`'s timeout kills it, with no message saying
-  what it waited for. A loop draining its own data (`for len(b) > 0`) or
-  running until a stop channel paces work instead, and is the core case;
+  what it waited for. In a goroutine the test started, `t.Fatal` cannot end
+  the loop (it must run on the test's goroutine), so the message says to
+  report through a channel instead. A loop draining its own data
+  (`for len(b) > 0`) or running until a stop channel paces work instead,
+  and is the core case;
 - `wait`: a sleep after the function started a goroutine, waiting a fixed
   time for that goroutine's result;
 - `fake-latency`: a sleep inside a fake, that is a method, or an HTTP handler
@@ -21,6 +24,9 @@ Reported, each under the check whose fix fits it:
   and the code under test races the fake's clock. A method of a test
   harness (a type holding a `*testing.T`) drives the code under test rather
   than standing in for a dependency, so it is not a fake;
+- `timestamp`: a sleep of a constant 10ms or less in straight-line test
+  code (no loop around it, not in a goroutine). Too short to wait for
+  anything real, it only lets the clock tick so two timestamps differ;
 - any other sleep in a test or test helper (the core case, with no
   category): wait for the condition, not for a fixed time.
 
@@ -46,7 +52,23 @@ the behaviour under test:
 - a sleep in a function that calls `os.Exit`: a re-exec'd child process
   modelling a slow program, which no clock in the test can fake;
 - a sleep in a function that flushes (an `http.Flusher`'s `Flush`): pacing
-  a stream, where the pace is the rate under test.
+  a stream, where the pace is the rate under test;
+- a loop counting its tries in its body (`for attempt < 3 { ...; attempt++ }`)
+  that leaves when the condition holds: a bounded poll like a counted
+  `for`;
+- a sleep in a fake's method whose duration is read from a field of the
+  fake, directly or through locals (`time.Sleep(m.commitDelay)`): the delay
+  is already the opt-in field the fix asks for, zero unless a test sets it;
+- a bare `for { time.Sleep(time.Hour) }`: a helper process parking its main
+  goroutine with a timer pending, which waits for nothing;
+- a sleep in a function taking a `*testscript.TestScript`: it implements a
+  script's `sleep` command, whose waiting is what the script asked for;
+- outside a loop, a goroutine or a fake, a sleep in a test that runs only
+  with credentials for a remote service (it calls a `Skip...` helper named
+  for a token, credential, tenant or account, or skips when such an
+  environment variable is unset): against a real remote API there is no
+  clock to fake, and the sleep often separates the server's own
+  timestamps.
 
 The call is resolved through the type checker, so an aliased or dot-imported
 `time` is found and a method or local function named `Sleep` is not. Calls in
@@ -114,6 +136,38 @@ for !store.Has("issue-1") {
 require.Eventually(t, func() bool { return store.Has("issue-1") }, 5*time.Second, 10*time.Millisecond)
 ```
 
+In a goroutine, bound the loop and report through a channel the test
+waits on, since `t.Fatal` must run on the test's goroutine:
+
+```go
+// Before
+go func() {
+	for !stopper.called.Load() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(stopper.release)
+}()
+
+// After
+errc := make(chan error, 1)
+go func() {
+	deadline := time.Now().Add(5 * time.Second)
+	for !stopper.called.Load() {
+		if time.Now().After(deadline) {
+			errc <- errors.New("GracefulStop never called")
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(stopper.release)
+	errc <- nil
+}()
+...
+if err := <-errc; err != nil {
+	t.Fatal(err)
+}
+```
+
 ### `wait`
 
 Wait for the goroutine itself, not for a guess at how long it takes:
@@ -135,7 +189,49 @@ cancel()
 
 When the code under test gives no signal, run the test inside
 `synctest.Test` and call `synctest.Wait()`, which returns once every
-goroutine in the bubble is blocked.
+goroutine in the bubble is blocked. When it cannot run in a bubble (a real
+database holds the lock the goroutine waits on), add a test seam: a hook
+the code calls, or a channel it signals, at the point the test waits for.
+
+```go
+// Before: hopes the DELETE is queued behind the lock after 50ms.
+go func() { delDone <- doDelete(h, id) }()
+time.Sleep(50 * time.Millisecond)
+tx.Rollback()
+
+// After: the code signals when it starts waiting for the lock.
+m.onLockWait = func() { close(waiting) }
+go func() { delDone <- doDelete(h, id) }()
+<-waiting
+tx.Rollback()
+```
+
+### `timestamp`
+
+Set the times the code compares instead of waiting for the clock to move:
+give the value its timestamp, let the test control the clock (a `now` func
+or clock field), or set a file's mtime with `os.Chtimes`. The test is then
+exact on any clock resolution.
+
+```go
+// Before: hopes a millisecond separates the two timestamps.
+Enqueue(dir, expired)
+time.Sleep(time.Millisecond)
+Enqueue(dir, QueuedNudge{Message: "fresh"})
+
+// After
+Enqueue(dir, expired)
+Enqueue(dir, QueuedNudge{Message: "fresh", Timestamp: expired.Timestamp.Add(time.Second)})
+
+// Before: sleeps past the filesystem's mtime resolution.
+time.Sleep(20 * time.Millisecond)
+touch(path)
+
+// After
+touch(path)
+later := time.Now().Add(time.Hour)
+os.Chtimes(path, later, later)
+```
 
 ### `fake-latency`
 

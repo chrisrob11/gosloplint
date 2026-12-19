@@ -39,16 +39,52 @@ func serve(reqs <-chan *request) {
 	}
 }
 
-// An options struct and an executor reusing one context on every call:
-// reported.
+// Not reported: an options struct and an executor built with the caller's
+// context hold that caller's context, not one made from nothing.
 type options struct {
-	Ctx     context.Context // want `struct-field: context.Context stored in a struct: pass ctx as the first parameter of each method that needs it instead`
+	Ctx     context.Context
 	Retries int
 }
 
 type executor struct {
-	ctx  context.Context // want `struct-field: context.Context stored in a struct`
-	done func()          // a func field not named for cancelling
+	ctx  context.Context
+	done func() // a func field not named for cancelling
 }
 
-var _ = []any{worker{}, causeWorker{}, funcCancel{}, queue, serve, options{}, executor{}}
+// Not reported: one run of a gate decision, built per call with the
+// caller's context, as http.Request carries its own.
+type TargetCheck struct {
+	ctx  context.Context
+	tool string
+}
+
+func gate(ctx context.Context, tool string) error {
+	c := &TargetCheck{ctx: ctx, tool: tool}
+	return c.ctx.Err()
+}
+
+// Not reported: a queued work item carries its submitter's context in a
+// mutex-guarded slice, not a channel, so the worker can honour its
+// cancellation.
+type SupplementInput struct {
+	ctx  context.Context
+	text string
+}
+
+type supplements struct{ pending []*SupplementInput }
+
+func (s *supplements) add(ctx context.Context, text string) {
+	s.pending = append(s.pending, &SupplementInput{ctx: ctx, text: text})
+}
+
+// Not reported: a component's own lifetime, set by Start from the context
+// main passes, bounds its background queues.
+type Tracker struct {
+	ctx   context.Context
+	queue []string
+}
+
+// Start runs the tracker until ctx ends.
+func (t *Tracker) Start(ctx context.Context) { t.ctx = ctx }
+
+var _ = []any{worker{}, causeWorker{}, funcCancel{}, queue, serve, options{}, executor{}, gate, (*supplements).add}

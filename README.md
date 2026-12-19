@@ -84,7 +84,7 @@ linters:
 |---|---|
 | [cannotfail](docs/analyzers/cannotfail.md) | tests that cannot fail: assertions their literals make pass, tests and subtests with no way to fail, error values never read |
 | [comment](docs/analyzers/comment.md) | doc, field and inline comment blocks over a per-kind line limit, a long explanation in a function body above code that wants extracting, runs of comments narrating each step, and packages whose function bodies are past a comment-density ceiling; each finding says what to cut and what to keep |
-| [ctxthread](docs/analyzers/ctxthread.md) | a `context.Context` made from nothing (naming the ctx, `cmd.Context()` or `t.Context()` to use), stored in a struct, or read and set outside a small accessor or with a basic-typed key; or, configured, another capability (a transaction) opened again where one was received |
+| [ctxthread](docs/analyzers/ctxthread.md) | a `context.Context` made from nothing (naming the ctx, `cmd.Context()`, `t.Context()` or `context.WithoutCancel` to use) or kept in an exported type, or read and set outside a small accessor or with a basic-typed key; or, configured, another capability (a transaction) opened again where one was received |
 | [decodeindex](docs/analyzers/decodeindex.md) | `tup[i]` on a decoded value whose guard exits silently, so a layout change skips every value |
 | [dupl](docs/analyzers/dupl.md) | copied code within a package: statement runs of one shape, names and literal values aside, but not the lists of one function or thin wrappers of one shared helper; a copy between test files (`test`) is fixed by a table-driven test |
 | [emptyid](docs/analyzers/emptyid.md) | a guard on an empty ID that turns it into success: a nil error, a permission granted (fail open), or a call that silently does nothing |
@@ -102,7 +102,7 @@ linters:
 | [singletable](docs/analyzers/singletable.md) | a test that loops over a table of one case |
 | [steer](docs/analyzers/steer.md) | results typed `any` or an interface that hide a better type, a typed nil returned as an interface, an interface with one implementation, recursion with no depth bound, a second name for one function |
 | [testhelper](docs/analyzers/testhelper.md) | a `must*` test helper over a function of the package under test whose error cases no test asserts |
-| [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file outside synctest and bounded polls: a retry loop with no deadline, a fixed wait for a goroutine, a fake's latency, pointing to a deadline, a channel or `synctest` |
+| [testsleep](docs/analyzers/testsleep.md) | `time.Sleep` in a test file outside synctest and bounded polls: a retry loop with no deadline, a fixed wait for a goroutine, a fake's latency, a clock tick between timestamps, pointing to a deadline, a channel, `synctest` or explicit times |
 | [vocab](docs/analyzers/vocab.md) | identifiers, and with `scope` string literals and comments, that contain a banned word, or a retired word with its replacement |
 | [xtestimport](docs/analyzers/xtestimport.md) | an external test package (`package foo_test`) that does not import `foo`, the package under test |
 

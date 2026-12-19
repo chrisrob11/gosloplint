@@ -3,9 +3,12 @@ package ctxthread
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/chrisrob11/gosloplint/internal/modrel"
 )
 
 // maxHelperStmts is the most statements an accessor or setter holds: one
@@ -24,32 +27,47 @@ const (
 	basicKey
 	// exportedKey is of an exported named type declared in this package.
 	exportedKey
+	// foreignKey is of a named type another module declares: its owner
+	// documents how to set and read it.
+	foreignKey
 )
 
-// classifyKey returns key's kind, the type it was judged by, and where an
-// accessor or setter for it belongs.
-func classifyKey(pass *analysis.Pass, key ast.Expr) (keyKind, string, string) {
+// keyInfo is what classifyKey learns about a context key.
+type keyInfo struct {
+	kind keyKind
+	// typ is the type the key was judged by, as this package writes it.
+	typ string
+	// where says where an accessor or setter for the key belongs.
+	where string
+	// named is the key's named type, or nil.
+	named *types.TypeName
+}
+
+// classifyKey sorts key by its type. A key of another package of this
+// module gets its accessor beside its declaration, where every package
+// can share it; one of another module, in this package.
+func classifyKey(pass *analysis.Pass, key ast.Expr) keyInfo {
 	t := types.Unalias(pass.TypesInfo.TypeOf(key))
 	if p, ok := t.(*types.Pointer); ok {
 		t = types.Unalias(p.Elem())
 	}
-	text := types.TypeString(t, types.RelativeTo(pass.Pkg))
-	if types.IsInterface(t) {
+	k := keyInfo{kind: ownKey, typ: types.TypeString(t, types.RelativeTo(pass.Pkg)), where: "beside the key's declaration"}
+	n, ok := t.(*types.Named)
+	switch {
+	case types.IsInterface(t):
 		// A key typed any is one forwarded from a caller: its own type,
 		// not this one, decides whether it collides.
-		return ownKey, text, "beside the key's declaration"
+	case !ok || n.Obj().Pkg() == nil:
+		k.kind = basicKey
+	case n.Obj().Pkg() == pass.Pkg && n.Obj().Exported():
+		k.kind, k.named = exportedKey, n.Obj()
+	case n.Obj().Pkg() == pass.Pkg:
+	case modrel.Owns(pass, n.Obj().Pkg()):
+		k.where = "beside the key's declaration, in package " + n.Obj().Pkg().Name() + ", so every package that reads it calls one"
+	default:
+		k.kind, k.where = foreignKey, "in this package"
 	}
-	n, ok := t.(*types.Named)
-	if !ok || n.Obj().Pkg() == nil {
-		return basicKey, text, "beside the key's declaration"
-	}
-	if n.Obj().Pkg() != pass.Pkg {
-		return ownKey, text, "in this package"
-	}
-	if n.Obj().Exported() {
-		return exportedKey, text, "beside the key's declaration"
-	}
-	return ownKey, text, "beside the key's declaration"
+	return k
 }
 
 // checkValue checks call, a ctx.Value call enclosed by stack.
@@ -60,14 +78,14 @@ func checkValue(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, keys 
 		recv = types.ExprString(sel.X)
 	}
 	what := recv + ".Value(" + types.ExprString(key) + ")"
-	kind, typ, where := classifyKey(pass, key)
+	k := classifyKey(pass, key)
 	switch {
-	case kind == basicKey:
-		reportBasicKey(pass, call, key, what, typ, keys)
+	case k.kind == basicKey:
+		reportBasicKey(pass, call, key, what, k.typ, keys)
 	case !helper(pass, stack, nil):
-		report(pass, call, ValueOutsideAccessor, what+" outside an accessor spreads the key and its type assertion: add a small func "+where+" that does the read (xFromContext(ctx) (T, bool)) and call it")
-	case kind == exportedKey:
-		report(pass, call, ExportedKey, exportedKeyMsg(what, typ, "read through an accessor"))
+		report(pass, call, ValueOutsideAccessor, what+" outside an accessor spreads the key and its type assertion: add a small func "+k.where+" that does the read (xFromContext(ctx) (T, bool)) and call it")
+	case k.kind == exportedKey:
+		reportExportedKey(pass, call, k, keys)
 	}
 }
 
@@ -78,14 +96,17 @@ func checkWithValue(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, k
 	}
 	key := call.Args[1]
 	what := "context.WithValue(..., " + types.ExprString(key) + ", ...)"
-	kind, typ, where := classifyKey(pass, key)
+	k := classifyKey(pass, key)
 	switch {
-	case kind == basicKey:
-		reportBasicKey(pass, call, key, what, typ, keys)
+	case k.kind == basicKey:
+		reportBasicKey(pass, call, key, what, k.typ, keys)
+	case k.kind == foreignKey:
+		// Another module's key, set as its owner documents (an SDK's
+		// auth key): a setter around the one call would add nothing.
 	case !helper(pass, stack, pass.TypesInfo.TypeOf(call)):
-		report(pass, call, WithValueOutsideSetter, "context.WithValue outside a setter spreads the key and its value's type: add a small func "+where+" (withX(ctx, v) context.Context) and call it. A value the callee needs to do its job is a parameter, not a context value")
-	case kind == exportedKey:
-		report(pass, call, ExportedKey, exportedKeyMsg(what, typ, "written through a setter"))
+		report(pass, call, WithValueOutsideSetter, "context.WithValue outside a setter spreads the key and its value's type: add a small func "+k.where+" (withX(ctx, v) context.Context) and call it. A value the callee needs to do its job is a parameter, not a context value")
+	case k.kind == exportedKey:
+		reportExportedKey(pass, call, k, keys)
 	}
 }
 
@@ -175,29 +196,62 @@ func existingKeyType(pass *analysis.Pass) string {
 	return ""
 }
 
-func exportedKeyMsg(what, typ, how string) string {
-	return what + " is " + how + ", but the key type " + typ + " is exported, so any package can read or overwrite the value around it: unexport the key type and keep the accessor and setter as the only way in"
+// reportExportedKey reports an exported key type used in an accessor or
+// setter, once per type: at its declaration when this package's non-test
+// files hold it, else at call. The fix, unexporting it, is to the type.
+func reportExportedKey(pass *analysis.Pass, call *ast.CallExpr, k keyInfo, seen map[types.Object]bool) {
+	if seen[k.named] {
+		return
+	}
+	seen[k.named] = true
+	pos := call.Pos()
+	if !strings.HasSuffix(pass.Fset.File(k.named.Pos()).Name(), "_test.go") {
+		pos = k.named.Pos()
+	}
+	pass.Report(analysis.Diagnostic{Pos: pos, Category: ExportedKey, Message: ExportedKey + ": " + k.typ +
+		" is an exported context key type, so any package can read or overwrite the value its accessor and setter guard: unexport the key type and keep the accessor and setter as the only way in"})
 }
 
-// helper reports whether the innermost function in stack is a small
-// FuncDecl with results: an accessor or, given ctxType (context.Context),
-// a setter, whose results include a context or a request.
+// helper reports whether the innermost function in stack is small and
+// shaped as an accessor or, given ctxType (context.Context), a setter. An
+// accessor is a func declaration with results, or whose whole body is one
+// statement (if v, ok := ctx.Value(k).(T); ok { use(v) }), or a function
+// literal with results bound to a local name. A setter is a func
+// declaration whose results include a context or a request.
 func helper(pass *analysis.Pass, stack []ast.Node, ctxType types.Type) bool {
 	i := innermostFunc(stack)
 	if i < 0 {
 		return false
 	}
+	if lit, ok := stack[i].(*ast.FuncLit); ok {
+		return ctxType == nil && lit.Type.Results != nil && countStmts(lit.Body) <= maxHelperStmts && boundToName(stack[i-1], lit)
+	}
 	decl, ok := stack[i].(*ast.FuncDecl)
-	if !ok || decl.Body == nil || decl.Type.Results == nil || countStmts(decl.Body) > maxHelperStmts {
+	if !ok || decl.Body == nil || countStmts(decl.Body) > maxHelperStmts {
 		return false
 	}
 	if ctxType == nil {
-		return true
+		return decl.Type.Results != nil || len(decl.Body.List) == 1
+	}
+	if decl.Type.Results == nil {
+		return false
 	}
 	for _, field := range decl.Type.Results.List {
 		if t := pass.TypesInfo.TypeOf(field.Type); implements(t, ctxType) || isRequest(t) {
 			return true
 		}
+	}
+	return false
+}
+
+// boundToName reports whether lit is assigned to a variable by parent, as
+// `fromCtx := func(ctx context.Context) T { ... }` is.
+func boundToName(parent ast.Node, lit *ast.FuncLit) bool {
+	switch p := parent.(type) {
+	case *ast.AssignStmt:
+		return slices.Contains(p.Rhs, ast.Expr(lit))
+	case *ast.ValueSpec:
+		return slices.Contains(p.Values, ast.Expr(lit))
 	}
 	return false
 }

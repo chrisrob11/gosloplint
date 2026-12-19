@@ -9,28 +9,28 @@
 // Reported, in non-test files of non-main packages, skipping generated files,
 // each under the check (the finding's category) whose fix fits it:
 //   - a call to context.Background or context.TODO: background-in-scope
-//     when a context (or an *http.Request) is already in scope,
-//     background-nil-fallback for `if ctx == nil { ctx = ... }`,
-//     background-wrapper for a function F that only calls FContext with
-//     one (unless F is marked Deprecated:), background-cobra inside a
-//     function with a *cobra.Command parameter, background-test inside one
-//     with a testing.TB, background-init in init, background-global in a
+//     when a context (or an *http.Request) is already in scope, leading
+//     with context.WithoutCancel when the work outlives the call,
+//     background-nil-fallback where the context in scope is nil (`if ctx
+//     == nil`, the else of `if ctx != nil`), background-wrapper for a
+//     function F that only calls FContext with one (unless F is marked
+//     Deprecated:), background-cobra inside a function with a
+//     *cobra.Command parameter, background-test inside one with a
+//     testing.TB, background-init in init, background-global in a
 //     package-level variable, and background otherwise;
 //   - each use of a package-level variable initialised by one of them:
 //     background-global;
-//   - a struct field of type context.Context, embedded or named:
-//     struct-field. Not reported when the struct also holds a cancel func,
-//     so it owns the context's lifetime, or is sent on a channel, a work
-//     item carrying its context as http.Request does;
+//   - a named context.Context field of an exported type that the package
+//     fills with a context made from nothing: struct-field. A
+//     struct holding a caller's context (per call, request or connection,
+//     a work item, a lifetime set by Start) is not reported, nor one that
+//     also holds a cancel func or is sent on a channel;
 //   - context.WithValue and ctx.Value with a key of a built-in or unnamed
 //     type: basic-key;
-//   - ctx.Value outside an accessor (a small func that returns what it
-//     reads): value-outside-accessor; context.WithValue outside a setter (a
-//     small func that returns a context or a request):
-//     withvalue-outside-setter. In an accessor or setter, a key of an
-//     exported type declared in this package is exported-key; one of an
-//     unexported type, or of another package's type, is not reported: that
-//     is the shape the context package documents.
+//   - ctx.Value outside a small accessor: value-outside-accessor;
+//     context.WithValue outside a small setter: withvalue-outside-setter.
+//     In either, a key of an exported type of this package is exported-key,
+//     once per type.
 //
 // Package main and tests are where a context legitimately starts, so they
 // are skipped, and so are shapes where the Go is already right (Background
@@ -203,13 +203,16 @@ func run(pass *analysis.Pass, s *Settings) {
 		return
 	}
 	st := &state{
+		files:    files,
 		standins: standinVars(pass, files),
 		methods:  methodDecls(pass, files),
+		funcs:    funcDecls(pass, files),
 		keys:     map[types.Object]bool{},
 	}
 	st.sentinels = sentinels(pass, files, st.standins)
 	names := structNames(pass, files)
 	sent := sentOnChannels(pass)
+	made := madeFromNothing(pass, files, st.standins)
 	kinds := []ast.Node{(*ast.StructType)(nil), (*ast.CallExpr)(nil), (*ast.Ident)(nil)}
 	inspector.New(files).WithStack(kinds, func(n ast.Node, push bool, stack []ast.Node) bool {
 		if !push {
@@ -217,7 +220,7 @@ func run(pass *analysis.Pass, s *Settings) {
 		}
 		switch x := n.(type) {
 		case *ast.StructType:
-			checkStruct(pass, x, names[x], sent, st.methods)
+			checkStruct(pass, x, names[x], sent, st.methods, made)
 		case *ast.CallExpr:
 			checkCall(pass, x, stack, st)
 		case *ast.Ident:
@@ -231,6 +234,10 @@ func run(pass *analysis.Pass, s *Settings) {
 
 // state is what one pass learns about the package before it reports.
 type state struct {
+	// files are the package's files ctxthread checks.
+	files []*ast.File
+	// funcs are the package's function and method declarations.
+	funcs map[*types.Func]*ast.FuncDecl
 	// standins are the package-level variables initialised by
 	// context.Background or context.TODO; sentinels are those of them only
 	// ever compared, never used as a context.

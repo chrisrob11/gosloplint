@@ -46,7 +46,7 @@ func idle(d time.Duration) { time.Sleep(d) }
 
 // Reported: a test in the same file that starts no bubble.
 func TestOutsideTheBubble(t *testing.T) {
-	time.Sleep(time.Millisecond) // want `time.Sleep waits a fixed time`
+	time.Sleep(50 * time.Millisecond) // want `time.Sleep waits a fixed time`
 }
 
 var _ = []any{advance, clock{}.suspend, idle}
