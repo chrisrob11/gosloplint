@@ -127,14 +127,18 @@ func checksFailure(pass *analysis.Pass, body *ast.BlockStmt, fn *types.Func) boo
 	return found
 }
 
-// expectsError reports whether bin is err == nil, or compares err != nil
-// with a value such as tc.wantErr.
+// expectsError reports whether bin is err == nil, compares err != nil with a
+// value such as tc.wantErr, or compares err with an error (err !=
+// ErrInvalidKey, err == tc.want).
 func expectsError(pass *analysis.Pass, bin *ast.BinaryExpr, isErr func(ast.Expr) bool) bool {
 	if bin.Op != token.EQL && bin.Op != token.NEQ {
 		return false
 	}
 	for _, pair := range [2][2]ast.Expr{{bin.X, bin.Y}, {bin.Y, bin.X}} {
 		if bin.Op == token.EQL && isErr(pair[0]) && pass.TypesInfo.Types[pair[1]].IsNil() {
+			return true
+		}
+		if t := pass.TypesInfo.Types[pair[1]]; isErr(pair[0]) && !t.IsNil() && t.Type != nil && types.Implements(t.Type, errorType) {
 			return true
 		}
 		inner, ok := ast.Unparen(pair[0]).(*ast.BinaryExpr)
@@ -226,6 +230,9 @@ func ownErrorCall(pass *analysis.Pass, body *ast.BlockStmt) *types.Func {
 func inTestFile(pass *analysis.Pass, fn *types.Func) bool {
 	return fn.Pkg() == pass.Pkg && strings.HasSuffix(pass.Fset.Position(fn.Pos()).Filename, "_test.go")
 }
+
+// errorType is the universe's error interface.
+var errorType = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 
 func returnsError(results *types.Tuple) bool {
 	errType := types.Universe.Lookup("error").Type()

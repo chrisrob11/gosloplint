@@ -57,3 +57,13 @@ func CyclePaths(s string) ([]string, error) { return []string{s}, nil }
 
 // NewGrant fails only when the system's random source does.
 func NewGrant() (*Doc, error) { return &Doc{}, nil }
+
+// ErrBadKey is the error Seal returns.
+var ErrBadKey = errors.New("bad key")
+
+func Seal(key string) (*Doc, error) {
+	if key == "" {
+		return nil, ErrBadKey
+	}
+	return &Doc{Body: key}, nil
+}

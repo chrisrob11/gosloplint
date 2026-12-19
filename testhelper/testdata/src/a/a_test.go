@@ -374,3 +374,19 @@ var _ = []any{mustParse, mustKey, MustVal, mustMk, h.mustY, mustRng, mustMixed, 
 	mustJSON, mustParseURL, mustRead, mustConf, mustCount, mustFind, mustGolden, mustCall,
 	mustAssert, mustBuild, openDB, commust, mustGet, mustGetFrom, mustOther, mustLogged, mustShared, mustSub,
 	mustSpec, mustDecode, mustLoad, mustSchema, mustCyclePaths, mustGrant}
+
+// Not reported: a test compares Seal's error with the one it expects, as
+// multica's secretbox test does.
+func mustSeal(t *testing.T) *Doc {
+	d, err := Seal("k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestSealRejectsABadKey(t *testing.T) {
+	if _, err := Seal(""); err != ErrBadKey {
+		t.Fatalf("err = %v", err)
+	}
+}
