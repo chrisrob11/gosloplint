@@ -175,112 +175,99 @@ func source(call *ast.CallExpr) string {
 }
 
 // classifier reports whether fd is a named helper on an error, the fix for
-// a text no sentinel carries: isConnRefused(err) bool, syntaxHint(err)
-// string, chartRefusal(err) (string, bool). Its body is declarations, ifs
-// with no else that return, at most two calls (what it does on a match)
-// and a final return; four statements at most, or each if tests the text
-// (a match, a value defined from one, or the error against nil).
+// a text no sentinel carries: isConnRefused(err) bool, Classify(err) Reason,
+// explain(err) error. It takes an error, or a slice of them, returns more
+// than a number (a status its caller decides on), and only decides: more
+// than two in three of its branches ask what the error is, it loops over
+// nothing else, starts and defers nothing, and makes two calls at most for
+// their effect.
 func (c checker) classifier(fd *ast.FuncDecl) bool {
 	info := c.pass.TypesInfo
-	if fd.Body == nil || !helperResults(info, fd.Type.Results) {
+	if fd.Body == nil || fd.Type.Results.NumFields() == 0 {
 		return false
 	}
-	hasErr := false
+	if b, ok := info.TypeOf(fd.Type.Results.List[0].Type).(*types.Basic); ok && b.Info()&types.IsNumeric != 0 {
+		return false
+	}
+	given := map[*types.Var]bool{}
+	define := func(lhs, rhs ast.Expr) {
+		if v, ok := info.Defs[identOf(lhs)].(*types.Var); ok && c.reads(rhs, given) {
+			given[v] = true
+		}
+	}
 	for _, p := range fd.Type.Params.List {
-		hasErr = hasErr || types.Identical(info.TypeOf(p.Type), types.Universe.Lookup("error").Type())
+		t := info.TypeOf(p.Type)
+		if s, ok := t.Underlying().(*types.Slice); ok {
+			t = s.Elem()
+		}
+		if !types.Implements(t, errorType) {
+			continue
+		}
+		for _, id := range p.Names {
+			if v, ok := info.Defs[id].(*types.Var); ok {
+				given[v] = true
+			}
+		}
 	}
-	body := fd.Body.List
-	if !hasErr || len(body) == 0 {
+	if len(given) == 0 {
 		return false
 	}
-	if _, ok := body[len(body)-1].(*ast.ReturnStmt); !ok {
-		return false
+	decides, effects, asks, other := true, 0, 0, 0
+	branch := func(cond ast.Expr) {
+		if c.reads(cond, given) {
+			asks++
+		} else {
+			other++
+		}
 	}
-	calls, matched := 0, map[*types.Var]bool{}
-	for _, s := range body[:len(body)-1] {
-		switch s := s.(type) {
-		case *ast.DeclStmt:
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.GoStmt, *ast.DeferStmt, *ast.SendStmt, *ast.SelectStmt, *ast.ForStmt, *ast.FuncLit:
+			decides = false
+		case *ast.RangeStmt:
+			decides = decides && c.reads(n.X, given)
+			define(n.Value, n.X)
 		case *ast.ExprStmt:
-			if calls++; calls > 2 {
-				return false
-			}
+			effects++
 		case *ast.AssignStmt:
-			if s.Tok != token.DEFINE {
-				return false
-			}
-			if len(s.Lhs) == len(s.Rhs) {
-				for i, l := range s.Lhs {
-					if v, ok := info.Defs[identOf(l)].(*types.Var); ok && c.readsText(s.Rhs[i], matched) {
-						matched[v] = true
-					}
-				}
+			for i, l := range n.Lhs {
+				define(l, n.Rhs[min(i, len(n.Rhs)-1)])
 			}
 		case *ast.IfStmt:
-			if s.Else != nil || lastReturn(s.Body) == nil {
-				return false
+			if as, ok := n.Init.(*ast.AssignStmt); ok {
+				for i, l := range as.Lhs {
+					define(l, as.Rhs[min(i, len(as.Rhs)-1)])
+				}
 			}
-			if len(body) > 4 && !c.readsText(s.Cond, matched) && !nilCheck(info, s.Cond) {
-				return false
+			branch(n.Cond)
+		case *ast.SwitchStmt:
+			if n.Tag != nil {
+				branch(n.Tag)
+				break
 			}
-		default:
-			return false
+			for _, cl := range n.Body.List {
+				for _, e := range cl.(*ast.CaseClause).List {
+					branch(e)
+				}
+			}
 		}
-	}
-	return true
+		return decides
+	})
+	return decides && effects <= 2 && (other == 0 || asks > 2*other)
 }
 
-// helperResults reports whether results are a helper's on an error: a
-// bool, a string, or a value and a bool.
-func helperResults(info *types.Info, results *ast.FieldList) bool {
-	if results == nil {
-		return false
-	}
-	var ts []types.Type
-	for _, f := range results.List {
-		for range max(1, len(f.Names)) {
-			ts = append(ts, info.TypeOf(f.Type))
-		}
-	}
-	is := func(t types.Type, k types.BasicKind) bool { return t != nil && types.Identical(t, types.Typ[k]) }
-	switch len(ts) {
-	case 1:
-		return is(ts[0], types.Bool) || is(ts[0], types.String)
-	case 2:
-		return is(ts[1], types.Bool)
-	}
-	return false
-}
-
-// readsText reports whether e holds an error's text, or a local in matched,
-// one defined from one.
-func (c checker) readsText(e ast.Expr, matched map[*types.Var]bool) bool {
+// reads reports whether e reads a variable of given: the errors a helper is
+// given, and what it defined from them.
+func (c checker) reads(e ast.Expr, given map[*types.Var]bool) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
-		if x, ok := n.(ast.Expr); ok && !found {
-			v, _ := c.pass.TypesInfo.Uses[identOf(x)].(*types.Var)
-			found = c.text(x) != nil || v != nil && matched[v]
+		if id, ok := n.(*ast.Ident); ok {
+			v, _ := c.pass.TypesInfo.Uses[id].(*types.Var)
+			found = found || v != nil && given[v]
 		}
 		return !found
 	})
 	return found
-}
-
-// nilCheck reports whether cond compares an error with nil.
-func nilCheck(info *types.Info, cond ast.Expr) bool {
-	b, ok := ast.Unparen(cond).(*ast.BinaryExpr)
-	if !ok || b.Op != token.EQL && b.Op != token.NEQ {
-		return false
-	}
-	isErr := func(e ast.Expr) bool {
-		t := info.TypeOf(e)
-		return t != nil && types.Identical(t, types.Universe.Lookup("error").Type())
-	}
-	return isErr(b.X) && isNil(info, b.Y) || isErr(b.Y) && isNil(info, b.X)
-}
-
-func isNil(info *types.Info, e ast.Expr) bool {
-	_, ok := info.Uses[identOf(e)].(*types.Nil)
-	return ok
 }
 
 // identOf is e as an identifier, or nil.

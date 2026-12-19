@@ -31,7 +31,11 @@ this order:
      message and a text looked for inside one need three words: "not
      found" and "already exists" are in the messages of many producers,
      so they name none. errtext exports each package's sentinels as an
-     analysis fact, so this covers your dependencies.
+     analysis fact, so this covers your dependencies. A sentinel the
+     matching branch itself returns is never named (`if
+     strings.Contains(err.Error(), "not found") { return
+     ErrMessageNotFound }`): the branch turns another producer's wording
+     into that sentinel, so the error it tests is not that sentinel yet.
    - **one error type or sentinel carries it**, in the package or one it
      imports: an error type whose `Error` method spells it (pflag's
      `ValueRequiredError`, "flag needs an argument: --%s"; match it with
@@ -64,7 +68,19 @@ this order:
    matches, a text of four letters or more that is whole words of a
    format with verbs it builds counts too: `"exceeds"` and `"limit"` of
    `fmt.Errorf("archive exceeds %d MiB limit", n)`, an error no sentinel
-   can be. A producer in this module comes before the standard library:
+   can be. Three things must hold before a finding says this module builds
+   the text, as a sentinel nobody returns never matches:
+   - the error was not last set by a call into another module, unless that
+     call runs this module's code (an interface method, a function taking a
+     func, `Execute`, `Wait` or `Do`);
+   - a text of one or two words ("not found", "string") is many producers'
+     words, so it counts only when every function the error may come from
+     (the call that set it, or for a parameter each caller's) builds it,
+     when the whole text is compared, when it is a code, or when it is the
+     whole message of a sentinel here and not a stock phrase;
+   - the branch does not return a sentinel of the same words.
+
+   A producer in this module comes before the standard library:
    the package's own "workspace %d out of range" is what a match of "out
    of range" reads, not `strconv.ErrRange`.
 3. **An AWS error code**: the package imports an AWS SDK v2 service client
@@ -106,10 +122,17 @@ this order:
 6. **Nothing carries it**: the check `errtext:fragile`. Another program's
    wording (a database server, a CLI's output, a browser) or a package's
    that has no sentinel cannot be matched any other way, but each copy of
-   the match repeats the guess. Put the match in one named helper and call
-   that everywhere. When the text is in fact built in this module (a short
-   text such as "not found" is not traced), declare a sentinel there
-   instead.
+   the match repeats the guess. First look at the producer's error type: an
+   API client's often has a code or status that says the same, and
+   `errors.As` reaches it. Otherwise put the match in one named helper and
+   call that everywhere. When the text is in fact built in this module (a
+   short text such as "not found" is traced only through this package's own
+   functions), declare a sentinel there instead. Two texts name the type to
+   match, though a subprocess prints them too: `exit status 1` is
+   `*exec.ExitError` with `ExitCode() == 1` (a search for the text also
+   finds "exit status 128"), and `no such host` is `*net.DNSError` with
+   `IsNotFound`. `errors.As` finds either only where the producer wraps the
+   cause with `%w`.
 
 The standard library texts, each matched whole (case aside):
 
@@ -149,10 +172,11 @@ Not reported:
   o.Err.Error()`, when neither is a package-level sentinel's: merging or
   deduplicating two errors by their text names no error to match with
   `errors.Is`;
-- a regexp that pulls pieces out of the text, `FindAll...` or
-  `Find...Submatch...` (`verifyDirRe.FindAllStringSubmatch(err.Error(),
-  -1)` for the paths a tool reports): it reads data from the message, it
-  does not decide which error it is;
+- a regexp that pulls pieces out of the text or finds where they lie,
+  `FindAll...`, `Find...Submatch...` or `Find...Index`
+  (`verifyDirRe.FindAllStringSubmatch(err.Error(), -1)` for the paths a
+  tool reports): it reads data from the message, it does not decide which
+  error it is;
 - anything inside an `Error() string` or `String() string` method, which
   builds a value's text and may read a wrapped error's;
 - an `Error` method that is not `func() string` on an `error`;
@@ -164,14 +188,15 @@ Not reported:
   statement gives the same answer (an `if` that returns `R` too, or, when
   `R` is a bool, a `return`). Locals holding `err.Error()` may sit in
   between;
-- a fragile match inside a named helper: a function with an `error`
-  parameter whose result is a `bool`, a `string` (a hint built from the
-  text) or a value and a `bool` (`func chartRefusal(err error) (string,
-  bool)`), whose body is declarations, `if`s with no `else` that end in a
-  `return`, at most two calls (what it does on a match) and a final
-  `return`; and that is four statements at most, or whose every `if`
-  tests the text (a match of it, a value defined from one, or the error
-  against `nil`), its whole body the match. The helper is the fix, so a
+- a fragile match inside a named helper: a function that takes an `error`
+  (or a slice of them), returns an answer, and does nothing but decide. The
+  answer is a `bool`, a string, a named reason, an error that explains the
+  first, or a value and a `bool`; a bare number is a status its caller
+  decides on, and does not count. Deciding is when more than two in three of
+  its branches ask what the error is (its text, `errors.Is` or `As`, `nil`,
+  or another helper given it), it loops over nothing but the errors it is
+  given, has no `go`, `defer`, `select` or func literal, and makes at most
+  two calls for their effect. The helper is the fix, so a
   module with one helper and many callers has no finding, and one with
   the match pasted at each site has one per site. A text an error carries
   is still reported there: the helper should call `errors.Is`;
@@ -351,10 +376,16 @@ exported sentinel of another package declares too. `errors.Is` against one
 never matches the other, so a caller that checks the one it imports misses
 the error the other package returns. It is reported at each such
 declaration, naming the others: an unexported copy should return or wrap
-the exported one; of two exported ones, keep the one in the package the
-other already imports (`storage.ErrNotFound`, which `tsdb/record`
-imports), which the importer can return with no new import, or either
-when neither imports the other. Two unexported sentinels
+the exported one, unless the exported one's package imports its own, which
+would be an import cycle: then export this one for that package to return.
+Of two exported ones, keep the one in the package the other already
+imports, directly or not. When neither imports the other, having one return
+the other's would tie two siblings together: declare it once in a package
+both already import, up to three of which the finding names
+(`internal/tmux` for `crew` and `dog`), or in a new one. A stock phrase
+that names no subject ("not found", "already exists") may be two
+conditions: if it is, the fix is to have each message name its own. Two
+unexported sentinels
 with one message are not reported: no caller outside their packages can
 match either, so only the text repeats. For a generic message, four words
 or fewer ("invalid size", "not found"), two more cases are not reported:
@@ -364,11 +395,12 @@ or fewer ("invalid size", "not found"), two more cases are not reported:
   matches the exported one with `errors.Is` imports the unexported one's
   package. Each says the same short thing on its own;
 - two exported sentinels of public packages (no `internal` element in
-  either path) that no package matches together with `errors.Is`:
-  `storage.ErrNotFound` and `tsdb/record.ErrNotFound` of one library each
-  say the same short thing as their own package's API, and merging them
-  breaks their callers for no gain. Once one package matches both, its
-  callers mix them, and they are reported.
+  either path) that no package matches together with `errors.Is`, or whose
+  message is a stock phrase: `storage.ErrNotFound` (no such series) and
+  `tsdb/record.ErrNotFound` (no checkpoint) of one library each say "not
+  found" as their own package's API, and merging them breaks their callers
+  for no gain. With a message that says more, once one package matches
+  both, its callers mix them, and they are reported.
 
 Exported sentinels of one message in `internal` packages are reported
 whoever matches them: one module owns them all, and a caller that holds

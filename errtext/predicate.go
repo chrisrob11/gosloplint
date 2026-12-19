@@ -3,6 +3,7 @@ package errtext
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -140,12 +141,20 @@ func (c *checker) readPath(call *ast.CallExpr) bool {
 // as origin describes, or nil.
 func (c *checker) originFunc(call *ast.CallExpr) *types.Func {
 	v := varOf(c.pass.TypesInfo, call.Fun.(*ast.SelectorExpr).X)
-	if v == nil || c.fn == nil || c.fn.Body == nil {
+	if c.fn == nil || c.fn.Body == nil {
+		return nil
+	}
+	return c.lastSet(v, c.fn.Body, call.Pos())
+}
+
+// lastSet is the function whose call last set v in body before pos, or nil.
+func (c *checker) lastSet(v *types.Var, body *ast.BlockStmt, pos token.Pos) *types.Func {
+	if v == nil {
 		return nil
 	}
 	var last *types.Func
-	ast.Inspect(c.fn.Body, func(n ast.Node) bool {
-		if n == nil || n.Pos() >= call.Pos() {
+	ast.Inspect(body, func(n ast.Node) bool {
+		if n == nil || n.Pos() >= pos {
 			return false
 		}
 		as, ok := n.(*ast.AssignStmt)

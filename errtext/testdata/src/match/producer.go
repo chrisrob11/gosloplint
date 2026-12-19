@@ -137,3 +137,5 @@ func reason(err error) string {
 	}
 	return "connection failed"
 }
+
+func extractAll() string { return reason(extract(3)) }

@@ -18,8 +18,9 @@
 //     the fact Builder), another call returning an error given it as a
 //     constant (plainError("budget_exhausted")) or an Error method, here
 //     or in a package of the module; in the package itself, whole words of
-//     a format with verbs count: the fix is at the producer, a sentinel or
-//     error type matched with errors.Is or errors.As;
+//     a format with verbs count. A text of one or two words, or an error
+//     from another module, needs proof (see ownWording). The fix is at the
+//     producer, a sentinel or error type;
 //   - the package imports the AWS SDK and the text is a CamelCase error
 //     code: smithy.APIError carries it, matched with errors.As and
 //     ErrorCode;
@@ -38,23 +39,20 @@
 // is looked for in a message, which says nothing of which error it is), a
 // comparison with "", which asks whether there is text, two errors' texts
 // compared with each other, a regexp that pulls submatches out of the
-// text (data, not a decision on which error it is), a match inside an
-// Error or String method, which builds a value's text, a match that is a
-// fallback to errors.Is or errors.As on the same error (in one || chain
-// with it, or right after an if on it that returns), a fragile match
-// inside such a helper (a func with an error parameter and a bool, string
-// or value-and-bool result, whose body is four statements at most or
-// nothing but the match), a fragile match against constants of the
-// package alone (its own wording, declared once), test files and
-// generated files.
+// text or their place in it (data, not a decision on which error it is), a
+// match inside an Error or String method, which builds a value's text, a
+// match that is a fallback to errors.Is or errors.As on the same error (in
+// one || chain with it, or right after an if on it that returns), a fragile
+// match inside such a helper (see classifier), a fragile match against
+// constants of the package alone (its own wording, declared once), test
+// files and generated files.
 //
 // Its second check, dup, is a message declared as a package-level sentinel
 // (errors.New or fmt.Errorf of a constant) in two packages: errors.Is
 // against one never matches the other. Of a generic message, four words or
 // fewer, an unexported sentinel is not a dup of one its errors never meet,
 // nor are two exported ones of public packages that no package matches
-// together.
-// Two packages that do not import each other never meet in an analysis
+// together. Two packages that do not import each other never meet in an analysis
 // pass, so `gosloplint errtext ./...` reports it, never the Analyzer.
 package errtext
 
@@ -142,6 +140,9 @@ type checker struct {
 	// the error's (strings.Contains, Index, a prefix or suffix), not for
 	// the whole of it.
 	partial bool
+	// returned are the package-level error variables the branch the match
+	// reported guards returns, by name as the file writes them.
+	returned map[string]bool
 }
 
 func (c *checker) visit(n ast.Node) bool {
@@ -219,10 +220,11 @@ func (c *checker) call(call *ast.CallExpr) {
 
 // extracts reports whether the regexp func or method name pulls pieces out
 // of the text (FindAllString, FindStringSubmatch) rather than asking
-// whether it matches: a path out of a tool's output is data, not a guess
-// at which error it is.
+// whether it matches, or where they lie in it (FindStringIndex, to cut the
+// text there): a path out of a tool's output is data, not a guess at which
+// error it is.
 func extracts(name string) bool {
-	return strings.HasPrefix(name, "FindAll") || strings.Contains(name, "Submatch")
+	return strings.HasPrefix(name, "FindAll") || strings.Contains(name, "Submatch") || strings.Contains(name, "Index")
 }
 
 // fixedRegexp reports whether fun, a method value re.M, has a receiver
@@ -241,8 +243,9 @@ func (c checker) fixedRegexp(fun ast.Expr) bool {
 const (
 	translate = "translate the producer's error once into a sentinel or typed error, and match it with errors.Is or errors.As"
 	atBuilder = " builds this text: declare a sentinel or error type there, return it (wrapped with %w), and match it with errors.Is or errors.As"
-	toHelper  = "no sentinel or error type carries this text, so each match is a guess at wording that may change: " +
-		"put the match in one named helper, such as func isConnRefused(err error) bool, and call that everywhere " +
+	toHelper  = "no sentinel or error type in sight carries this text, so each match is a guess at wording that may change: " +
+		"if the producer's error type has a code or status that says the same, match that with errors.As; else put the match in one " +
+		"named helper, such as func isConnRefused(err error) bool, and call that everywhere " +
 		"(if this module builds the error, declare a sentinel where it does instead)"
 )
 
@@ -261,6 +264,7 @@ func (c *checker) report(pos token.Pos, e ast.Expr, others []ast.Expr, how strin
 	src := source(c.text(e))
 	c.partial = strings.HasPrefix(how, "matched by strings.") && !strings.HasSuffix(how, "EqualFold") &&
 		!strings.HasSuffix(how, "Compare")
+	c.returned = c.returnedBy(pos)
 	fix, fragile := c.fix(c.text(e), src, others)
 	if fragile && (c.helper != nil && c.helper.Pos() <= pos && pos < c.helper.End() || c.namedConstants(others)) {
 		return
@@ -338,7 +342,8 @@ func (c *checker) fix(call *ast.CallExpr, src string, others []ast.Expr) (string
 			if std && c.partial && strings.Contains(Normalize(t), "eof") && !c.readPath(call) {
 				continue
 			}
-			if name, match := c.alternative(t, c.qual, std); name != "" {
+			_, own := c.ownWording(call, t)
+			if name, match := c.alternative(t, c.qual, std, own); name != "" && !c.returned[name] {
 				verb := "carries"
 				if strings.Contains(name, " or ") {
 					verb = "carry"
@@ -352,11 +357,17 @@ func (c *checker) fix(call *ast.CallExpr, src string, others []ast.Expr) (string
 		return msg, false
 	}
 	for _, t := range texts {
+		if c.foreign(c.originFunc(call)) {
+			break
+		}
 		if msg := c.carriedBy(src, t, c.qual); msg != "" {
 			return msg, false
 		}
 	}
 	for _, t := range texts {
+		if own, _ := c.ownWording(call, t); !own || c.translates(t) {
+			continue
+		}
 		if where := c.builder(t); where != "" {
 			return where + atBuilder, false
 		}
@@ -373,6 +384,11 @@ func (c *checker) fix(call *ast.CallExpr, src string, others []ast.Expr) (string
 	}
 	if msg := carried(true); msg != "" {
 		return msg, false
+	}
+	for _, t := range texts {
+		if msg := typedText(src, t); msg != "" {
+			return msg, true
+		}
 	}
 	return toHelper, true
 }

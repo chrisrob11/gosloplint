@@ -2,12 +2,16 @@ package errtext
 
 import (
 	"go/ast"
+	"go/constant"
+	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // stdTexts are texts the standard library's errors carry that no
@@ -84,15 +88,14 @@ func newEnv(pass *analysis.Pass) *env {
 }
 
 // alternative is, for text, the errors that carry it and the match to
-// write, its %s the error matched, named as qual names packages; "", ""
-// when none does. With std unset: a sentinel of the package, then of an
-// import outside the standard library with this message, then the one
-// whose message holds text (with minWords in both). With std set: a
-// standard library sentinel whose whole message text is (or its message
-// past its "pkg: " prefix, for a text past minWords), then stdTexts.
-// "out of range" is not strconv.ErrRange, "value out of range".
-func (e *env) alternative(text string, qual func(*types.Package) string, std bool) (string, string) {
-	if names := e.carrier(text); !std && len(names) > 0 {
+// write, its %s the error matched; "", "" when none does. With std unset: a
+// sentinel of the package that own allows, then of an import outside the
+// standard library with this message, then the one whose message holds
+// text. With std set: a standard library sentinel whose whole message text
+// is, its "pkg: " prefix aside for a text past minWords, then stdTexts.
+func (e *env) alternative(text string, qual func(*types.Package) string, std bool, own func(string) bool) (string, string) {
+	names := slices.DeleteFunc(e.carrier(text), func(name string) bool { return !own(name) })
+	if !std && len(names) > 0 {
 		return strings.Join(names, " or "), "errors.Is(%s, " + names[0] + ")"
 	}
 	norm := Normalize(text)
@@ -138,7 +141,7 @@ func (e *env) carrier(text string) []string {
 		return nil
 	}
 	if names := e.own[text]; len(names) > 0 {
-		return names
+		return slices.Clone(names)
 	}
 	if len(text) < minText {
 		return nil
@@ -192,6 +195,266 @@ func (e *env) builder(text string) string {
 		return ""
 	}
 	return "package " + path
+}
+
+// typedText is the fix for a text an error type of the standard library
+// stands behind but a subprocess prints too, so the match stays fragile:
+// "no such host" and "exit status 1", which is also part of "exit status
+// 128". "" for any other.
+func typedText(src, text string) string {
+	norm, match := Normalize(text), ""
+	if code, ok := strings.CutPrefix(norm, "exit status "); ok {
+		if _, err := strconv.Atoi(code); err == nil {
+			match = "var ee *exec.ExitError; errors.As(" + src + ", &ee) && ee.ExitCode() == " + code
+		}
+	} else if norm == "no such host" {
+		match = "var de *net.DNSError; errors.As(" + src + ", &de) && de.IsNotFound"
+	}
+	if match == "" {
+		return ""
+	}
+	return "an error type carries this: match it with " + match + ", and where its producer wraps the cause, have it wrap with %w, which errors.As needs"
+}
+
+// generic are texts of two words that many producers' errors are made of:
+// the package's sentinel of the same message is one of many that say it.
+var generic = []string{"not found", "already exists", "permission denied", "access denied", "not supported", "not allowed",
+	"timed out", "bad request", "invalid argument", "invalid input", "invalid request"}
+
+// ownWording reports whether text, matched in the error call reads, can be
+// wording of this module: not when another module's function returned the
+// error. A text under minWords is the words of many producers ("not found",
+// "string"): it is the package's own only when it is the error's whole
+// text, a code (budget_exhausted), or the whole message of one of the
+// package's sentinels and not a generic one; or when each function the
+// error may come from builds it. sentinel reports whether the error may be
+// the package's sentinel of a name.
+func (c *checker) ownWording(call *ast.CallExpr, text string) (own bool, sentinel func(string) bool) {
+	none := func(string) bool { return false }
+	if c.foreign(c.originFunc(call)) {
+		return false, none
+	}
+	norm := Normalize(text)
+	if n := words(text); n >= minWords || !c.partial || n == 1 && strings.ContainsAny(fold(text), "_-./") ||
+		n > 1 && len(c.own[norm]) > 0 && !slices.Contains(generic, norm) {
+		return true, func(string) bool { return true }
+	}
+	from := c.origins(call)
+	if len(from) == 0 {
+		return false, none
+	}
+	names := map[string]bool{}
+	own = true
+	for _, fn := range from {
+		in := built{text: fold(text), seen: map[*types.Func]bool{}, sentinels: map[string]bool{}}
+		c.buildsIn(fn, &in)
+		own = own && (in.words || len(in.sentinels) > 0)
+		maps.Copy(names, in.sentinels)
+	}
+	return own, func(name string) bool { return own && names[name] }
+}
+
+// built is what buildsIn finds of text in the functions it has seen: whether
+// one builds an error with it, and the sentinels holding it they use.
+type built struct {
+	text      string
+	seen      map[*types.Func]bool
+	words     bool
+	sentinels map[string]bool
+}
+
+// origins is the functions whose calls last set the error call reads: one
+// for a local, and for a parameter one for each call of its function in
+// the package. nil when one of them is unknown.
+func (c *checker) origins(call *ast.CallExpr) []*types.Func {
+	if fn := c.originFunc(call); fn != nil {
+		return []*types.Func{fn}
+	}
+	info := c.pass.TypesInfo
+	v := varOf(info, call.Fun.(*ast.SelectorExpr).X)
+	if v == nil || c.fn == nil {
+		return nil
+	}
+	self, ok := info.Defs[c.fn.Name].(*types.Func)
+	if !ok {
+		return nil
+	}
+	at := -1
+	for i := range self.Signature().Params().Len() {
+		if self.Signature().Params().At(i) == v {
+			at = i
+		}
+	}
+	if at < 0 {
+		return nil
+	}
+	var out []*types.Func
+	known := true
+	for _, f := range c.pass.Files {
+		for _, d := range f.Decls {
+			ast.Inspect(d, func(n ast.Node) bool {
+				cl, ok := n.(*ast.CallExpr)
+				if !ok || len(cl.Args) <= at {
+					return known
+				}
+				if fn, ok := typeutil.Callee(info, cl).(*types.Func); !ok || fn != self {
+					return known
+				}
+				var from *types.Func
+				if inner, ok := ast.Unparen(cl.Args[at]).(*ast.CallExpr); ok {
+					from, _ = typeutil.Callee(info, inner).(*types.Func)
+				} else if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+					from = c.lastSet(varOf(info, cl.Args[at]), fd.Body, cl.Pos())
+				}
+				known = known && from != nil
+				out = append(out, from)
+				return known
+			})
+		}
+	}
+	if !known {
+		return nil
+	}
+	return out
+}
+
+// buildsIn adds to in what fn, of the package, and the functions of it that
+// fn calls do with in's text.
+func (c *checker) buildsIn(fn *types.Func, in *built) {
+	if fn == nil || fn.Pkg() != c.pass.Pkg || in.seen[fn] {
+		return
+	}
+	in.seen[fn] = true
+	info := c.pass.TypesInfo
+	d := c.declOf(fn)
+	if d == nil || d.Body == nil {
+		return
+	}
+	ast.Inspect(d.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			v, ok := info.Uses[n].(*types.Var)
+			if !ok || v.Parent() != c.pass.Pkg.Scope() {
+				break
+			}
+			for msg, names := range c.own {
+				if slices.Contains(names, v.Name()) && wordOf(msg, in.text) {
+					in.sentinels[v.Name()] = true
+				}
+			}
+		case *ast.CallExpr:
+			callee, ok := typeutil.Callee(info, n).(*types.Func)
+			if !ok {
+				break
+			}
+			if returnsAnError(callee.Signature()) {
+				for _, a := range n.Args {
+					if tv := info.Types[a]; tv.Value != nil && tv.Value.Kind() == constant.String {
+						in.words = in.words || slices.ContainsFunc(pieces(constant.StringVal(tv.Value)), func(p string) bool { return wordOf(p, in.text) })
+					}
+				}
+			}
+			c.buildsIn(callee, in)
+		}
+		return true
+	})
+}
+
+// declOf is fn's declaration in the package's files, or nil.
+func (c *checker) declOf(fn *types.Func) *ast.FuncDecl {
+	for _, f := range c.pass.Files {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && c.pass.TypesInfo.Defs[fd.Name] == fn.Origin() {
+				return fd
+			}
+		}
+	}
+	return nil
+}
+
+// foreign reports whether fn, whose call returned an error, is of another
+// module and hands back its own errors: not an interface's method, which
+// this module may implement, nor one that runs this module's code (it takes
+// a func, or is an Execute, Wait or Do) and returns what that returned.
+func (c *checker) foreign(fn *types.Func) bool {
+	if fn == nil || fn.Pkg() == nil || fn.Pkg() == c.pass.Pkg || modulePath(c.pass) == "" {
+		return false
+	}
+	path, mod := fn.Pkg().Path(), modulePath(c.pass)
+	if path == mod || strings.HasPrefix(path, mod+"/") {
+		return false
+	}
+	var m Messages
+	if c.pass.ImportPackageFact(fn.Pkg(), &m) && m.Local {
+		return false
+	}
+	sig := fn.Signature()
+	if sig.Recv() != nil && types.IsInterface(sig.Recv().Type()) {
+		return false
+	}
+	for p := range sig.Params().Variables() {
+		if _, ok := p.Type().Underlying().(*types.Signature); ok {
+			return false
+		}
+	}
+	return !slices.ContainsFunc([]string{"Execute", "Wait", "Do"}, func(w string) bool { return strings.HasPrefix(fn.Name(), w) })
+}
+
+// returnedBy is the package-level error variables returned by the branch a
+// match at pos guards (the body of the if, the case, or a case of the
+// switch it decides), by name as the file writes them.
+func (c *checker) returnedBy(pos token.Pos) map[string]bool {
+	out := map[string]bool{}
+	if c.fn == nil || c.fn.Body == nil {
+		return out
+	}
+	collect := func(body []ast.Stmt) {
+		for _, s := range body {
+			ast.Inspect(s, func(n ast.Node) bool {
+				r, ok := n.(*ast.ReturnStmt)
+				if !ok {
+					return true
+				}
+				ast.Inspect(r, func(n ast.Node) bool {
+					e, ok := n.(ast.Expr)
+					if !ok {
+						return true
+					}
+					v := varOf(c.pass.TypesInfo, e)
+					if v == nil || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() || !types.Implements(v.Type(), errorType) {
+						return true
+					}
+					out[types.ExprString(e)] = true
+					return false
+				})
+				return false
+			})
+		}
+	}
+	ast.Inspect(c.fn.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.IfStmt:
+			if n.Cond.Pos() <= pos && pos < n.Cond.End() {
+				collect(n.Body.List)
+			}
+		case *ast.SwitchStmt:
+			for _, cl := range n.Body.List {
+				cc := cl.(*ast.CaseClause)
+				if n.Switch == pos || len(cc.List) > 0 && cc.List[0].Pos() <= pos && pos < cc.Colon {
+					collect(cc.Body)
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// translates reports whether the branch the match guards returns a sentinel
+// of the package whose message holds text: it turns another producer's
+// wording into that sentinel, which the error matched is not yet.
+func (c *checker) translates(text string) bool {
+	return slices.ContainsFunc(c.carrier(text), func(name string) bool { return c.returned[name] })
 }
 
 // qualifier names a package as file f refers to it: by the name it

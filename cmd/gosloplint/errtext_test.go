@@ -35,9 +35,9 @@ func errtextCmd(args ...string) (int, string, string) {
 }
 
 const (
-	dupA = `a/a.go:5:5: ErrGone has the message "record gone" of example.com/m/c.ErrGone: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own` + "\n"
+	dupA = `a/a.go:5:5: ErrGone has the message "record gone" of example.com/m/c.ErrGone: errors.Is against one never matches the other; neither package imports the other, so declare it once in a package both can import, and have each return or wrap that one` + "\n"
 	dupB = `b/b.go:5:5: errGone has the message "Record gone." of example.com/m/a.ErrGone, example.com/m/c.ErrGone: errors.Is against one never matches the other; return or wrap it (fmt.Errorf("...: %w", example.com/m/a.ErrGone)) instead of declaring a second` + "\n"
-	dupC = `c/c.go:5:5: ErrGone has the message "record gone" of example.com/m/a.ErrGone: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own` + "\n"
+	dupC = `c/c.go:5:5: ErrGone has the message "record gone" of example.com/m/a.ErrGone: errors.Is against one never matches the other; neither package imports the other, so declare it once in a package both can import, and have each return or wrap that one` + "\n"
 )
 
 func TestErrtextReportsSentinelMessagesDeclaredInTwoPackages(t *testing.T) {
@@ -63,8 +63,8 @@ func TestErrtextLeavesGenericPublicSentinelsApart(t *testing.T) {
 	write(t, "h/h.go", "package h\n\nimport \"errors\"\n\nvar ErrNotFound = errors.New(\"not found\")\n")
 	write(t, "internal/x/x.go", "package x\n\nimport \"errors\"\n\nvar ErrSessionNotFound = errors.New(\"session not found\")\n")
 	write(t, "internal/y/y.go", "package y\n\nimport \"errors\"\n\nvar ErrSessionNotFound = errors.New(\"session not found\")\n")
-	want := `internal/x/x.go:5:5: ErrSessionNotFound has the message "session not found" of example.com/m/internal/y.ErrSessionNotFound: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own` + "\n" +
-		`internal/y/y.go:5:5: ErrSessionNotFound has the message "session not found" of example.com/m/internal/x.ErrSessionNotFound: errors.Is against one never matches the other; keep one and have the other package return or wrap it instead of declaring its own` + "\n"
+	want := `internal/x/x.go:5:5: ErrSessionNotFound has the message "session not found" of example.com/m/internal/y.ErrSessionNotFound: errors.Is against one never matches the other; neither package imports the other, so declare it once in a package both can import, and have each return or wrap that one` + "\n" +
+		`internal/y/y.go:5:5: ErrSessionNotFound has the message "session not found" of example.com/m/internal/x.ErrSessionNotFound: errors.Is against one never matches the other; neither package imports the other, so declare it once in a package both can import, and have each return or wrap that one` + "\n"
 	if code, out, errOut := errtextCmd("./g", "./h", "./internal/..."); code != 1 || out != want {
 		t.Errorf("errtext ./g ./h ./internal/... = %d, %q (stderr %q), want only the internal pair:\n%s", code, out, errOut, want)
 	}
@@ -120,5 +120,57 @@ func TestErrtextNamesTheSentinelToKeep(t *testing.T) {
 		`record/record.go:9:5: ErrNotFound has the message "series not found in storage" of example.com/m/storage.ErrNotFound: errors.Is against one never matches the other; keep example.com/m/storage.ErrNotFound, whose package this one already imports, and return or wrap it here instead of declaring ErrNotFound` + "\n"
 	if code, out, errOut := errtextCmd("./..."); code != 1 || out != want {
 		t.Errorf("errtext ./... = %d, %q (stderr %q), want\n%s", code, out, errOut, want)
+	}
+}
+
+// TestErrtextNamesAHomeForSiblings: crew and dog import tmux, and neither
+// the other: one cannot return the other's sentinel without a sideways
+// import, and tmux can hold it for both. From gastown's crew and dog.
+func TestErrtextNamesAHomeForSiblings(t *testing.T) {
+	t.Chdir(t.TempDir())
+	write(t, "go.mod", "module example.com/m\n\ngo 1.22\n")
+	write(t, "internal/log/log.go", "package log\n")
+	write(t, "internal/tmux/tmux.go", "package tmux\n\nimport _ \"example.com/m/internal/log\"\n")
+	for _, name := range []string{"crew", "dog"} {
+		write(t, "internal/"+name+"/"+name+".go", "package "+name+"\n\nimport (\n\t\"errors\"\n\n\t_ \"example.com/m/internal/tmux\"\n)\n\n"+
+			"var ErrRunning = errors.New(\"session already running\")\n")
+	}
+	code, out, errOut := errtextCmd("./...")
+	want := "neither package imports the other, so declare it once in a package both already import (example.com/m/internal/tmux, example.com/m/internal/log) and have each return or wrap that one"
+	if code != 1 || strings.Count(out, want) != 2 {
+		t.Errorf("errtext ./... = %d, %q (stderr %q), want both told\n%s", code, out, errOut, want)
+	}
+}
+
+// TestErrtextNeverAsksForAnImportCycle: b imports a, so a's unexported copy
+// cannot return b's: a exports its own for b.
+func TestErrtextNeverAsksForAnImportCycle(t *testing.T) {
+	t.Chdir(t.TempDir())
+	write(t, "go.mod", "module example.com/m\n\ngo 1.22\n")
+	write(t, "a/a.go", "package a\n\nimport \"errors\"\n\nvar errGone = errors.New(\"record gone\")\n")
+	write(t, "b/b.go", "package b\n\nimport (\n\t\"errors\"\n\n\t_ \"example.com/m/a\"\n)\n\nvar ErrGone = errors.New(\"record gone\")\n")
+	code, out, errOut := errtextCmd("./...")
+	if want := "its package already imports this one, so export this one and have that package return or wrap it"; code != 1 || !strings.Contains(out, want) {
+		t.Errorf("errtext ./... = %d, %q (stderr %q), want %q", code, out, errOut, want)
+	}
+}
+
+// TestErrtextAGenericMessageMayBeTwoConditions: both sentinels say "not
+// found" and e matches both. Public ones are left apart, as merging breaks
+// callers (prometheus's storage and record); internal ones are asked whether
+// they mean one condition.
+func TestErrtextAGenericMessageMayBeTwoConditions(t *testing.T) {
+	for dir, want := range map[string]int{"": 0, "internal/": 1} {
+		t.Chdir(t.TempDir())
+		write(t, "go.mod", "module example.com/m\n\ngo 1.22\n")
+		for _, name := range []string{"series", "wal"} {
+			write(t, dir+name+"/"+name+".go", "package "+name+"\n\nimport \"errors\"\n\nvar ErrNotFound = errors.New(\"not found\")\n")
+		}
+		write(t, dir+"e/e.go", "package e\n\nimport (\n\t\"errors\"\n\n\t\"example.com/m/"+dir+"series\"\n\t\"example.com/m/"+dir+"wal\"\n)\n\n"+
+			"func Gone(err error) bool { return errors.Is(err, series.ErrNotFound) || errors.Is(err, wal.ErrNotFound) }\n")
+		code, out, errOut := errtextCmd("./...")
+		if code != want || strings.Count(out, "the message does not say of what: if both mean one condition, neither package imports the other") != 2*want {
+			t.Errorf("in %q: errtext ./... = %d, %q (stderr %q), want %d", dir, code, out, errOut, want)
+		}
 	}
 }

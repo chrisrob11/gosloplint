@@ -29,7 +29,7 @@ var _ = profiles.Validate
 // profiles', and %v wraps nothing: no errors.Is would find these.
 func other(err error) int {
 	switch {
-	case strings.Contains(err.Error(), "cannot contain"): // want `no sentinel or error type carries this text`
+	case strings.Contains(err.Error(), "cannot contain"): // want `no sentinel or error type in sight carries this text`
 		return 1
 	case strings.Contains(err.Error(), "store ended too early"): // want `package example.com/profiles builds this text`
 		return 2
