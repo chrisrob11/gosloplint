@@ -23,7 +23,7 @@ const (
 	scenarioBubble = "when only Go's clock judges it, run the test inside synctest.Test, where the sleep is instant and exact"
 	secondMsg      = Timestamp + ": a time.Sleep of just over a second only lets a clock of one-second resolution (a file's mtime, " +
 		"a DATETIME column, Unix seconds) tick between two steps, so the test spends a second each run: set the times the code " +
-		"compares explicitly (a timestamp field, a now func the test controls, os.Chtimes for a file)"
+		"compares explicitly (a timestamp field, a now func the test controls, os.Chtimes for a file); " + ownStamp
 	startStopMsg = Wait + ": time.Sleep between Start and Stop only gives the background work a moment to run, and the test checks " +
 		"nothing of it: drop the sleep (Stop right after Start must be safe too), or wait on a signal the work gives (a first frame, " +
 		"a channel) and assert on it"
@@ -34,11 +34,17 @@ const (
 var deadlineWords = []string{"ttl", "timeout", "deadline", "expir", "lease"}
 
 // namesDeadline reports whether the sleep's duration names a deadline,
-// a TTL or a lease (ttl + 1500*time.Millisecond).
-func namesDeadline(call *ast.CallExpr) bool {
+// a TTL or a lease (ttl + 1500*time.Millisecond). A timeout another package
+// declares (testutil.ApplyTimeout) is the longest a wait for something may
+// take, not one this test set to run out.
+func namesDeadline(pass *analysis.Pass, call *ast.CallExpr) bool {
 	found := false
 	ast.Inspect(call.Args[0], func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok {
+			obj := pass.TypesInfo.Uses[id]
+			if obj == nil || obj.Pkg() != nil && obj.Pkg() != pass.Pkg && obj.Parent() == obj.Pkg().Scope() {
+				return true
+			}
 			for _, word := range camel.Words(id.Name) {
 				found = found || slices.ContainsFunc(deadlineWords, func(w string) bool {
 					return strings.HasPrefix(strings.ToLower(word), w)
@@ -139,21 +145,48 @@ func joined(fn ast.Node, lastGo, sleep token.Pos) bool {
 // clock: "DATETIME is second-granular", "persisted at second resolution".
 var secondWords = regexp.MustCompile(`(?i)resolution|granular|mtime|timestamp|creation time`)
 
+// waitWords say, in a comment on a sleep, that it waits for something.
+var waitWords = regexp.MustCompile(`(?i)\bwait(s|ing)? (for|until)\b`)
+
+// saysItWaits reports whether a comment on the sleep's line or above it says
+// that it waits for something to happen ("wait for the config to apply").
+func saysItWaits(pass *analysis.Pass, file *ast.File, call *ast.CallExpr) bool {
+	return commentedWith(pass, file, call.Pos(), waitWords)
+}
+
+// commentedWith reports whether a comment on the line of pos, or ending on
+// the line above it, matches re.
+func commentedWith(pass *analysis.Pass, file *ast.File, pos token.Pos, re *regexp.Regexp) bool {
+	line := func(p token.Pos) int { return pass.Fset.Position(p).Line }
+	at := line(pos)
+	return slices.ContainsFunc(file.Comments, func(cg *ast.CommentGroup) bool {
+		return (line(cg.Pos()) == at || line(cg.End()) == at-1) && re.MatchString(cg.Text())
+	})
+}
+
 // letsSecondTick reports whether the sleep, a constant of just over one
 // second (1.5 at most), waits for a clock of one-second resolution: a
-// comment on its line or above it says so, or the statements around it make
-// an older and a newer value. Any other sleep of a second waits for
+// comment on its line or above it says so, on it or on another sleep as long
+// in the test, or the statements around it make an older and a newer value.
+// Any other sleep of a second waits for
 // something, such as a port let go or an entry to expire.
 func letsSecondTick(pass *analysis.Pass, file *ast.File, stack []ast.Node, call *ast.CallExpr) bool {
 	d, ok := constantDuration(pass.TypesInfo, call.Args[0])
 	if !ok || d <= time.Second || d > 1500*time.Millisecond {
 		return false
 	}
-	line := func(p token.Pos) int { return pass.Fset.Position(p).Line }
-	for _, cg := range file.Comments {
-		if at := line(call.Pos()); (line(cg.Pos()) == at || line(cg.End()) == at-1) && secondWords.MatchString(cg.Text()) {
-			return true
-		}
+	said := false
+	if top := topFunc(stack); top != nil {
+		ast.Inspect(top, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok && !said && isSleep(pass.TypesInfo, c) {
+				same, _ := constantDuration(pass.TypesInfo, c.Args[0])
+				said = same == d && commentedWith(pass, file, c.Pos(), secondWords)
+			}
+			return !said
+		})
+	}
+	if said {
+		return true
 	}
 	list, i := neighbours(stack)
 	return i > 0 && i+1 < len(list) && assigns(list[i-1], "old") && assigns(list[i+1], "new")

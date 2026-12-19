@@ -10,7 +10,7 @@ import (
 )
 
 func TestAnalyzer(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), testsleep.Analyzer, "a", "dialsout")
+	analysistest.Run(t, analysistest.TestData(), testsleep.Analyzer, "a", "dialsout", "barrier/integration")
 }
 
 // TestGoVersion checks that a module on Go 1.23 is not told to use

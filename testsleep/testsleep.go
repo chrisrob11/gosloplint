@@ -17,8 +17,9 @@
 //     (a func taking an *http.Request or http.ResponseWriter), where a fake
 //     simulates latency. Every test that uses the fake then waits in real
 //     time; run the test in synctest or make the delay a field, or block on
-//     the request's context or a channel the test closes. A method of a
-//     test harness (a type holding a *testing.T) is not a fake;
+//     the request's context or a channel the test closes. So is a hook, a
+//     func literal the test hands to the code under test. A method of a
+//     test harness (a type holding or taking a *testing.T) is not a fake;
 //   - timestamp: a constant sleep of at most 10ms in straight-line code,
 //     which only lets the clock tick: set the times compared explicitly;
 //   - window: a sleep before a check that passes while nothing has happened
@@ -27,7 +28,8 @@
 //   - any other time.Sleep (the core case, with no category); for one that
 //     ends the test, wait for what it lets end, or delete it.
 //
-// synctest is offered only where the file's Go version has it (1.25) and
+// synctest is offered only where the file's Go version has it (1.25), it is
+// no integration test and
 // neither the test nor the test helpers it calls use a real socket, process
 // or database, and always with its precondition: everything the test calls
 // stays in memory. In a package whose own code dials out or runs a process,
@@ -42,6 +44,8 @@
 //   - a sleep in a polling loop with a deadline (time.Now, a timer's
 //     channel, a context's Done), a hand-written require.Eventually, or in a
 //     counted loop that checks a condition and leaves;
+//   - the pace of a load loop in a goroutine, which what it calls ends, and
+//     of a slow reader (for sc.Scan()); a sleep for a time the server gave;
 //   - a sleep in a fake for a duration read from a field, a parameter or a
 //     local of the test around it: the delay is already a setting;
 //   - a sleep over a window the test measures (start := time.Now() before it,
@@ -126,21 +130,36 @@ const (
 		"When the state it waits for is internal (a lock taken, a query queued), add a test seam: a hook or channel the code signals at that point"
 	windowMsg = Window + ": the check after this time.Sleep passes while nothing has happened, so polling it would pass at once, and on a slow " +
 		"machine it passes whatever the code does. When the count must stay where it is, send a later event through the same path, wait for " +
-		"that one with a deadline, then check%s; when it must come down to this value, poll it with a deadline"
+		"that one with a deadline, then check%s; with no later event to send, wait until the code has got as far as it can (a hook, a count " +
+		"of its waiters or of its tries), then check; when it must come down to this value, poll it with a deadline"
+	delayMsg = "time.Sleep in a goroutine puts %[1]s off by a fixed time, so on a loaded machine it comes before the code under test waits for it, " +
+		"or long after: call %[1]s from a point that code reaches mid-wait (a hook, or the first call a fake of its dependency gets), or, when the code must " +
+		"also cope with it having come first, before the call; with neither at hand, and only the end of a context to cause, give the code " +
+		"context.WithTimeout(ctx, d)%[2]s"
 	tickMsg = Timestamp + ": a time.Sleep of a few milliseconds only lets the clock tick between two steps, so the test depends on the " +
 		"clock's resolution (coarse on Windows and in some filesystems' mtimes): set the times the code compares explicitly " +
-		"(a timestamp field, a now func the test controls, os.Chtimes for a file), also for a TTL that must run out; " +
-		"if it waits for something to happen, wait on that instead"
+		"(a timestamp field, a now func the test controls, os.Chtimes for a file), also for a TTL that must run out; " + ownStamp +
+		"; if it waits for something to happen, wait on that instead"
 	fakeMsg = FakeLatency + ": time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: " +
-		"when the fake only has to hold, block on %s; when the delay is the scenario, make it a field or parameter only the tests " +
-		"that need it set, as short as they can bear%s"
+		"when it holds calls so that they overlap, count them in and block each on a channel closed once as many as the test expects " +
+		"are in, or a deadline has passed%s; when it only has to hang, block on %s; when the delay is the scenario, %s%s"
 	holdMsg = FakeLatency + ": this handler sleeps against a client's timeout: when the client is meant to give up, read the body " +
 		"(io.Copy(io.Discard, r.Body); the server sees a hang-up only after that) and block on r.Context().Done(), which returns " +
-		"as soon as the client hangs up; when the client is meant to outlast the sleep, keep the reply and shorten the timeout " +
-		"both are set from; synctest cannot help either, as it does not advance time past a goroutine blocked on a real socket"
+		"as soon as the client hangs up; when the client is meant to outlast the sleep, keep the reply and " + nameDelay +
+		"; synctest cannot help either, as it does not advance time past a goroutine blocked on a real socket"
 	lastMsg = "time.Sleep is the last statement of the test, and nothing after it checks what happened meanwhile. If it lets something " +
 		"end before the test returns (a goroutine that logs to t, a child process, a writer in a directory the test removes), " +
 		"wait for that itself (the code's Stop, a channel, wg.Wait, cmd.Wait); if not, delete it"
+)
+
+// Clauses several messages share.
+const (
+	ownStamp = "when the code stamps its own times and takes none, loop until time.Now(), cut to the precision it keeps, is after the last " +
+		"one, or set that one back in the store it is kept in"
+	nameDelay = "name the delay in the test beside the timeout it is measured against and set one from the other (delay := timeout / 4), " +
+		"as short as the test can bear"
+	setDelay = "make it a field or parameter only the tests that need it set, as short as they can bear"
+	slowPeer = "; when it slows a consumer so that work queues up, block its first call on a channel until the test has sent all the queue can take"
 )
 
 // What bubble offers beside each message's own fix: the test inside
@@ -206,7 +225,7 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		return
 	}
 	loop := loopAround(info, stack)
-	if loop == bounded {
+	if loop == bounded || pacesLoad(info, stack) {
 		return
 	}
 	if loop == unbounded {
@@ -217,7 +236,7 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Poll, Message: msg})
 		return
 	}
-	if fake, ok := fakeOf(info, stack); ok {
+	if fake, ok := fakeOf(pass, stack); ok {
 		handler := strings.Contains(fake, "r.Context()")
 		switch {
 		case handler && outlastsTimeout(call):
@@ -226,11 +245,14 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		case handler && testOfTimeout(stack):
 			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: holdMsg})
 		default:
-			offer := ""
+			offer, slow, delay := "", "", setDelay
 			if !handler { // a handler usually sits behind a real socket
-				offer = bubble(pass, stack, fakeBubble)
+				offer, slow = bubble(pass, stack, fakeBubble), slowPeer
 			}
-			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: fmt.Sprintf(fakeMsg, fake, offer)})
+			if ownHandler(stack) {
+				delay = nameDelay
+			}
+			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: fmt.Sprintf(fakeMsg, slow, fake, delay, offer)})
 		}
 		return
 	}
@@ -244,8 +266,13 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Message: lastMsg})
 		return
 	}
-	if namesDeadline(call) {
-		if !mayBubble(pass, stack) && setsTheCode(info, stack, call) {
+	if what := delayedCall(stack); what != "" {
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Message: fmt.Sprintf(delayMsg, what, bubble(pass, stack, waitBubble))})
+		return
+	}
+	file := stack[0].(*ast.File)
+	if namesDeadline(pass, call) && !saysItWaits(pass, file, call) {
+		if servedDelay(info, stack, call) || !mayBubble(pass, stack) && setsTheCode(info, stack, call) {
 			return
 		}
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: fmt.Sprintf(scenarioMsg, bubble(pass, stack, scenarioBubble))})
@@ -272,7 +299,7 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 	case clockTick(info, stack, call):
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Timestamp, Message: tickMsg})
 		return
-	case !inGoroutine(stack) && letsSecondTick(pass, stack[0].(*ast.File), stack, call):
+	case !inGoroutine(stack) && letsSecondTick(pass, file, stack, call):
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Timestamp, Message: secondMsg})
 		return
 	}
@@ -294,24 +321,22 @@ func blocksForever(stack []ast.Node) bool {
 }
 
 // inGoroutine reports whether the innermost function holding the sleep is
-// a function literal started with go.
+// a function literal started with go, or by an errgroup's Go.
 func inGoroutine(stack []ast.Node) bool {
 	for i := len(stack) - 1; i >= 2; i-- {
 		switch stack[i].(type) {
 		case *ast.FuncDecl:
 			return false
 		case *ast.FuncLit:
-			call, ok := stack[i-1].(*ast.CallExpr)
-			_, isGo := stack[i-2].(*ast.GoStmt)
-			return ok && call.Fun == stack[i] && isGo
+			return startedFunc(stack, i)
 		}
 	}
 	return false
 }
 
 // delayIsSet reports whether the sleep waits for a time its tests choose:
-// its duration reads a struct field, a parameter, or a local a function
-// literal captures from the test around it, directly or through the locals
+// its duration reads a struct field, a parameter, or a local or constant a
+// function literal captures from the test around it, directly or through the locals
 // it is computed from. That is already the setting the message would ask
 // for.
 func delayIsSet(info *types.Info, stack []ast.Node, call *ast.CallExpr) bool {
@@ -336,6 +361,9 @@ func readsSetting(info *types.Info, top *ast.FuncDecl, inner ast.Node, e ast.Exp
 			s := info.Selections[x]
 			found = s != nil && s.Kind() == types.FieldVal
 		case *ast.Ident:
+			if c, ok := info.Uses[x].(*types.Const); ok && top.Pos() < c.Pos() && c.Pos() < inner.Pos() {
+				found = true // a constant the test around it names
+			}
 			v, ok := info.Uses[x].(*types.Var)
 			if !ok || v.IsField() || seen[v] || v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
 				return true
@@ -570,8 +598,12 @@ func startedGoroutine(stack []ast.Node, sleep token.Pos) bool {
 	}
 	lastGo := token.NoPos
 	ast.Inspect(fn, func(n ast.Node) bool {
-		if g, ok := n.(*ast.GoStmt); ok && g.Pos() < sleep {
-			lastGo = g.Pos()
+		if n == nil || n.Pos() >= sleep {
+			return false
+		}
+		call, isCall := n.(*ast.CallExpr)
+		if _, isGo := n.(*ast.GoStmt); isGo || isCall && startsGo(call) {
+			lastGo = n.Pos()
 		}
 		_, lit := n.(*ast.FuncLit)
 		return !lit || n == fn
@@ -737,7 +769,7 @@ func waitsOn(info *types.Info, loop *ast.ForStmt) bool {
 	}
 	for _, st := range loop.Body.List {
 		ifs, ok := st.(*ast.IfStmt)
-		if !ok || ifs.Else != nil || len(ifs.Body.List) != 1 || !callsAny(info, ifs.Cond) {
+		if !ok || ifs.Else != nil || len(ifs.Body.List) != 1 || !callsAny(info, ifs.Cond) && (loop.Cond != nil || !testsRead(info, loop, ifs.Cond)) {
 			continue
 		}
 		switch b := ifs.Body.List[0].(type) {
@@ -750,6 +782,21 @@ func waitsOn(info *types.Info, loop *ast.ForStmt) bool {
 		}
 	}
 	return false
+}
+
+// testsRead reports whether cond compares a value the body of loop declares, a
+// count it has just read (if n > 0 { return }), not an error or a flag.
+func testsRead(info *types.Info, loop *ast.ForStmt, cond ast.Expr) bool {
+	bin, ok := ast.Unparen(cond).(*ast.BinaryExpr)
+	if !ok || info.Types[bin.Y].IsNil() {
+		return false
+	}
+	id, ok := ast.Unparen(bin.X).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	obj := info.Uses[id]
+	return obj != nil && loop.Body.Pos() < obj.Pos() && obj.Pos() < loop.Body.End()
 }
 
 // leaves reports whether body can leave its loop early: a break or a
@@ -820,18 +867,24 @@ func isClockRead(info *types.Info, call *ast.CallExpr) bool {
 }
 
 // fakeOf reports whether the sleep sits in a fake: a method (not a suite's
-// Test or Setup method) or a func taking an *http.Request or
-// http.ResponseWriter. It returns what the fake should block on instead.
-func fakeOf(info *types.Info, stack []ast.Node) (string, bool) {
+// Test or Setup method, nor one given a *testing.T), a func taking an
+// *http.Request or http.ResponseWriter, or a hook the test hands to the code
+// under test. It returns what the fake should block on instead.
+func fakeOf(pass *analysis.Pass, stack []ast.Node) (string, bool) {
+	info := pass.TypesInfo
 	const (
 		handler = "a channel the test closes, or r.Context().Done() once the body is read"
 		method  = "a channel the test closes (or ctx.Done() when it is given a context)"
 	)
+	inner := innermostFunc(stack)
 	for i := len(stack) - 1; i >= 0; i-- {
 		switch n := stack[i].(type) {
 		case *ast.FuncLit:
 			if takesHTTP(info, n.Type) {
 				return handler, true
+			}
+			if n == inner && !takesTesting(info, n.Type) && handedToCode(pass, stack, i) {
+				return "a channel the test closes", true
 			}
 			if fakeHandler(info, stack, i, n) {
 				return "ctx.Done() or a channel the test closes", true
@@ -840,7 +893,7 @@ func fakeOf(info *types.Info, stack []ast.Node) (string, bool) {
 			if takesHTTP(info, n.Type) {
 				return handler, true
 			}
-			if n.Recv != nil && !isSuiteMethod(n.Name.Name) && !isHarness(info, n) {
+			if n.Recv != nil && !isSuiteMethod(n.Name.Name) && !isHarness(info, n) && !takesTesting(info, n.Type) {
 				return method, true
 			}
 			return "", false
