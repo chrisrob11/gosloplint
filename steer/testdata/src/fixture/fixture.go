@@ -190,7 +190,7 @@ type memStore struct{}
 
 func (*memStore) Get() int { return 0 }
 
-func NewStore() Store { return &memStore{} } // want `sole-implementation: NewStore returns the interface Store, which only \*memStore implements in this package: export the unexported memStore as MemStore and return \*MemStore, and declare the interface`
+func NewStore() Store { return &memStore{} } // want `sole-implementation: NewStore returns the interface Store, which only \*memStore implements in this package: export the unexported memStore as Store in place of the interface Store and return \*Store, writing \*Store where code names Store, and declare the interface`
 
 func NewShape() Shape { return Square{} } // want `returns-one-concrete: NewShape .* return Square\.`
 

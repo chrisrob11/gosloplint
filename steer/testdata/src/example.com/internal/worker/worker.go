@@ -9,7 +9,7 @@ type worker struct{}
 func (*worker) Run() {}
 
 // NewWorker's one implementation takes the interface's name.
-func NewWorker() Worker { return &worker{} } // want `sole-implementation: NewWorker returns the interface Worker, which only \*worker implements in this package: export the unexported worker as Worker in place of the interface Worker and return \*Worker, and declare the interface where a caller accepts it`
+func NewWorker() Worker { return &worker{} } // want `sole-implementation: NewWorker returns the interface Worker, which only \*worker implements in this package: export the unexported worker as Worker in place of the interface Worker and return \*Worker, writing \*Worker where code names Worker, and declare the interface where a caller accepts it`
 
 type pool struct{ w Worker }
 

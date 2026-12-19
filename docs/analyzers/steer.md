@@ -16,7 +16,9 @@ Reported:
   When `nil` comes only beside `false` (`return "", nil, false`), the fix
   named is the value type itself, its zero value beside `false`; an
   exported function hiding an unexported type that way is left alone, as
-  callers could not name it. An interface method returning `any` is
+  callers could not name it. When the concrete type is declared inside the
+  function, no signature can name it, so the fix says to move it to package
+  level first. An interface method returning `any` is
   reported by what the package's implementations return there: when each
   returns the same one concrete type, the fix named is that type; when
   each returns its own, and no slice, array or map of the package holds
@@ -39,9 +41,18 @@ Reported:
 - `returns-any-shape`: such a result built as a map under constant keys
   (`map[string]any{"id": id, "kind": "user"}`, or a map filled by
   `m["name"] = name`), or a slice of such maps, outside test files. The
-  keys are a struct's fields. A map with an `apiVersion` key and a
-  constant `kind` is a Kubernetes object: the fix named is the kind's
-  typed struct from `k8s.io/api`. Not reported when the map is what an API
+  keys are a struct's fields. The message says what the struct must keep of
+  the map: a key not set on every path needs a pointer field with
+  `omitempty`, and one set to `nil` a pointer without it. A map with an
+  `apiVersion` key and a constant `kind` is a Kubernetes object: in a module
+  that imports `k8s.io/` packages, the fix named is the kind's typed struct
+  from `k8s.io/api`. Not reported when one path sets a key to `nil` and
+  another leaves it out, since a reader may tell the null from the missing
+  key and no one struct field does; when a value is a func (a table looked
+  up by name); when the map is a JSON Schema (`"type": "string"` beside
+  `description`, `enum`, `properties`, ...), an open vocabulary; or when the
+  result is a declared name for a JSON object (`type object =
+  map[string]any`). Nor when the map is what an API
   takes: the builder is exported, no code of its package outside the tests
   calls it, and the package's exported API holds that map type (an
   exported field such as `Event.Payload map[string]any`, a parameter of
@@ -49,9 +60,10 @@ Reported:
   map[string]any)`); a call, directly or through the local it is assigned
   to, passes it where that map type is the parameter, or puts it in place
   of a parameter of that type (`node = merged`, in a walker of generic
-  maps); or it reaches a TOML or YAML
-  encoder, where json tags mean nothing and a struct's field names become
-  the keys.
+  maps); a caller keeps it in a local and returns, stores or sends that as
+  the same map type; or it reaches a TOML or YAML encoder, a template
+  (`{{.title}}`) or a Redis call, where json tags mean nothing and a
+  struct's field names become the keys.
 - `returns-any-pairs`: a `[]any` of constant string keys and values,
   slog's `...any` arguments (`[]any{"id", id}`, `append(args, "n", n)`).
 - `returns-interface`: an unexported interface (or one of package `main`)
@@ -62,7 +74,15 @@ Reported:
   signatures; it is reported once, at its name.
 - `returns-one-concrete`: an interface result, other than the standard
   library's, where every `return` returns the same concrete type, so the
-  interface hides nothing.
+  interface hides nothing. Where one returns `nil` beside an error, the
+  message says what that becomes: the zero value of a struct, or a nil
+  pointer, which is not nil once passed on as the interface. Not reported
+  when a caller in the package returns the result on as the interface with
+  the error unread, where that typed nil would be made; when the concrete
+  type is a decorator, a struct with one field of the interface
+  (`&countingReader{Reader: r}`); or when the function is a switch picking
+  an implementation, another case of which refuses its kind
+  (`case "bitbucket": return nil, errNotImplemented`).
 - `sole-implementation`: a `New*` function returning an interface its own
   package declares that exactly one package-level type implements, with no
   other implementation seen. It takes the place of `returns-one-concrete`
@@ -73,8 +93,12 @@ Reported:
   takes it (`Scheduler.Schedule(j Job)`, so `NewJob` adapts a func to it as
   `http.HandlerFunc` does), or, in a package other modules can import (no
   `internal` element in its path, not `main`), another exported function
-  returns it or a field holds it. Its importers program against the
-  interface, and returning the struct breaks them.
+  returns it or a field holds it; an exported `...Config`, `...Options`,
+  `...Deps` or `...Params` struct has an exported field of it, where a
+  caller puts its own; or a method of an interface in another package of the
+  module takes or returns it (`UnitOfWork.Remotes() domain.Remotes`), which
+  fakes of that interface implement. Its importers program against the interface, and returning the struct breaks
+  them.
 - `typed-nil`: a `return` handing a local variable declared with no value
   (`var e *MyErr`) to an interface result, when no statement on every path
   to it sets the variable. Where the variable is still nil, the interface
@@ -93,7 +117,11 @@ Reported:
 - `alias`: any other function whose whole body is such a call to another
   function of the same package, or a method's to another method of the same
   receiver. When the wrapper is exported and the callee is not, the fix
-  named is to rename the callee to the wrapper's name; not reported when
+  depends on who uses each: delete the wrapper when no other package of the
+  module names it and none outside can import it (an `internal` path or
+  `main`); keep whichever of the two names says what it does when other
+  functions here call the callee; else rename the callee to the wrapper's
+  name. Not reported when
   the callee has more than two other callers in the package, tests
   included: it is the package's own word for the thing, and the export its
   API name.
@@ -201,7 +229,10 @@ Not reported, because it is idiomatic Go:
   implement;
 - a signature something else fixes: a method an interface names, this
   package's or one it can see through its imports (`heap.Interface.Pop()
-  any`), or `MarshalYAML`; a method of the name and signature of such an
+  any`), or `MarshalYAML`; a method of a generic interface, in any package
+  it can see, whose every method the receiver has with the same number of
+  parameters and results, and `any` where the interface says `any`
+  (`Mutation[In]`'s `Resolve(ctx, In) (any, error)`); a method of the name and signature of such an
   interface's method on a type with at least half its methods (a stub of a
   wide interface used through a narrower one); a function used as a value
   (passed as a callback, stored in a field); a func literal passed, stored,
@@ -228,6 +259,11 @@ arguments is an adapter, not a second name. Not reported:
 - a method calling a package function, a field's method (`c.w.flush(err)`),
   another value's, a method promoted from an embedded field, or a method
   expression;
+- two exported questions of policy, of no parameters and returning one
+  `bool`, the wrapper named `Can...`, `May...`, `Should...` or `Needs...`
+  (`CanRemoveAll` calling `CanFactoryReset`): they share today's answer, not
+  their meaning. An `Is...` or `Has...` asks a fact, and one fact needs one
+  name;
 - a method with the name and signature of a method of a named interface the
   package can see (its own and its imports', transitively): the interface
   needs the method to exist. A generic interface's method matches on name
@@ -262,6 +298,22 @@ func (s *Server) WebTransportServer() any { return s.wt }
 
 // After
 func (s *Server) WebTransportServer() *webtransport.Server { return s.wt }
+```
+
+`returns-any`, a type declared inside the function: move it to package
+level, then return it.
+
+```go
+// Before
+func (s *Session) history() any {
+	type entry struct{ Role, Text string }
+	return []entry{...}
+}
+
+// After
+type historyEntry struct{ Role, Text string }
+
+func (s *Session) history() []historyEntry
 ```
 
 `returns-any`, the parameter handed back: make the function generic, so a
@@ -373,8 +425,11 @@ args := []any{issue.Title, issue.EstimatedMinutes}
 ### `returns-any-shape`
 
 Declare the struct the keys describe, a field for each key, and return
-it; where it is encoded as JSON, give it json tags (`omitempty` for a key
-set only sometimes). Callers and the compiler see its fields; a typo in a
+it; where it is encoded as JSON, give it json tags. A key set only on some
+paths is a pointer field with `omitempty`, so a reader still sees it
+missing rather than zero (a plain field with `omitempty` will do where zero
+is never sent, as below); a key that can be null is a pointer without
+`omitempty`. Callers and the compiler see its fields; a typo in a
 key becomes a build error.
 
 ```go
@@ -486,15 +541,22 @@ func newRedisRateLimiter(c *redis.Client, window time.Duration) *redisRateLimite
 }
 ```
 
+Where the function returns `nil` beside an error, a struct result returns its
+zero value there, and a pointer result stays `nil`: read the error before
+passing the pointer on as the interface, as a nil `*T` in an interface is not
+nil.
+
 ### `sole-implementation`
 
 Return the struct from the constructor, and declare
 the interface where a caller accepts it, once there is a second
 implementation. When the struct is unexported, export it first: an
 exported function returning an unexported type leaves callers unable to
-name what they hold. When its exported name is the interface's, the
-message names it in the interface's place: the struct takes the name, and
-the interface moves to where a caller accepts it. When another
+name what they hold. When its exported name is the interface's, or the
+constructor is `New` and the interface's name, the message names it in the
+interface's place: the struct takes the name, code that named the
+interface writes a pointer to it, and the interface moves to where a
+caller accepts it. When another
 declaration has the name, the message names `Default<Name>`.
 
 ```go
@@ -503,8 +565,8 @@ type AuditLogger interface{ Log(ctx context.Context, e Event) error }
 
 func NewAuditLogger(q *db.Queries) AuditLogger { return &dbAuditLogger{q: q} }
 
-// After: dbAuditLogger exported as DBAuditLogger.
-func NewAuditLogger(q *db.Queries) *DBAuditLogger { return &DBAuditLogger{q: q} }
+// After: dbAuditLogger is now the exported AuditLogger.
+func NewAuditLogger(q *db.Queries) *AuditLogger { return &AuditLogger{q: q} }
 ```
 
 ### `typed-nil`
@@ -578,8 +640,9 @@ func ResolveUncached(name string) (Addr, error) { ... }
 Call the original and delete the second name; two names for one
 function are two things to keep in step. When the wrapper is exported and
 the original is not, callers in other packages cannot call the original:
-rename it to the exported name and delete the wrapper, as for
-`twin-wrapper`.
+keep one exported name, the original's own or the wrapper's, whichever says
+what it does, and delete the other. When nothing outside the package uses
+the wrapper, delete it and call the original.
 
 ```go
 // Before

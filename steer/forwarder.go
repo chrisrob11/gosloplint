@@ -22,6 +22,11 @@ const (
 		"a second name for one function is two things to keep in step"
 	msgAliasExport = "%s only calls the unexported %s, of the same signature, with its own parameters: " +
 		"rename %s to %s and delete the wrapper; a second name for one function is two things to keep in step"
+	msgAliasUnused = "%s only calls the unexported %s, of the same signature, with its own parameters, and no other package of the module " +
+		"names %s: delete it and call %s; a second name for one function is two things to keep in step"
+	msgAliasOwnName = "%s only calls the unexported %s, of the same signature, with its own parameters, and %s has other callers here: " +
+		"keep the one name that says what it does, either by exporting %s under its own name or by renaming it to %s, and delete the other; " +
+		"a second name for one function is two things to keep in step"
 )
 
 // forwarder finds the package's forwarding functions: each a function or
@@ -101,13 +106,48 @@ func (fw *forwarder) run() {
 			case g.fn.Exported() && !g.callee.Exported() && fw.calls(g.callee) > 1+aliasCallers:
 				// The unexported name is the package's own word for it,
 				// used throughout; the export is its API name.
+			case sameAnswer(g):
 			case g.fn.Exported() && !g.callee.Exported():
-				c.report(fd.Name, Alias, fmt.Sprintf(msgAliasExport, wrapper, callee, g.callee.Name(), g.fn.Name()))
+				c.report(fd.Name, Alias, fw.exportFix(g, wrapper, callee))
 			default:
 				c.report(fd.Name, Alias, fmt.Sprintf(msgAlias, wrapper, callee))
 			}
 		}
 	}
+}
+
+// exportFix is the message for an exported wrapper of an unexported
+// function: delete the wrapper when no other package of the module names it
+// and none outside can, else keep one exported name, which is the author's
+// choice where other functions call the callee by its own.
+func (fw *forwarder) exportFix(g forwarding, wrapper, callee string) string {
+	c := fw.c
+	name := c.pass.Pkg.Path() + "." + g.fn.Name()
+	if g.decl.Recv != nil {
+		name = "." + g.fn.Name()
+	}
+	importable := c.pass.Pkg.Name() != "main" && !slices.Contains(strings.Split(c.pass.Pkg.Path(), "/"), "internal")
+	if used, known := c.namedElsewhere(name); known && !used && !importable {
+		return fmt.Sprintf(msgAliasUnused, wrapper, callee, g.fn.Name(), g.callee.Name())
+	}
+	if fw.calls(g.callee) > 1 {
+		return fmt.Sprintf(msgAliasOwnName, wrapper, callee, g.callee.Name(), g.callee.Name(), g.fn.Name())
+	}
+	return fmt.Sprintf(msgAliasExport, wrapper, callee, g.callee.Name(), g.fn.Name())
+}
+
+// sameAnswer reports whether g's functions are two exported questions of
+// policy, the wrapper a Can, May, Should or Needs of no parameters returning
+// one bool (CanRemoveAll and CanFactoryReset): they share today's answer,
+// not their meaning. An Is or Has asks a fact, and one fact needs one name.
+func sameAnswer(g forwarding) bool {
+	sig := g.fn.Signature()
+	if sig.Params().Len() != 0 || sig.Results().Len() != 1 || !types.Identical(sig.Results().At(0).Type(), types.Typ[types.Bool]) ||
+		!g.callee.Exported() {
+		return false
+	}
+	words := camel.Words(g.fn.Name())
+	return len(words) > 1 && slices.Contains([]string{"can", "may", "should", "needs"}, strings.ToLower(words[0]))
 }
 
 // aliasCallers is how many callers besides the wrapper an unexported
