@@ -39,19 +39,19 @@ type server struct{}
 func writeJSON(w http.ResponseWriter, code int, v any) { w.WriteHeader(code) }
 
 // From artex: a stub handler that answers success.
-// gc is a no-op stub (GC not yet implemented in the new store). // want `hedge: "not yet implemented" hedges, and gc reports success: a stub must fail until it is written, so no caller takes it for done: return an error, or 501 Not Implemented from an HTTP handler; or write the code`
+// gc is a no-op stub (GC not yet implemented in the new store). // want `hedge: "not yet implemented" hedges, and gc reports success: a stub must fail until it is written, so no caller takes it for done: return an error, or 501 Not Implemented from an HTTP handler`
 func (s *server) gc(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"removed": 0})
 }
 
 // From gastown: a stub that already fails gets the plain hedge message.
-// Watch is not yet implemented for this adapter. // want `hedge: "not yet implemented" hedges: write the code the comment promises`
+// Watch is not yet implemented for this adapter. // want `hedge: "not yet implemented" hedges: say as plain fact what the code does, what it leaves out and what a caller meets there; the missing part is work of its own, not this fix`
 func Watch() (<-chan int, error) {
 	return nil, errors.New("adapter not yet implemented")
 }
 
 // export answers 501 already.
-// Export is not yet implemented. // want `hedge: "not yet implemented" hedges: write`
+// Export is not yet implemented. // want `hedge: "not yet implemented" hedges: say as plain fact`
 func (s *server) export(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "export", http.StatusNotImplemented)
 }
@@ -97,5 +97,43 @@ func Attrs() []string {
 	f := make([]string, 0, 16) // Probably enough up front to not need to reallocate on append.
 	return f
 }
+
+// From pinchtab: the corner cut is named, and what does not cut it.
+
+// Click presses the element. This is a simplified version without mouse
+// movement; the browser driver moves the mouse first.
+func Click() {}
+
+// From beads: the requirement that will write the rows is named, so nobody
+// is sent to build it here.
+
+// ReadAsOf reads the rows of a past commit. Rows written by R17 are not yet
+// implemented, so it returns none of them.
+func ReadAsOf() {}
+
+// From artex: the next sentence names what ends it.
+
+// Allow grants everything. For now every request is an admin's. Finer
+// permissions come with user accounts and roles.
+func Allow() bool { return true }
+
+// From pinchtab: the TODO says what ends it, and only an owner is missing.
+
+// Ask sends one request.
+// TODO: stream the answer.
+// For now we wait for all of it. // want `temporary: "For now" marks the code temporary, and the TODO with it says what ends it but not who: write TODO\(owner\) or link the issue`
+func Ask() {}
+
+// From substrate: what is unknown is said, and what acting on it may cost.
+
+// Roll keeps the old key. I am not sure if this check is necessary, and it
+// may preclude some operational patterns around key rollover.
+func Roll() {}
+
+// From prometheus: what it would take to know is said.
+
+// Sum adds with compensation. It seems to work in tests, but a deeper
+// understanding of the error would be needed to claim more.
+func Sum() {}
 
 var _, _, _ = table, sources, windowExists

@@ -98,16 +98,32 @@ func warnsign(pass *analysis.Pass, f *ast.File) {
 			for i, m := range ms {
 				named[i] = fmt.Sprintf("%q at line %d", m.text, line(m))
 			}
-			pass.Report(analysis.Diagnostic{Pos: ms[1].pos, Category: Warnsign,
-				Message: fmt.Sprintf("%s: %d warning markers in %s (%s): a marker on every comment marks none; keep one, on the comment "+
-					"whose violation breaks something (lost data, a deadlock, a leak), and make the others plain sentences that say what goes wrong",
-					Warnsign, len(ms), u.name, strings.Join(named, ", "))})
+			fix := "keep one, on the comment whose violation breaks something (lost data, a deadlock, a leak), " +
+				"and make the others plain sentences that say what goes wrong"
+			if !slices.ContainsFunc(ms, mark.warns) {
+				fix = "drop the markers, keep as plain sentences those that say why, and cut those that recount a change"
+			}
+			pass.Report(analysis.Diagnostic{Pos: ms[1].pos, Category: Warnsign, Message: fmt.Sprintf(
+				"%s: %d warning markers in %s (%s): a marker on every comment marks none; %s",
+				Warnsign, len(ms), u.name, strings.Join(named, ", "), fix)})
 		}
 	}
 }
 
+// warns reports whether m is the marker of a warning. A NOTE: or an NB: is an
+// aside, whose reader loses nothing by it.
+func (m mark) warns() bool {
+	t := strings.ToUpper(m.text)
+	return t != "NOTE:" && t != "NB:"
+}
+
+// maxNotes is how many markers a unit may hold when fewer than two of them
+// warn: two asides drown no warning.
+const maxNotes = 2
+
 // runs splits ms, in source order, where two markers sit more than window
-// lines apart, and keeps the runs of two or more.
+// lines apart, and keeps the runs that drown a warning: two that warn, or
+// more than maxNotes of any kind.
 func runs(ms []mark, line func(mark) int) [][]mark {
 	var out [][]mark
 	start := 0
@@ -115,8 +131,14 @@ func runs(ms []mark, line func(mark) int) [][]mark {
 		if i < len(ms) && line(ms[i])-line(ms[i-1]) <= window {
 			continue
 		}
-		if i-start >= 2 {
-			out = append(out, ms[start:i])
+		run, warn := ms[start:i], 0
+		for _, m := range run {
+			if m.warns() {
+				warn++
+			}
+		}
+		if warn >= 2 || len(run) > maxNotes {
+			out = append(out, run)
 		}
 		start = i
 	}
