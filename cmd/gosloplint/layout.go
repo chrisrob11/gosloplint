@@ -628,7 +628,9 @@ func (m layoutMatcher) matches(dir, path string) bool {
 }
 
 // oneImporters is the oneimporter findings: each package of a scanned
-// module, neither main nor internal, that one package imports, from its
+// module, neither main nor internal nor generated alone (its generator
+// places it, as protoc does a gateway beside its .pb.go), that one package
+// imports, from its
 // code or tests, of another scanned module (or its own, with sameModule).
 // A consumer's importer counts; a package only a consumer imports is an
 // entry point. A directive is used when the run without consumers would
@@ -646,7 +648,7 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 			continue
 		}
 		for _, p := range m.pkgs {
-			if p.files == 0 || p.name == "main" || isInternal(p.path) || p.shared || isTestKit(p.name) || !match.matches(p.dir, p.path) {
+			if p.lines == 0 || p.name == "main" || isInternal(p.path) || p.shared || isTestKit(p.name) || !match.matches(p.dir, p.path) {
 				continue
 			}
 			code := g.Importers(p.path)
@@ -675,7 +677,9 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 // is q, or only q's tests when testOnly is set: code only tests use
 // belongs in their _test.go files, not in q's build. Only a package of q's
 // own module is reported test-only: a package of another module that only
-// tests here import is that module's API, tested here for its users.
+// tests here import is that module's API, tested here for its users. A
+// package of another module is released with it, so code this scan cannot
+// see may import it, and moving it breaks that code: the message says so.
 func oneImporterMessage(p, q *layoutPackage, testOnly bool) string {
 	if testOnly {
 		return fmt.Sprintf("%s is imported only by the tests of %s: move it into that package's _test.go files, or below it as internal/", p.path, q.path)
@@ -684,7 +688,8 @@ func oneImporterMessage(p, q *layoutPackage, testOnly bool) string {
 	if q.mod == p.mod {
 		return fmt.Sprintf("%s is imported only by %s: %s", p.path, q.path, fix)
 	}
-	return fmt.Sprintf("%s is imported only by %s, of module %s: %s, so module %s stops releasing a package only another module uses",
+	return fmt.Sprintf("%s is imported only by %s, of module %s, as far as this scan sees: if code outside these modules imports it, keep it "+
+		"and name that code in its package doc (\"also used by ...\"); if none does, %s, so module %s stops releasing a package only another module uses",
 		p.path, q.path, q.mod.path, fix, p.mod.path)
 }
 
@@ -829,7 +834,7 @@ func (r *layoutRun) tinyModules(mods []*layoutModule, match layoutMatcher, minLi
 				importable = importable || p.name != "main" && !isInternal(p.path)
 			}
 		}
-		if !importable || pkgs > 1 && lines >= minLines || isolates(m, target, scanned) || encloses(m, scanned) || r.enclosesSkipped(m) || released(m, target) {
+		if !importable || pkgs > 1 && lines >= minLines || isolates(m, target) || encloses(m, scanned) || r.enclosesSkipped(m) || released(m, target) {
 			continue
 		}
 		pos := m.pos(m.file.Module.Syntax)
@@ -870,16 +875,14 @@ func fetchable(path string) bool {
 	return true
 }
 
-// isolates reports whether m directly requires a module that is not
-// scanned and that target, the module it would join, does not require: a
-// dependency merging would add to target's build.
-func isolates(m, target *layoutModule, scanned []*layoutModule) bool {
-	for _, req := range m.file.Require {
-		if !req.Indirect && !requires(target, req.Mod.Path) && !slices.ContainsFunc(scanned, func(s *layoutModule) bool { return s.path == req.Mod.Path }) {
-			return true
-		}
-	}
-	return false
+// isolates reports whether m directly requires a module that target, the
+// module it would join, does not require and is not: a dependency merging
+// would add to target's build, be it another scanned module (ui/chart
+// requires plot, which ui does not).
+func isolates(m, target *layoutModule) bool {
+	return slices.ContainsFunc(m.file.Require, func(req *modfile.Require) bool {
+		return !req.Indirect && req.Mod.Path != target.path && !requires(target, req.Mod.Path)
+	})
 }
 
 // requires reports whether m's go.mod requires path, directly or not.

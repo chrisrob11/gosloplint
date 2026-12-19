@@ -59,8 +59,11 @@ A package, neither `main` nor `internal`, that exactly one package imports,
 from its code or its tests, when that importer is a package of another
 scanned module. The package is versioned and released with a module that
 does not use it, so every change to it is a release of one module for the
-sake of another. Fold it into its importer, or move it below the importer
-as `internal/`. With `-same-module`, when only the importer's tests import
+sake of another. First ask who else imports it: the module is released, so
+code in another repository may, and this scan cannot see it. If some does,
+keep the package and name that code in its package doc ("also used by the
+CLI repo"), which ends the finding. If none does, fold it into its
+importer, or move it below the importer as `internal/`. With `-same-module`, when only the importer's tests import
 it, the finding says so and asks for it to move into those `_test.go`
 files instead, since folding it into the importer would put test code in
 its build. The finding is reported at the package clause of the file
@@ -91,6 +94,8 @@ Not reported:
   conformance suite or fakes other modules' tests run: the scan cannot see
   those importers;
 - a package of a fork (see `tinymodule` below);
+- a package of generated files alone (etcd's `etcdserverpb/gw`): its
+  generator places it beside its source, and would write it there again;
 - a package whose only importer is in its own module, unless
   `-same-module`. A module's public sub-packages are often imported inside
   the repository by one package and outside it by apps: one analyzer per
@@ -129,8 +134,9 @@ Not reported:
 - a module with no package another module could import: commands and
   `internal` packages only, as an app's own module;
 - a module that directly requires a module the neighbour it would join
-  does not require: merging would add that dependency to the neighbour's
-  build, so keeping it out is a reason to stand apart;
+  does not require, one of the same repository included (`ui/chart`
+  requires `plot` and `ui` does not): merging would add that dependency to
+  the neighbour's build, so keeping it out is a reason to stand apart;
 - a fork: a module another scanned `go.mod` swaps in for upstream with a
   `replace` to its directory, whose owner (the host, and on GitHub, GitLab,
   Bitbucket or Codeberg the owner too) is no other scanned module's, as
