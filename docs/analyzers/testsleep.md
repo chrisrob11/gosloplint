@@ -14,7 +14,9 @@ Reported, each under the check whose fix fits it:
   what it waited for. In a goroutine the test started, `t.Fatal` cannot end
   the loop (it must run on the test's goroutine), so the message says to
   report through a channel instead. Reading a count and returning once it is
-  over a bound (`n := rows(); if n > 0 { return }`) is the same loop. A loop draining its own data
+  over a bound (`n := rows(); if n > 0 { return }`) is the same loop, and so
+  is an endless loop whose body ends in a `break` or a `return`: each pass
+  is a try, and the sleep its back-off. A loop draining its own data
   (`for len(b) > 0`) or running until a stop channel paces work instead,
   and is the core case;
 - `wait`: a sleep after the function started a goroutine, waiting a fixed
@@ -55,18 +57,24 @@ Reported, each under the check whose fix fits it:
   clock of one-second resolution tick (an mtime, a `DATETIME` column, Unix
   seconds) when a comment on it, or on another sleep as long in the same
   test, says so (resolution, granular, mtime, timestamp, creation time) or it sits between statements making an
-  `older` and a `newer` value. Any other sleep of a second is the core
-  case;
+  `older` and a `newer` value. A sleep of 100ms at most right before the
+  test writes a file is told to set the mtime with `os.Chtimes`. Any other
+  sleep of a second is the core case;
 - `window`: a sleep before a check that passes while nothing has happened:
   within the four statements after it, an atomic count that fails the test
   when it is not 0 or over a bound, an atomic flag that fails it when set,
-  or a `select` that fails it when a channel delivers and goes on by
+  a count whose failure says that no more should have come ("want only 1",
+  "still", "no second"), or a `select` that fails it when a channel delivers and goes on by
   `default`. Polling such a check would pass at once, and on a slow machine
   the sleep passes whatever the code does;
 - a sleep that opens a goroutine and puts off one call
   (`go func() { time.Sleep(d); cancel() }()`), in the core case: call it from
   a point the code reaches mid-wait, or give the code a context with a
   timeout;
+- a sleep that spaces the passes of a counted loop, in the core case: the
+  message says what to do when a pass needs what the last one caused, when
+  the passes only need times that differ, and when the pace is the scenario
+  (faults on a schedule), which may stay;
 - any other sleep in a test or test helper (the core case, with no
   category): wait for the condition, not for a fixed time. One that is the
   last statement of a test, with nothing checked after it, is told to wait
@@ -76,9 +84,11 @@ Reported, each under the check whose fix fits it:
 the file's Go version (its build constraint's, else `go.mod`'s) is 1.25 or
 later, the file is no integration or end-to-end test by its directory or
 name, and neither the test nor a test helper it calls opens a socket, runs a
-process or opens a database. Each offer carries the precondition: everything
-the test calls must stay in memory. When the package's own code dials out or
-runs a process, the message names that call and puts the fakes first.
+process or opens a database. Nor is it offered in a package whose own code
+dials out or runs a process: the fakes it would need first are a larger
+change than the fix the message opens with. Each offer carries the
+precondition: everything the test calls must stay in memory. The
+message for a sleep in a fake leaves it out, as it has simpler fixes to name.
 
 Not reported, because each is already the idiomatic form, or the sleep is
 the behaviour under test:
@@ -119,6 +129,11 @@ the behaviour under test:
 - a sleep over a window the test measures: `time.Now()` is read in the
   statement before it and `time.Since` of that shortly after, so what is
   checked scales with the time that really passed;
+- a sleep of a random duration: jitter on purpose, with no moment to wait
+  for;
+- a sleep the test's own bound is set from (`const delay = ...`, then a
+  check that the call took at least `delay`): the delay is what is
+  measured;
 - a sleep for a part of a timeout the test itself gave the code
   (`h.idle = idleTimeout`, then `time.Sleep(idleTimeout / 2)`), where the
   test cannot use synctest: the delay is already that setting;

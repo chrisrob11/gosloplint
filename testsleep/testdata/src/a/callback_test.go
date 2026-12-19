@@ -16,7 +16,7 @@ import (
 // sweep is concurrent.
 func TestSweepsConcurrently(t *testing.T) {
 	s := &Sweeper{}
-	s.Before = func() { time.Sleep(50 * time.Millisecond) } // want `fake-latency: time.Sleep in a fake .*: when it holds calls so that they overlap, count them in and block each on a channel closed once as many as the test expects are in, or a deadline has passed; when it slows a consumer so that work queues up, block its first call on a channel until the test has sent all the queue can take; .* name the delay in the test`
+	s.Before = func() { time.Sleep(50 * time.Millisecond) } // want `fake-latency: time.Sleep in a fake .*: when it holds calls so that they overlap, block each on a channel closed once as many as the test expects are in, or a deadline has passed; when it slows a consumer so that work queues up, block its first call on a channel until the test has sent all the queue takes; .* name it in the test`
 	start := time.Now()
 	s.Sweep()
 	if time.Since(start) > time.Second {

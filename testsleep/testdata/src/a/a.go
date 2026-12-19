@@ -1,7 +1,10 @@
 // Package a sleeps outside a test file, which is not reported.
 package a
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // Wait sleeps in production code.
 func Wait() { time.Sleep(time.Millisecond) }
@@ -23,3 +26,9 @@ func Grant(seconds int64) (*Lease, error) { return &Lease{TTL: seconds}, nil }
 
 // Lease is a lease.
 type Lease struct{ TTL int64 }
+
+// serving runs while the server does.
+var serving []func(context.Context)
+
+// discoveryTimeout bounds a discovery request.
+var discoveryTimeout = 5 * time.Second

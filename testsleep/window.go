@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -14,9 +15,9 @@ import (
 const windowReach = 4
 
 // opensWindow reports whether the first check after the sleep passes while
-// nothing has happened, so that polling it would pass at once: an atomic
-// count that must be 0 or at most a bound, an atomic flag that must not be
-// set, a channel nothing may arrive on.
+// nothing has happened, so that polling it would pass at once: a count that
+// must be 0 or at most a bound, or that the failure says must be the only
+// one, an atomic flag that must not be set, a channel nothing may arrive on.
 func opensWindow(info *types.Info, stack []ast.Node) bool {
 	list, i := neighbours(stack)
 	if i < 0 {
@@ -35,7 +36,7 @@ func opensWindow(info *types.Info, stack []ast.Node) bool {
 			if as, ok := ifs.Init.(*ast.AssignStmt); ok {
 				recordLoads(info, as, counts)
 			}
-			return exceeds(info, ifs.Cond, counts)
+			return exceeds(info, ifs.Cond, counts) || staysPut(info, ifs, counts)
 		}
 		if es, ok := s.(*ast.ExprStmt); ok {
 			if call, ok := es.X.(*ast.CallExpr); ok {
@@ -49,13 +50,13 @@ func opensWindow(info *types.Info, stack []ast.Node) bool {
 }
 
 // recordLoads adds to counts the variables as sets to the Load of an
-// atomic.
+// atomic, or to another count read from the code.
 func recordLoads(info *types.Info, as *ast.AssignStmt, counts map[types.Object]bool) {
 	if len(as.Lhs) != len(as.Rhs) {
 		return
 	}
 	for j, l := range as.Lhs {
-		if id, ok := l.(*ast.Ident); ok && isLoad(info, as.Rhs[j]) {
+		if id, ok := l.(*ast.Ident); ok && (isLoad(info, as.Rhs[j]) || isCount(info, as.Rhs[j])) {
 			counts[info.ObjectOf(id)] = true
 		}
 	}
@@ -71,21 +72,55 @@ func isLoad(info *types.Info, e ast.Expr) bool {
 	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "sync/atomic" && strings.HasPrefix(fn.Name(), "Load")
 }
 
+// isCount reports whether e reads a whole number from the code under test:
+// a call that returns one, or the length of what a call returns.
+func isCount(info *types.Info, e ast.Expr) bool {
+	b, ok := types.Unalias(info.TypeOf(e)).(*types.Basic)
+	call, isCall := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || !isCall || b.Info()&types.IsInteger == 0 {
+		return false
+	}
+	return callsAny(info, call)
+}
+
+// counted reports whether e is a count, or one of counts, a variable set to
+// one.
+func counted(info *types.Info, e ast.Expr, counts map[types.Object]bool) bool {
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	return isLoad(info, e) || isCount(info, e) || ok && counts[info.Uses[id]]
+}
+
 // exceeds reports whether cond holds only once something happened: a count
 // that is not 0 or is over a bound, or a flag that is set.
 func exceeds(info *types.Info, cond ast.Expr, counts map[types.Object]bool) bool {
-	counted := func(e ast.Expr) bool {
-		id, ok := ast.Unparen(e).(*ast.Ident)
-		return isLoad(info, e) || ok && counts[info.Uses[id]]
-	}
-	if counted(cond) {
+	if counted(info, cond, counts) {
 		return true
 	}
 	bin, ok := ast.Unparen(cond).(*ast.BinaryExpr)
-	if !ok || !counted(bin.X) {
+	if !ok || !counted(info, bin.X, counts) {
 		return false
 	}
 	return bin.Op == token.GTR || bin.Op == token.GEQ || bin.Op == token.NEQ && isZero(info, bin.Y)
+}
+
+// onlyWords say, in a failure, that the count was already right before the
+// sleep: "want only the first attempt", "polled 2 times with nothing changed".
+var onlyWords = regexp.MustCompile(`(?i)\b(?:only|still|again|unchanged|no (?:more|second|other|further)|nothing (?:changed|new))\b`)
+
+// staysPut reports whether ifs fails the test when a count is not the number
+// it had before the sleep, as its message says.
+func staysPut(info *types.Info, ifs *ast.IfStmt, counts map[types.Object]bool) bool {
+	bin, ok := ast.Unparen(ifs.Cond).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.NEQ || !counted(info, bin.X, counts) {
+		return false
+	}
+	found := false
+	ast.Inspect(ifs.Body, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		found = found || ok && lit.Kind == token.STRING && onlyWords.MatchString(lit.Value)
+		return !found
+	})
+	return found
 }
 
 func isZero(info *types.Info, e ast.Expr) bool {
@@ -133,7 +168,7 @@ func assertsNothing(info *types.Info, call *ast.CallExpr, counts map[types.Objec
 	zero := strings.HasPrefix(fn.Name(), "Zero") || strings.HasPrefix(fn.Name(), "False")
 	for _, a := range call.Args {
 		id, ok := ast.Unparen(a).(*ast.Ident)
-		reads = reads || isLoad(info, a) || ok && counts[info.Uses[id]]
+		reads = reads || isLoad(info, a) || isCount(info, a) || ok && counts[info.Uses[id]]
 		zero = zero || strings.HasPrefix(fn.Name(), "Equal") && isZero(info, a)
 	}
 	return reads && zero, true

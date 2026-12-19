@@ -19,6 +19,9 @@ import (
 func handedToCode(pass *analysis.Pass, stack []ast.Node, i int) bool {
 	info := pass.TypesInfo
 	lit := stack[i].(*ast.FuncLit)
+	if fs, ok := stack[i-1].(*ast.CompositeLit); ok && i >= 2 {
+		return listOfHooks(pass, stack[:i], fs)
+	}
 	switch p := stack[i-1].(type) {
 	case *ast.KeyValueExpr:
 		id, ok := p.Key.(*ast.Ident)
@@ -48,6 +51,37 @@ func handedToCode(pass *analysis.Pass, stack []ast.Node, i int) bool {
 		return !inTestFile(pass, fn) && !testLibrary(fn.Pkg().Path()) && !slices.ContainsFunc(p.Args, func(a ast.Expr) bool {
 			return isTesting(info.TypeOf(a))
 		})
+	}
+	return false
+}
+
+// listOfHooks reports whether list, atop stack, is a list of functions the
+// test puts in a variable of the code under test, by itself or through
+// append (loops = append([]func(){f}, loops...)).
+func listOfHooks(pass *analysis.Pass, stack []ast.Node, list *ast.CompositeLit) bool {
+	var value ast.Expr = list
+	for i := len(stack) - 2; i >= 0; i-- {
+		switch p := stack[i].(type) {
+		case *ast.CallExpr:
+			id, ok := p.Fun.(*ast.Ident)
+			if !ok || id.Name != "append" {
+				return false
+			}
+			value = p
+		case *ast.AssignStmt:
+			at := slices.Index(p.Rhs, value)
+			if p.Tok != token.ASSIGN || at < 0 || at >= len(p.Lhs) {
+				return false
+			}
+			id, ok := p.Lhs[at].(*ast.Ident)
+			if !ok {
+				return false
+			}
+			obj := pass.TypesInfo.Uses[id]
+			return obj != nil && obj.Parent() == pass.Pkg.Scope() && !inTestFile(pass, obj)
+		default:
+			return false
+		}
 	}
 	return false
 }

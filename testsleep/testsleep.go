@@ -23,17 +23,17 @@
 //   - timestamp: a constant sleep of at most 10ms in straight-line code,
 //     which only lets the clock tick: set the times compared explicitly;
 //   - window: a sleep before a check that passes while nothing has happened
-//     (an atomic count still 0 or under a bound, a channel still empty), which
+//     (a count still 0, under a bound or "only" so high, a channel still empty), which
 //     polling would pass at once: wait for a later event, then check;
-//   - any other time.Sleep (the core case, with no category); for one that
+//   - any other time.Sleep (the core case, with no category), with a message
+//     of its own for one that spaces the passes of a loop; for one that
 //     ends the test, wait for what it lets end, or delete it.
 //
 // synctest is offered only where the file's Go version has it (1.25), it is
-// no integration test and
-// neither the test nor the test helpers it calls use a real socket, process
-// or database, and always with its precondition: everything the test calls
-// stays in memory. In a package whose own code dials out or runs a process,
-// faking that comes first.
+// no integration test, neither the test nor the test helpers it calls use a
+// real socket, process or database, and the package's own code does not dial
+// out or run a process; and always with its precondition: everything the test
+// calls stays in memory.
 //
 // Not reported, since each is already the idiomatic form or the sleep is
 // the behaviour under test:
@@ -48,6 +48,8 @@
 //     of a slow reader (for sc.Scan()); a sleep for a time the server gave;
 //   - a sleep in a fake for a duration read from a field, a parameter or a
 //     local of the test around it: the delay is already a setting;
+//   - a sleep for a random duration (jitter), or for one the test's own bound
+//     names (if took < delay): the delay is what is measured;
 //   - a sleep over a window the test measures (start := time.Now() before it,
 //     time.Since(start) after it): the check scales with the time that passed;
 //   - a sleep for a fraction of a timeout the test gives the code, in a test
@@ -115,8 +117,7 @@ var Analyzer = &analysis.Analyzer{
 const (
 	waitMsg = "time.Sleep waits a fixed time, not for the condition, so the test is slow when it passes and flaky on a loaded machine: " +
 		"poll the condition with a deadline (a loop on time.Now, or require.Eventually where the module already uses testify), or wait on a " +
-		"channel or sync.WaitGroup the code signals%s. If the sleep shows that something does not happen, polling would pass at once: " +
-		"send a later event through the same path, wait for that one, then check"
+		"channel or sync.WaitGroup the code signals%s. When the test cannot see that state, " + seam + ". " + notHappen
 	pollMsg = Poll + ": time.Sleep in a retry loop with no deadline: if the condition never holds, the test hangs until go test's timeout " +
 		"kills it, with no message saying what it waited for. Bound the loop with a deadline " +
 		"(deadline := time.Now().Add(5 * time.Second); for time.Now().Before(deadline) { ... }) and t.Fatal after it, " +
@@ -127,22 +128,28 @@ const (
 		"(errc <- fmt.Errorf(\"not ready after %v\", d); return), or call t.Error and return"
 	goMsg = Wait + ": time.Sleep after starting a goroutine waits a fixed time for it, not for its result, so the test is slow when it " +
 		"passes and flaky on a loaded machine: have the goroutine close a channel or call wg.Done and wait on that%s. " +
-		"When the state it waits for is internal (a lock taken, a query queued), add a test seam: a hook or channel the code signals at that point"
-	windowMsg = Window + ": the check after this time.Sleep passes while nothing has happened, so polling it would pass at once, and on a slow " +
-		"machine it passes whatever the code does. When the count must stay where it is, send a later event through the same path, wait for " +
-		"that one with a deadline, then check%s; with no later event to send, wait until the code has got as far as it can (a hook, a count " +
-		"of its waiters or of its tries), then check; when it must come down to this value, poll it with a deadline"
+		"When it waits for a state inside the code (a lock taken), " + seam + ". " + notHappen
+	paceMsg = "time.Sleep spaces the passes of a loop by a fixed time. When a pass needs what the last one caused, poll for that with a " +
+		"deadline. When the passes only need times that differ, set the times the code compares (a timestamp field, a now func, " +
+		"os.Chtimes for a file). When the pace is the scenario (load, faults on a schedule), keep it, name it in a constant, and have no " +
+		"check depend on one sleep being long enough"
+	fileMsg = Timestamp + ": this time.Sleep before a file is written gives the file a later mtime, so the test depends on the filesystem's " +
+		"clock: write the file at once and set its mtime past the last one with os.Chtimes; if it waits for something to start " +
+		"(a file watcher), wait on a signal from that instead"
+	windowMsg = Window + ": the check after this time.Sleep passes while nothing has happened, so polling it would pass at once, and a slow " +
+		"machine hides a failure. When the count must stay where it is, send a later event through the same path, wait for that one " +
+		"with a deadline, then check%s; with no later event to send, wait on a hook or a count of tries that shows the code got that far, " +
+		"then check; when it must come down to this value, poll it with a deadline"
 	delayMsg = "time.Sleep in a goroutine puts %[1]s off by a fixed time, so on a loaded machine it comes before the code under test waits for it, " +
 		"or long after: call %[1]s from a point that code reaches mid-wait (a hook, or the first call a fake of its dependency gets), or, when the code must " +
 		"also cope with it having come first, before the call; with neither at hand, and only the end of a context to cause, give the code " +
 		"context.WithTimeout(ctx, d)%[2]s"
 	tickMsg = Timestamp + ": a time.Sleep of a few milliseconds only lets the clock tick between two steps, so the test depends on the " +
-		"clock's resolution (coarse on Windows and in some filesystems' mtimes): set the times the code compares explicitly " +
-		"(a timestamp field, a now func the test controls, os.Chtimes for a file), also for a TTL that must run out; " + ownStamp +
-		"; if it waits for something to happen, wait on that instead"
+		"clock's resolution: set the times the code compares (a timestamp field, a now func the test controls, os.Chtimes for a file), " +
+		"also for a TTL that must run out; " + ownStamp + "; if it waits for something to happen, wait on that instead"
 	fakeMsg = FakeLatency + ": time.Sleep in a fake makes every test that uses it wait in real time and race the code under test: " +
-		"when it holds calls so that they overlap, count them in and block each on a channel closed once as many as the test expects " +
-		"are in, or a deadline has passed%s; when it only has to hang, block on %s; when the delay is the scenario, %s%s"
+		"when it holds calls so that they overlap, block each on a channel closed once as many as the test expects are in, or a deadline " +
+		"has passed%s; when it only has to hang, block on %s; when the delay is the scenario, %s"
 	holdMsg = FakeLatency + ": this handler sleeps against a client's timeout: when the client is meant to give up, read the body " +
 		"(io.Copy(io.Discard, r.Body); the server sees a hang-up only after that) and block on r.Context().Done(), which returns " +
 		"as soon as the client hangs up; when the client is meant to outlast the sleep, keep the reply and " + nameDelay +
@@ -154,12 +161,14 @@ const (
 
 // Clauses several messages share.
 const (
-	ownStamp = "when the code stamps its own times and takes none, loop until time.Now(), cut to the precision it keeps, is after the last " +
-		"one, or set that one back in the store it is kept in"
-	nameDelay = "name the delay in the test beside the timeout it is measured against and set one from the other (delay := timeout / 4), " +
-		"as short as the test can bear"
-	setDelay = "make it a field or parameter only the tests that need it set, as short as they can bear"
-	slowPeer = "; when it slows a consumer so that work queues up, block its first call on a channel until the test has sent all the queue can take"
+	ownStamp  = "when the code stamps its own times and takes none, loop until time.Now(), cut to the precision it keeps, is after the last one"
+	nameDelay = "name it in the test and set it from the timeout it is measured against (delay := timeout / 4)"
+	setDelay  = "make it a field or parameter only the tests that need it set, as short as they can bear"
+	slowPeer  = "; when it slows a consumer so that work queues up, block its first call on a channel until the test has sent all the queue takes"
+	seam      = "have the code report it through a hook the test sets"
+	// notHappen is for a sleep that shows that nothing comes: polling for
+	// that would pass at once.
+	notHappen = "To show that something does not happen, do not poll: wait for a later event on the same path, then check"
 )
 
 // What bubble offers beside each message's own fix: the test inside
@@ -168,7 +177,6 @@ const (
 	waitBubble = "if the delay is what the test checks, run the test inside synctest.Test, where time.Sleep is instant and deterministic"
 	goBubble   = "run the test inside synctest.Test and call synctest.Wait, which returns once every goroutine in the bubble is blocked"
 	nowBubble  = "run the test inside synctest.Test, where the sleep is instant and every goroutine has run up to it"
-	fakeBubble = "run the test inside synctest.Test, where the sleep is instant and exact"
 )
 
 // testOfTimeout reports whether the test function the sleep sits in is
@@ -225,7 +233,7 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		return
 	}
 	loop := loopAround(info, stack)
-	if loop == bounded || pacesLoad(info, stack) {
+	if loop == bounded || pacesLoad(info, stack) || measuredAgainst(info, stack, call) || randomDelay(call) {
 		return
 	}
 	if loop == unbounded {
@@ -239,20 +247,21 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 	if fake, ok := fakeOf(pass, stack); ok {
 		handler := strings.Contains(fake, "r.Context()")
 		switch {
+		case handler && setsTimeout(info, stack, call):
 		case handler && outlastsTimeout(call):
 			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: holdMsg})
 		case delayIsSet(info, stack, call):
 		case handler && testOfTimeout(stack):
 			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: holdMsg})
 		default:
-			offer, slow, delay := "", "", setDelay
+			slow, delay := "", setDelay
 			if !handler { // a handler usually sits behind a real socket
-				offer, slow = bubble(pass, stack, fakeBubble), slowPeer
+				slow = slowPeer
 			}
 			if ownHandler(stack) {
 				delay = nameDelay
 			}
-			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: fmt.Sprintf(fakeMsg, slow, fake, delay, offer)})
+			pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: FakeLatency, Message: fmt.Sprintf(fakeMsg, slow, fake, delay)})
 		}
 		return
 	}
@@ -282,6 +291,10 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Window, Message: fmt.Sprintf(windowMsg, bubble(pass, stack, nowBubble))})
 		return
 	}
+	if pacesLoop(stack) {
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Message: paceMsg})
+		return
+	}
 	if startedGoroutine(stack, call.Pos()) {
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Wait, Message: fmt.Sprintf(goMsg, bubble(pass, stack, goBubble))})
 		return
@@ -298,6 +311,9 @@ func report(pass *analysis.Pass, call *ast.CallExpr, stack []ast.Node, bubbleFil
 		return
 	case clockTick(info, stack, call):
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Timestamp, Message: tickMsg})
+		return
+	case !inGoroutine(stack) && beforeWrite(pass, stack, call):
+		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Timestamp, Message: fileMsg})
 		return
 	case !inGoroutine(stack) && letsSecondTick(pass, file, stack, call):
 		pass.Report(analysis.Diagnostic{Pos: call.Pos(), Category: Timestamp, Message: secondMsg})
@@ -759,13 +775,25 @@ func callsAny(info *types.Info, e ast.Expr) bool {
 }
 
 // waitsOn reports whether a loop with no count waits for a condition: its
-// condition calls something (for !ready()), or a top-level if in its body
-// that calls something only leaves (if done() { break }). A loop that
+// condition calls something (for !ready()), a top-level if in its body
+// that calls something only leaves (if done() { break }), or its body ends
+// by leaving it, so that only a retry goes round (if busy { sleep; continue
+// }; break). A loop that
 // drains its own data (for len(b) > 0) or runs until a stop channel paces
 // work rather than polling.
 func waitsOn(info *types.Info, loop *ast.ForStmt) bool {
 	if loop.Cond != nil && callsAny(info, loop.Cond) {
 		return true
+	}
+	if n := len(loop.Body.List); n > 0 {
+		switch last := loop.Body.List[n-1].(type) {
+		case *ast.ReturnStmt:
+			return true
+		case *ast.BranchStmt:
+			if last.Tok == token.BREAK {
+				return true
+			}
+		}
 	}
 	for _, st := range loop.Body.List {
 		ifs, ok := st.(*ast.IfStmt)

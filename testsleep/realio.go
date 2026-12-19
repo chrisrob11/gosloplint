@@ -16,18 +16,14 @@ import (
 // synctest.Test, or "" where the test cannot use it. It always carries the
 // precondition: a goroutine blocked on real I/O is never durably blocked,
 // so the bubble's clock stops and the test hangs until go test's timeout.
-// A package whose own code reaches a socket or a process by default needs
-// its fakes first, and is told so by name.
+// A package whose own code reaches a socket or a process by default is not
+// offered it: the fakes it needs first are a larger change than the fix each
+// message opens with.
 func bubble(pass *analysis.Pass, stack []ast.Node, action string) string {
-	if !mayBubble(pass, stack) {
+	if !mayBubble(pass, stack) || dialsOut(pass) != "" {
 		return ""
 	}
-	if call := dialsOut(pass); call != "" {
-		return ", or, after giving the code under test a fake for every network, process and file-watch dependency (this package uses " +
-			call + ", and a goroutine blocked on real I/O stops the bubble's clock, so the test hangs), " + action
-	}
-	return ", or, " + action + " (everything it calls must stay in memory: fake any network, process or file-watch dependency first, as a " +
-		"goroutine blocked on real I/O stops the bubble's clock and the test hangs)"
+	return ", or, " + action + " (fake any network, process or file-watch dependency first: real I/O stops the bubble's clock, so the test hangs)"
 }
 
 // mayBubble reports whether the test the sleep atop stack sits in could run
