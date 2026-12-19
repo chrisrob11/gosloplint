@@ -679,7 +679,8 @@ func (r *layoutRun) oneImporters(g *importgraph.Graph, mods []*layoutModule, mat
 // own module is reported test-only: a package of another module that only
 // tests here import is that module's API, tested here for its users. A
 // package of another module is released with it, so code this scan cannot
-// see may import it, and moving it breaks that code: the message says so.
+// see may import it, and moving it breaks that code: the message says so,
+// and where the module's path names a later major version, to keep it.
 func oneImporterMessage(p, q *layoutPackage, testOnly bool) string {
 	if testOnly {
 		return fmt.Sprintf("%s is imported only by the tests of %s: move it into that package's _test.go files, or below it as internal/", p.path, q.path)
@@ -688,9 +689,22 @@ func oneImporterMessage(p, q *layoutPackage, testOnly bool) string {
 	if q.mod == p.mod {
 		return fmt.Sprintf("%s is imported only by %s: %s", p.path, q.path, fix)
 	}
+	if laterMajor(p.mod.path) {
+		return fmt.Sprintf("%s is imported only by %s, of module %s, as far as this scan sees, but module %s is released at major version 2 or later, "+
+			"so its packages are public API whose other users a scan cannot see: keep it, and say in its package doc that it \"is public API\", or who uses it "+
+			"(\"also used by ...\"); to drop it, mark it Deprecated: now and remove it in the next major version, when you can %s",
+			p.path, q.path, q.mod.path, p.mod.path, fix)
+	}
 	return fmt.Sprintf("%s is imported only by %s, of module %s, as far as this scan sees: if code outside these modules imports it, keep it "+
 		"and name that code in its package doc (\"also used by ...\"); if none does, %s, so module %s stops releasing a package only another module uses",
 		p.path, q.path, q.mod.path, fix, p.mod.path)
+}
+
+// laterMajor reports whether module path names major version 2 or later,
+// which it does so that importers of the one before keep working.
+func laterMajor(path string) bool {
+	_, major, ok := modpath.SplitPathVersion(path)
+	return ok && major != ""
 }
 
 // released reports whether module m is released for users outside the
@@ -763,7 +777,7 @@ func isInternal(path string) bool {
 
 // sharedPhrases are what a package doc says when another repository uses
 // the package: "shared with Radar Hub", "also used by the CLI repo".
-var sharedPhrases = []string{"shared with", "also used by", "used by other", "used outside", "another repo", "other repo", "other module", "another module", "downstream"}
+var sharedPhrases = []string{"shared with", "also used by", "used by other", "used outside", "another repo", "other repo", "other module", "another module", "downstream", "is public api"}
 
 // sharedDoc reports whether a package doc says code outside the module
 // uses the package, which no scan of this repository sees.

@@ -551,6 +551,28 @@ func TestLayoutLeavesAloneWhatHasAReasonToStandApart(t *testing.T) {
 	}
 }
 
+// TestLayoutKeepsAPackageOfAReleasedMajorVersion: the module's path says
+// importers rely on it, and no scan sees them all, so the fix is to keep
+// the package and say so. From etcd's go.etcd.io/etcd/pkg/v3/crc.
+func TestLayoutKeepsAPackageOfAReleasedMajorVersion(t *testing.T) {
+	write3 := func(doc string) {
+		write(t, "pkg/go.mod", "module acme.dev/pkg/v3\n\ngo 1.22\n")
+		write(t, "pkg/crc/crc.go", "// Package crc sums."+doc+"\npackage crc\n\nvar X = 1\n")
+		write(t, "server/go.mod", "module acme.dev/server/v3\n\ngo 1.22\n\nrequire acme.dev/pkg/v3 v3.0.0\n\nreplace acme.dev/pkg/v3 => ../pkg\n")
+		write(t, "server/wal/wal.go", "package wal\n\nimport \"acme.dev/pkg/v3/crc\"\n\nvar _ = crc.X\n")
+	}
+	t.Chdir(t.TempDir())
+	write3("")
+	want := "acme.dev/pkg/v3 is released at major version 2 or later, so its packages are public API whose other users a scan cannot see: keep it, and say in its package doc that it \"is public API\", or who uses it (\"also used by ...\"); to drop it, mark it Deprecated: now and remove it in the next major version"
+	if code, out, errOut := layoutCmd(); code != 1 || !strings.Contains(out, want) {
+		t.Errorf("layout = %d, %q (stderr %q), want\n%s", code, out, errOut, want)
+	}
+	write3(" It is public API.")
+	if _, out, errOut := layoutCmd(); errOut != "" || strings.Contains(out, "oneimporter") {
+		t.Errorf("layout once the doc says so = %q (stderr %q), want no oneimporter", out, errOut)
+	}
+}
+
 // TestLayoutLeavesGeneratedPackagesWhereTheirGeneratorPutsThem: ui/gw is
 // generated beside its protocol. From etcd's etcdserverpb/gw.
 func TestLayoutLeavesGeneratedPackagesWhereTheirGeneratorPutsThem(t *testing.T) {

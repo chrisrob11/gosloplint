@@ -63,7 +63,10 @@ sake of another. First ask who else imports it: the module is released, so
 code in another repository may, and this scan cannot see it. If some does,
 keep the package and name that code in its package doc ("also used by the
 CLI repo"), which ends the finding. If none does, fold it into its
-importer, or move it below the importer as `internal/`. With `-same-module`, when only the importer's tests import
+importer, or move it below the importer as `internal/`. A module whose path
+names major version 2 or later (`go.etcd.io/etcd/pkg/v3`) has importers who
+rely on it, so there the finding says to keep the package and to say in its
+doc that it "is public API"; removing it is for the next major version. With `-same-module`, when only the importer's tests import
 it, the finding says so and asks for it to move into those `_test.go`
 files instead, since folding it into the importer would put test code in
 its build. The finding is reported at the package clause of the file
@@ -89,7 +92,8 @@ Not reported:
 - a package whose only importer is a consumer's: it is an entry point of
   the library, which the app uses;
 - a package whose doc says code outside the repository uses it ("shared
-  with Radar Hub", "also used by", "another repo", "downstream"), and a
+  with Radar Hub", "also used by", "another repo", "downstream", "is public
+  API"), and a
   test kit, a package named `*test` as `testing/fstest` is, whose
   conformance suite or fakes other modules' tests run: the scan cannot see
   those importers;
