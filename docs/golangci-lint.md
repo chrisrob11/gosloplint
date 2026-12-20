@@ -15,7 +15,7 @@ compiled in, and `.golangci.yml` enables it like any other linter.
    plugins:
      - module: github.com/chrisrob11/gosloplint
        import: github.com/chrisrob11/gosloplint/plugin
-       version: v0.14.0
+       version: v0.15.0
    ```
 
 2. Build the binary (it needs Go and git, and writes `./custom-gcl`):

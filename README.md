@@ -60,7 +60,7 @@ name: custom-gcl
 plugins:
   - module: github.com/chrisrob11/gosloplint
     import: github.com/chrisrob11/gosloplint/plugin
-    version: v0.14.0
+    version: v0.15.0
 ```
 
 ```yaml
